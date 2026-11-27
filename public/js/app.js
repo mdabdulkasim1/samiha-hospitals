@@ -207,8 +207,11 @@
          * and a dashboard of consultations and takings is a screen they
          * would have to click past every morning.
          */
-        if (APP.user.role === 'store' && !window.location.hash.replace(/^#\/?/, '')) {
+        const curRoute = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+        if (APP.user.role === 'store' && (!curRoute || curRoute === 'login' || curRoute === 'dashboard')) {
           window.location.hash = '#/assets';
+        } else if (!curRoute || curRoute === 'login') {
+          window.location.hash = '#/dashboard';
         }
         renderShell();
         /*
@@ -230,6 +233,12 @@
         if (cur.route === 'display') {
           return renderPublicDisplay(cur.params);
         }
+        if (cur.route === 'reset' && cur.params.token) {
+          return renderReset(cur.params.token);
+        }
+        if (window.location.hash !== '#/login') {
+          window.location.hash = '#/login';
+        }
         renderLogin();
       }
     },
@@ -238,6 +247,9 @@
       try { await API.post('/api/auth/logout'); } catch { /* already gone */ }
       API.setToken(null);
       APP.user = null;
+      if (window.location.hash !== '#/login') {
+        window.location.hash = '#/login';
+      }
       renderLogin();
     },
   };
@@ -246,6 +258,10 @@
   // ------------------------------------------------------------------ login
   function renderLogin() {
     if (window.UI && UI.closeAllModals) UI.closeAllModals();
+    if (window.location.hash !== '#/login' && parseHash().route !== 'display' && parseHash().route !== 'reset') {
+      window.location.hash = '#/login';
+    }
+    if (document.getElementById('login-form')) return;
     document.getElementById('root').innerHTML = `
       <div class="login-shell">
         <div class="login-hero">
@@ -388,7 +404,7 @@
         <div class="alert danger mt">${UI.esc(err.message)}</div>
         <button class="btn block mt" id="back-login">Back to sign in</button>`;
       document.getElementById('back-login').addEventListener('click', () => {
-        window.location.hash = '';
+        window.location.hash = '#/login';
         renderLogin();
       });
       return;
@@ -420,7 +436,7 @@
       try {
         const res = await API.post('/api/auth/reset-password', { token, newPassword: v.newPassword });
         out.innerHTML = `<div class="alert ok mt">${UI.esc(res.message)}</div>`;
-        setTimeout(() => { window.location.hash = ''; renderLogin(); }, 1600);
+        setTimeout(() => { window.location.hash = '#/login'; renderLogin(); }, 1600);
       } catch (err) {
         out.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
         btn.disabled = false;
@@ -717,6 +733,11 @@
     const { route, params } = parseHash();
     if (!APP.user) {
       if (route === 'display') return renderPublicDisplay(params);
+      if (route === 'reset' && params.token) return renderReset(params.token);
+      if (window.location.hash !== '#/login') {
+        window.location.hash = '#/login';
+      }
+      renderLogin();
       return;
     }
     // Any dialog belongs to the page it was opened from — including when the
@@ -834,7 +855,14 @@
     router();
   });
   window.addEventListener('samiha:unauthorised', () => {
-    if (parseHash().route === 'display') return renderPublicDisplay(parseHash().params);
+    const cur = parseHash();
+    if (cur.route === 'display') return renderPublicDisplay(cur.params);
+    if (cur.route === 'reset' && cur.params.token) return renderReset(cur.params.token);
+    API.setToken(null);
+    APP.user = null;
+    if (window.location.hash !== '#/login') {
+      window.location.hash = '#/login';
+    }
     renderLogin();
   });
   document.addEventListener('DOMContentLoaded', APP.boot);
