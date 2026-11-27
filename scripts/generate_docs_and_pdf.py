@@ -170,6 +170,7 @@ def create_docx(output_path):
         ["cashier", "Kavitha Cashier", "CSH01", "cashier@samiha.local", "samiha@123", "Consultation Fees, Billing, UPI/Cash, Daybook"],
         ["lab", "Ravi Lab Technician", "LAB01", "lab@samiha.local", "samiha@123", "Sample Draw, Barcode Labeling, Lab Entry"],
         ["pharmacy", "Suresh Pharmacist", "PHR01", "pharmacy@samiha.local", "samiha@123", "Formulary Batches, Dispensing, OTC Sales"],
+        ["pharmacy_sales", "Samiha Pharmacy Sales", "PHRS01", "pharmacysales@samiha.local", "samiha@123", "Dispensing, OTC Counter Sales, Bills, Alerts"],
     ]
     format_table(t3, w3, h3, d3)
 

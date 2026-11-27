@@ -13,7 +13,7 @@ const config = require('../config');
 const billShare = require('../services/billShare');
 
 const router = express.Router();
-const rxRoles = requireRole('pharmacy', 'doctor', 'nurse', 'reception', 'cashier');
+const rxRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', 'reception', 'cashier');
 
 // -------------------------------------------------------------- drug master
 router.get('/drugs', rxRoles, wrap((req, res) => {
@@ -175,7 +175,7 @@ router.get('/queue', rxRoles, wrap((_req, res) => {
  * sheet leaves the queue — recorded as filled elsewhere, with the reason,
  * rather than deleted or left to sit there for ever pretending to be work.
  */
-router.post('/prescriptions/:sheetId/decline', requireRole('pharmacy'), wrap((req, res) => {
+router.post('/prescriptions/:sheetId/decline', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
   const sheetId = int(req.params.sheetId);
   const sheet = db.prepare('SELECT * FROM prescription_sheets WHERE id = ?').get(sheetId);
   if (!sheet) throw notFound('Prescription not found');
@@ -287,7 +287,7 @@ router.get('/prescriptions/:visitId', rxRoles, wrap((req, res) => {
  * raised. An in-patient's medicines join that admission's hospital bill; an
  * out-patient's are billed and settled at the pharmacy counter itself.
  */
-router.post('/dispense', requireRole('pharmacy'), wrap((req, res) => {
+router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
   required(req.body, ['patientId', 'items']);
   const patientId = int(req.body.patientId);
   const visitId = int(req.body.visitId) || null;
@@ -497,7 +497,7 @@ router.post('/dispense', requireRole('pharmacy'), wrap((req, res) => {
  * on its own and is settled at the counter. Schedule H medicines still need a
  * prescription reference, because selling them without one is not lawful.
  */
-router.post('/counter-sale', requireRole('pharmacy'), wrap((req, res) => {
+router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
   required(req.body, ['items']);
   const items = Array.isArray(req.body.items) ? req.body.items : [];
   if (!items.length) throw badRequest('Add at least one medicine to the bill.');
@@ -743,7 +743,7 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
  * Who may send it: the pharmacist who raised it and the cashier who may be
  * settling it, which is the counter either way.
  */
-const billRoles = requireRole('pharmacy', 'cashier');
+const billRoles = requireRole('pharmacy', 'pharmacy_sales', 'cashier');
 
 router.get('/sales/:id/pdf', rxRoles, wrap((req, res) => {
   const doc = billShare.build('pharmacy_sale', int(req.params.id));

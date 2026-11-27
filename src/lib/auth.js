@@ -225,7 +225,7 @@ const seesMoney = (user) => Boolean(user) && MONEY_ROLES.includes(user.role);
  * it, and a rate on the screen while a treatment is being chosen is a thumb
  * on that scale.
  */
-const PRICE_ROLES = ['owner', 'admin', 'cashier', 'counselor', 'pharmacy', 'ward', 'nurse', 'reception'];
+const PRICE_ROLES = ['owner', 'admin', 'cashier', 'counselor', 'pharmacy', 'pharmacy_sales', 'ward', 'nurse', 'reception'];
 const seesPrices = (user) => Boolean(user) && PRICE_ROLES.includes(user.role);
 
 module.exports = {

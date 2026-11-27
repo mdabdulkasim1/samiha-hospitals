@@ -41,6 +41,7 @@ const staff = [
   { staff_code: 'NUR01', name: 'Sister Mary (M.A.)', email: 'nurse@samiha.local', role: 'nurse' },
   { staff_code: 'LAB01', name: 'Ravi Lab Technician', email: 'lab@samiha.local', role: 'lab', department_id: deptId.LAB },
   { staff_code: 'PHR01', name: 'Suresh Pharmacist', email: 'pharmacy@samiha.local', role: 'pharmacy', department_id: deptId.PHA },
+  { staff_code: 'PHRS01', name: 'Samiha Pharmacy Sales', email: 'pharmacysales@samiha.local', role: 'pharmacy_sales', department_id: deptId.PHA },
   { staff_code: 'CSH01', name: 'Kavitha Cashier', email: 'cashier@samiha.local', role: 'cashier' },
   { staff_code: 'WRD01', name: 'Ward Sister Leela', email: 'ward@samiha.local', role: 'ward', department_id: deptId.DAY },
 ];

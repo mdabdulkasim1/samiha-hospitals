@@ -51,7 +51,7 @@ function drugLabel(drug) {
 }
 const prescriberRoles = requireRole('doctor');
 // The pharmacy and the desk read prescriptions; only a doctor writes one.
-const readerRoles = requireRole('doctor', 'pharmacy', 'nurse', 'reception');
+const readerRoles = requireRole('doctor', 'pharmacy', 'pharmacy_sales', 'nurse', 'reception');
 
 /** Doses per day, for the frequencies that are not written as a slot pattern. */
 const PER_DAY = { OD: 1, BD: 2, TDS: 3, QID: 4, HS: 1, SOS: 1, STAT: 1 };

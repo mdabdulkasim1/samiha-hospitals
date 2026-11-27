@@ -113,7 +113,7 @@
     myclinic: ['admin', 'doctor'],
     consult: ['admin', 'doctor'],
     lab: ['admin', 'lab', 'doctor', 'nurse', 'reception', 'cashier'],
-    pharmacy: ['admin', 'pharmacy', 'nurse', 'reception', 'cashier'],
+    pharmacy: ['admin', 'pharmacy', 'pharmacy_sales', 'nurse', 'reception', 'cashier'],
     ipd: ['admin', 'ward', 'nurse', 'doctor', 'reception', 'cashier'],
     billing: ['admin', 'cashier', 'counselor'],
     insurance: ['admin', 'cashier', 'reception', 'counselor'],

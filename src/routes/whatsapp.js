@@ -120,7 +120,7 @@ router.get('/conversations/:number', requireAuth, wrap((req, res) => {
 }));
 
 /** Staff-initiated outbound message on an existing conversation. */
-router.post('/send', requireRole('reception', 'counselor', 'cashier', 'nurse', 'pharmacy', 'lab', 'ward'),
+router.post('/send', requireRole('reception', 'counselor', 'cashier', 'nurse', 'pharmacy', 'pharmacy_sales', 'lab', 'ward'),
   wrap(async (req, res) => {
     required(req.body, ['to', 'body']);
     const to = phone(req.body.to);

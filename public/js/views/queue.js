@@ -64,7 +64,7 @@
 
       APP.actions([
         ...(APP.can(['reception']) ? [{ id: 'arrive', label: '+ Patient arrived', kind: '', onClick: () => openArrival() }] : []),
-        ...(APP.can(['reception', 'lab', 'pharmacy', 'nurse']) ? [{ id: 'token', label: 'Issue a token', onClick: () => openIssueToken() }] : []),
+        ...(APP.can(['reception', 'lab', 'pharmacy', 'pharmacy_sales', 'nurse']) ? [{ id: 'token', label: 'Issue a token', onClick: () => openIssueToken() }] : []),
         { id: 'tv', label: 'Waiting-room screen', onClick: () => APP.navigate('display', {}) },
         { id: 'kiosk', label: 'Live TV Kiosk (/tv)', onClick: () => window.open('/tv', '_blank') },
         { id: 'refresh', label: 'Refresh', onClick: () => APP.reload() },
@@ -324,7 +324,7 @@
             ${visit.screening_due ? UI.badge('Yearly screening due', 'orange') : ''}
           </div>
           <div class="row-gap">
-            ${APP.can(['reception', 'nurse', 'doctor', 'lab', 'pharmacy'])
+            ${APP.can(['reception', 'nurse', 'doctor', 'lab', 'pharmacy', 'pharmacy_sales'])
               ? '<button class="btn ghost sm" data-act="slip">Print token slip</button>' : ''}
             <a class="btn ghost sm" href="#/patients?id=${visit.patient_id}" onclick="UI.closeAllModals()">Open patient record</a>
           </div>
@@ -439,7 +439,7 @@
     if (['vitals_done', 'with_provider'].includes(visit.status) && APP.can(['doctor'])) {
       out.push({ id: 'co', label: 'Consultation', kind: 'teal', run: go('consult', { visitId: visit.id }) });
     }
-    if (visit.prescriptions.some((p) => p.status === 'pending') && APP.can(['pharmacy'])) {
+    if (visit.prescriptions.some((p) => p.status === 'pending') && APP.can(['pharmacy', 'pharmacy_sales'])) {
       out.push({ id: 'ph', label: 'Dispense medicines', kind: 'teal', run: go('pharmacy', { visitId: visit.id }) });
     }
     if (visit.labOrders.length && APP.can(['lab'])) {

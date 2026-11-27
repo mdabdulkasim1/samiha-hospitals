@@ -153,6 +153,23 @@
           : null,
       ]);
       const worth = shelf && shelf.totals ? shelf.totals : null;
+      const isSalesRole = APP.user && APP.user.role === 'pharmacy_sales';
+      const PHARMACY_TABS = [
+        { id: 'queue', label: 'Dispensing queue' },
+        { id: 'counter', label: 'Counter sale' },
+        { id: 'prescriptions', label: 'Prescriptions' },
+        { id: 'sales', label: 'Bills' },
+        { id: 'stock', label: 'Stock & alerts' },
+        ...(!isSalesRole ? [
+          { id: 'barcodes', label: 'Barcodes' },
+          { id: 'purchases', label: 'Purchases' },
+          { id: 'register', label: 'Stock register' },
+          { id: 'opening', label: 'Opening stock' },
+          { id: 'stocktake', label: 'Stock take' },
+          { id: 'reconcile', label: 'Reconciliation' },
+          { id: 'formulary', label: 'Formulary' },
+        ] : []),
+      ];
 
       el.innerHTML = `
         <div class="grid ${worth ? 'c4' : 'c3'} mb">
@@ -169,18 +186,9 @@
         </div>
 
         <div class="tabs" id="ph-tabs">
-          <button class="active" data-tab="queue">Dispensing queue</button>
-          <button data-tab="counter">Counter sale</button>
-          <button data-tab="prescriptions">Prescriptions</button>
-          <button data-tab="sales">Bills</button>
-          <button data-tab="stock">Stock &amp; alerts</button>
-          <button data-tab="barcodes">Barcodes</button>
-          <button data-tab="purchases">Purchases</button>
-          <button data-tab="register">Stock register</button>
-          <button data-tab="opening">Opening stock</button>
-          <button data-tab="stocktake">Stock take</button>
-          <button data-tab="reconcile">Reconciliation</button>
-          <button data-tab="formulary">Formulary</button>
+          ${PHARMACY_TABS.map((t, idx) => `
+            <button class="${idx === 0 ? 'active' : ''}" data-tab="${t.id}">${t.label}</button>
+          `).join('')}
         </div>
         <div id="ph-body"></div>`;
 
@@ -495,7 +503,7 @@
             { label: 'Flags', render: (r) => r.allergies ? UI.badge('⚠ Allergy', 'danger') : '' },
             { label: '', render: (r) => `<button class="btn sm" data-open="${r.sheet_id}"
                 data-visit="${r.visit_id || ''}">Dispense</button>` +
-              (APP.can(['pharmacy'])
+              (APP.can(['pharmacy', 'pharmacy_sales'])
                 ? ` <button class="btn ghost sm" data-skip="${r.sheet_id}"
                      title="Not being filled here">Not here</button>` : '') },
           ], queue, { emptyText: 'Nothing waiting at the pharmacy counter.' });
@@ -539,14 +547,15 @@
 
         // The purchase side of the pharmacy lives in its own module — see
         // views/stock.js — but reads as four more tabs on this screen.
-        barcodes()  { return StockUI.barcodes(body); },
-        purchases() { return StockUI.purchases(body); },
-        register()  { return StockUI.register(body); },
-        opening()   { return StockUI.opening(body); },
-        stocktake() { return StockUI.stocktake(body); },
-        reconcile() { return StockUI.reconciliation(body); },
+        barcodes()  { return isSalesRole ? tabs.queue() : StockUI.barcodes(body); },
+        purchases() { return isSalesRole ? tabs.queue() : StockUI.purchases(body); },
+        register()  { return isSalesRole ? tabs.queue() : StockUI.register(body); },
+        opening()   { return isSalesRole ? tabs.queue() : StockUI.opening(body); },
+        stocktake() { return isSalesRole ? tabs.queue() : StockUI.stocktake(body); },
+        reconcile() { return isSalesRole ? tabs.queue() : StockUI.reconciliation(body); },
 
         async formulary() {
+          if (isSalesRole) return tabs.queue();
           body.innerHTML = `<div class="card">
             <div class="card-head"><h3>Drug formulary</h3>
               <input type="search" id="dq" placeholder="Search medicines…" style="max-width:260px">
@@ -573,11 +582,22 @@
         },
       };
 
+      const initialTab = (params && params.tab && PHARMACY_TABS.some((t) => t.id === params.tab))
+        ? params.tab
+        : 'queue';
+
       el.querySelectorAll('#ph-tabs button').forEach((b) => b.addEventListener('click', () => {
+        const tabId = b.dataset.tab;
+        if (!PHARMACY_TABS.some((t) => t.id === tabId)) return;
         el.querySelectorAll('#ph-tabs button').forEach((x) => x.classList.toggle('active', x === b));
-        tabs[b.dataset.tab]();
+        if (typeof tabs[tabId] === 'function') tabs[tabId]();
       }));
-      tabs.queue();
+
+      const activeBtn = el.querySelector(`#ph-tabs button[data-tab="${initialTab}"]`);
+      if (activeBtn) {
+        el.querySelectorAll('#ph-tabs button').forEach((x) => x.classList.toggle('active', x === activeBtn));
+      }
+      if (typeof tabs[initialTab] === 'function') tabs[initialTab]();
     },
   });
 

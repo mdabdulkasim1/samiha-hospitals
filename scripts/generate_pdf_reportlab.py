@@ -184,6 +184,7 @@ def generate_pdf(output_path):
         ["cashier", "Kavitha Cashier", "CSH01", "cashier@samiha.local", "samiha@123", "Consultation Fees, Billing, UPI"],
         ["lab", "Ravi Lab Technician", "LAB01", "lab@samiha.local", "samiha@123", "Sample Draw, Barcode, Results"],
         ["pharmacy", "Suresh Pharmacist", "PHR01", "pharmacy@samiha.local", "samiha@123", "Formulary, Dispensing, OTC Sale"],
+        ["pharmacy_sales", "Samiha Pharmacy Sales", "PHRS01", "pharmacysales@samiha.local", "samiha@123", "Dispensing, OTC Sales, Bills, Alerts"],
     ]
     story.append(make_table(h3, d3, w3))
     story.append(Spacer(1, 8))

@@ -29,6 +29,7 @@
     { value: 'counselor', label: 'Financial counselor — screening, assistance' },
     { value: 'lab', label: 'Lab technician — samples, results' },
     { value: 'pharmacy', label: 'Pharmacist — dispensing, stock' },
+    { value: 'pharmacy_sales', label: 'Pharmacy Sales — counter, dispensing, bills, alerts' },
     { value: 'cashier', label: 'Cashier — billing, payments, insurance' },
     { value: 'ward', label: 'Ward sister — beds, admissions, rounds' },
     /*

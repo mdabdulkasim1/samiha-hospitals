@@ -42,7 +42,7 @@
       { id: 'lab',         label: 'Diagnostics',      icon: '⚗', roles: ['admin','lab','doctor','nurse','reception','cashier'] },
       // Not a doctor's screen. What is on the shelf they can see while
       // prescribing; the counter, its bills and its till are the pharmacist's.
-      { id: 'pharmacy',    label: 'Pharmacy',         icon: '⚕', roles: ['admin','pharmacy','nurse','reception','cashier'] },
+      { id: 'pharmacy',    label: 'Pharmacy',         icon: '⚕', roles: ['admin','pharmacy','pharmacy_sales','nurse','reception','cashier'] },
     ]},
     { group: 'In-patient', items: [
       { id: 'ipd',         label: 'Wards & Beds',     icon: '⌸', roles: ['admin','ward','nurse','doctor','reception','cashier'] },
@@ -174,7 +174,7 @@
     },
 
     seesMoney() { return APP.can(['cashier', 'counselor']); },
-    seesPrices() { return APP.can(['cashier', 'counselor', 'pharmacy', 'ward', 'nurse', 'reception']); },
+    seesPrices() { return APP.can(['cashier', 'counselor', 'pharmacy', 'pharmacy_sales', 'ward', 'nurse', 'reception']); },
 
     navigate(route, params) {
       const qs = params && Object.keys(params).length

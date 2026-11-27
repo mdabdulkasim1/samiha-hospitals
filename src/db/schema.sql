@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   -- 'owner' sits above 'admin': full access to everything, and the only role
   -- that decides what the other roles may see.
   role           TEXT NOT NULL CHECK (role IN
-                   ('owner','admin','reception','counselor','nurse','doctor','lab','pharmacy','cashier','ward','store')),
+                   ('owner','admin','reception','counselor','nurse','doctor','lab','pharmacy','pharmacy_sales','cashier','ward','store')),
   department_id  INTEGER REFERENCES departments(id),
   active         INTEGER NOT NULL DEFAULT 1,
   last_login_at  TEXT,

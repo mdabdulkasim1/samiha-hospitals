@@ -50,6 +50,7 @@ Content-Type: application/json
 | **cashier** | Kavitha Cashier | `CSH01` | `cashier@samiha.local` | Billing & Accounts | **`samiha@123`** | Consultation fee collection, lab diagnostic release, central invoicing, UPI/Cash payments, daily daybook closing. |
 | **lab** | Ravi Lab Technician | `LAB01` | `lab@samiha.local` | Diagnostics / Lab | **`samiha@123`** | Specimen collection, barcode label minting, investigation result entry, worklist processing. |
 | **pharmacy** | Suresh Pharmacist | `PHR01` | `pharmacy@samiha.local` | Central Pharmacy | **`samiha@123`** | Formulary stock management, batch expiry tracking, prescription dispensing, OTC direct counter sales. |
+| **pharmacy_sales** | Samiha Pharmacy Sales | `PHRS01` | `pharmacysales@samiha.local` | Central Pharmacy | **`samiha@123`** | Dispensing queue, OTC direct counter sales, prescriptions view, bills & tax invoices, stock & expiry alerts. |
 
 ---
 

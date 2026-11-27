@@ -79,7 +79,7 @@ const SCREENS = [
  */
 const NEVER_HIDE = ['account'];
 const CONFIGURABLE_ROLES = ['admin', 'doctor', 'nurse', 'reception', 'pharmacy',
-  'lab', 'cashier', 'counselor', 'ward'];
+  'pharmacy_sales', 'lab', 'cashier', 'counselor', 'ward'];
 
 const SCREEN_IDS = new Set(SCREENS.map((s) => s.id));
 

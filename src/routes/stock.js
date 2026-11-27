@@ -19,7 +19,7 @@ const xlsx = require('../lib/xlsx');
 const config = require('../config');
 
 const router = express.Router();
-const readRoles = requireRole('pharmacy', 'doctor', 'nurse', 'cashier', 'reception');
+const readRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', 'cashier', 'reception');
 const stockRoles = requireRole('pharmacy');
 
 const round2 = pharmacy.round2;

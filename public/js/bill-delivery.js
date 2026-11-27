@@ -34,7 +34,7 @@
    */
   const MAY_SEND = {
     invoice: ['owner', 'admin', 'cashier', 'counselor'],
-    pharmacy_sale: ['owner', 'admin', 'pharmacy', 'cashier'],
+    pharmacy_sale: ['owner', 'admin', 'pharmacy', 'pharmacy_sales', 'cashier'],
   };
   const maySend = (kind) => Boolean(window.APP && APP.user && MAY_SEND[kind].includes(APP.user.role));
 
