@@ -123,7 +123,7 @@ function eligibility(policyId, { estimatedAmount = 0, roomTariffPerDay = 0, stay
 function logPreauth(preauthId, event, detail, amount, actorId) {
   db.prepare(
     'INSERT INTO preauth_events (preauth_id, event, detail, amount, actor_id) VALUES (?, ?, ?, ?, ?)'
-  ).run(preauthId, event, detail || null, amount === undefined ? null : amount, actorId || null);
+  ).run(preauthId, event, detail || null, amount == null ? 0 : amount, actorId || null);
 }
 
 /** The paperwork every cashless request needs; seeded as an unticked checklist. */
@@ -185,7 +185,7 @@ function committedOnPolicy(policyId, excludePreauthId = null) {
 function logClaim(claimId, event, detail, amount, actorId) {
   db.prepare(
     'INSERT INTO claim_events (claim_id, event, detail, amount, actor_id) VALUES (?, ?, ?, ?, ?)'
-  ).run(claimId, event, detail || null, amount === undefined ? null : amount, actorId || null);
+  ).run(claimId, event, detail || null, amount == null ? 0 : amount, actorId || null);
 }
 
 function recalcClaim(claimId) {

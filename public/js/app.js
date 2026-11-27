@@ -226,6 +226,10 @@
         refreshBadges();
         setInterval(refreshBadges, 45000);
       } catch {
+        const cur = parseHash();
+        if (cur.route === 'display') {
+          return renderPublicDisplay(cur.params);
+        }
         renderLogin();
       }
     },
@@ -689,12 +693,35 @@
     return { route: path || 'dashboard', params };
   }
 
+  async function renderPublicDisplay(params) {
+    if (window.UI && UI.closeAllModals) UI.closeAllModals();
+    APP.route = 'display';
+    APP.params = params || {};
+    const root = document.getElementById('root');
+    root.innerHTML = `
+      <div class="tv-public-shell" style="min-height:100vh;background:#061b24;padding:12px;box-sizing:border-box;">
+        <div style="display:flex;justify-content:flex-end;margin-bottom:8px;" class="no-print">
+          <div id="page-actions" class="btn-row"></div>
+        </div>
+        <div id="view"></div>
+      </div>`;
+    const view = APP.views['display'];
+    if (view && view.render) {
+      const container = document.getElementById('view');
+      container.innerHTML = UI.loading();
+      await view.render(container, params || {});
+    }
+  }
+
   async function router() {
-    if (!APP.user) return;
+    const { route, params } = parseHash();
+    if (!APP.user) {
+      if (route === 'display') return renderPublicDisplay(params);
+      return;
+    }
     // Any dialog belongs to the page it was opened from — including when the
     // hash changes through the browser's back button rather than APP.navigate.
     if (window.UI && UI.closeAllModals) UI.closeAllModals();
-    const { route, params } = parseHash();
     const view = APP.views[route];
 
     if (!view) {
@@ -806,7 +833,10 @@
     if (route === 'reset' && params.token) return renderReset(params.token);
     router();
   });
-  window.addEventListener('samiha:unauthorised', renderLogin);
+  window.addEventListener('samiha:unauthorised', () => {
+    if (parseHash().route === 'display') return renderPublicDisplay(parseHash().params);
+    renderLogin();
+  });
   document.addEventListener('DOMContentLoaded', APP.boot);
   if (document.readyState !== 'loading') APP.boot();
 })();

@@ -85,8 +85,8 @@ router.post('/', deskRoles, wrap((req, res) => {
 
   const info = db.prepare(
     `INSERT INTO enquiries (ref_no, source, name, phone, patient_id, department_id, doctor_id,
-                            subject, notes, assigned_to, follow_up_at, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                            subject, notes, status, assigned_to, follow_up_at, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?)`
   ).run(refNo, str(req.body.source), str(req.body.name), phoneNumber,
         patient ? patient.id : null, int(req.body.departmentId) || null, int(req.body.doctorId) || null,
         str(req.body.subject), str(req.body.notes),

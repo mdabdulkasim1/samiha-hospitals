@@ -116,7 +116,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
         AND (? = '' OR (? = 'released' AND o.released_at IS NOT NULL)
                     OR (? = 'awaiting' AND o.released_at IS NULL AND o.status != 'cancelled'))
         AND (? = '' OR o.order_no LIKE ? OR p.uhid LIKE ?
-             OR (p.first_name || ' ' || COALESCE(p.last_name,'')) LIKE ?)
+             OR TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) LIKE ?)
       ORDER BY CASE o.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END, o.id DESC
       LIMIT 300`
   ).all(status, status, visitId, visitId, patientId, patientId, gate, gate, gate,
@@ -126,6 +126,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
   // list to know what to run and who for.
   const prices = seesPrices(req.user);
   for (const r of rows) {
+    r.priority = r.priority || 'routine';
     r.total_price = prices ? r.total_price_raw : null;
     delete r.total_price_raw;
     r.released = Boolean(r.released_at);
@@ -143,7 +144,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
 router.get('/orders/:id', viewRoles, wrap((req, res) => {
   const id = int(req.params.id);
   const order = db.prepare(
-    `SELECT o.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
+    `SELECT o.*, p.uhid, TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name,''))) AS patient_name,
             p.age_years, p.gender, p.whatsapp, p.phone, p.allergies, p.aadhaar_number,
             u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no
        FROM lab_orders o JOIN patients p ON p.id = o.patient_id
@@ -154,6 +155,7 @@ router.get('/orders/:id', viewRoles, wrap((req, res) => {
       WHERE o.id = ?`
   ).get(id);
   if (!order) throw notFound('Order not found');
+  order.priority = order.priority || 'routine';
   order.vitals = vitals.asOf(order.patient_id, order.ordered_at);
   // `sample_type` lives on the test, and the collection counter needs it on the
   // requisition to know which tube to draw.
@@ -404,6 +406,63 @@ router.post('/orders/:id/cancel', requireRole('lab', 'doctor'), wrap((req, res) 
   db.prepare("UPDATE lab_orders SET status = 'cancelled' WHERE id = ?").run(id);
   db.prepare("UPDATE lab_order_items SET status = 'cancelled' WHERE order_id = ?").run(id);
   audit.log(req, 'cancel', 'lab_order', id, { reason: str(req.body.reason) });
+  res.json({ ok: true });
+}));
+
+router.delete('/orders/:id', requireRole('lab', 'doctor', 'admin'), wrap((req, res) => {
+  const id = int(req.params.id);
+  const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
+  if (!order) throw notFound('Order not found');
+  if (order.released_at || order.status === 'reported' || order.status === 'sample_collected') {
+    throw conflict('Cannot delete an order that has already been processed or billed.');
+  }
+  db.transaction(() => {
+    db.prepare('DELETE FROM lab_order_items WHERE order_id = ?').run(id);
+    db.prepare('DELETE FROM lab_orders WHERE id = ?').run(id);
+  })();
+  audit.log(req, 'delete', 'lab_order', id, { orderNo: order.order_no });
+  res.json({ ok: true });
+}));
+
+router.put('/orders/:id', requireRole('lab', 'doctor', 'admin'), wrap((req, res) => {
+  const id = int(req.params.id);
+  const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
+  if (!order) throw notFound('Order not found');
+  if (order.released_at || order.status === 'reported' || order.status === 'sample_collected') {
+    throw conflict('Cannot modify an order that has already been processed or billed.');
+  }
+  const tests = req.body.tests;
+  if (!Array.isArray(tests) || !tests.length) {
+    throw badRequest('Order must contain at least one test.');
+  }
+  db.transaction(() => {
+    db.prepare('UPDATE lab_orders SET priority = ?, clinical_notes = ? WHERE id = ?')
+      .run(str(req.body.priority, order.priority || 'routine'), str(req.body.clinicalNotes, order.clinical_notes), id);
+    db.prepare('DELETE FROM lab_order_items WHERE order_id = ?').run(id);
+    const addItem = db.prepare(
+      `INSERT INTO lab_order_items (order_id, test_id, test_name, price, unit, ref_range, parent_item_id, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const componentsOf = db.prepare('SELECT * FROM lab_tests WHERE component_of = ? AND active = 1 ORDER BY sort_order, id');
+    const membersOf = db.prepare('SELECT t.* FROM lab_package_items pi JOIN lab_tests t ON t.code = pi.test_code WHERE pi.package_code = ? ORDER BY pi.sort_order');
+    const expand = (test, parentId, depth) => {
+      const itemId = addItem.run(id, test.id, test.name, parentId ? 0 : test.price, test.unit, refRangeText(test), parentId, 0).lastInsertRowid;
+      if (depth > 2) return itemId;
+      const under = membersOf.all(test.code).concat(componentsOf.all(test.code));
+      under.forEach((child, i) => {
+        const kid = expand(child, itemId, depth + 1);
+        db.prepare('UPDATE lab_order_items SET sort_order = ? WHERE id = ?').run(i + 1, kid);
+      });
+      return itemId;
+    };
+    for (const t of tests) {
+      const testId = int(t.testId ?? t);
+      const test = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(testId);
+      if (!test) continue;
+      expand(test, null, 0);
+    }
+  })();
+  audit.log(req, 'update', 'lab_order', id, { orderNo: order.order_no });
   res.json({ ok: true });
 }));
 

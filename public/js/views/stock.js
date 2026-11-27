@@ -9,6 +9,7 @@
 
   const money = (v) => UI.money(v);
   const isPharmacist = () => APP.can(['pharmacy']);
+  const canPrint = () => APP.can(['pharmacy', 'nurse', 'reception', 'cashier']);
 
   // ------------------------------------------------------------------ scan
   /** Renders the shared scan box. `onHit` receives the /scan payload. */
@@ -69,28 +70,43 @@
    * A printer-ready sheet. Works on a plain A4 sheet of sticker paper and on a
    * roll label printer alike — the columns setting is what changes between them.
    */
-  function printLabels(rows, { kind = 'batch', copies = 1, columns = 3, title = 'Barcode labels' } = {}) {
+  function printLabels(rows, { kind = 'batch', copies = 1, columns = 1, title = 'Barcode labels' } = {}) {
     if (!rows || !rows.length) return UI.err('Nothing to print.');
+    const cols = Number(columns) || 1;
     let cells = '';
     for (const r of rows) {
-      for (let i = 0; i < Math.max(1, Number(copies) || 1); i += 1) cells += labelCell(r, kind);
+      for (let i = 0; i < Math.max(1, Number(copies) || 1); i += 1) {
+        cells += window.Stickers
+          ? Stickers.medicineSticker(r, { batch: kind === 'batch' ? r : null })
+          : labelCell(r, kind);
+      }
     }
-    // No watermark behind a sticker sheet: anything printed across a barcode
-    // costs the scanner reads it is there to make.
-    UI.print(`
-      <style>
-        .labels { display:grid; grid-template-columns:repeat(${Number(columns) || 3}, 1fr); gap:4mm; }
-        .label { border:1px dashed #999; padding:3mm; text-align:center; page-break-inside:avoid; }
-        .label-head { font-size:8px; letter-spacing:1px; text-transform:uppercase; color:#9E1B34; }
-        .label-name { font-weight:700; font-size:11px; margin:2px 0; line-height:1.2; }
-        .label-meta { font-size:9px; color:#333; }
-        .label svg { margin-top:2px; }
-      </style>
-      <div class="labels">${cells}</div>`, title, { watermark: false });
+    if (window.Stickers) {
+      UI.print(
+        Stickers.sheetStyles(50, 25, cols) + Stickers.medicineStyles + `<div class="sheet">${cells}</div>`,
+        title,
+        { standalone: true, watermark: false, width: 760, height: 620 }
+      );
+    } else {
+      UI.print(`
+        <style>
+          .labels { display:grid; grid-template-columns:repeat(${cols}, 1fr); gap:4mm; }
+          .label { border:1px dashed #999; padding:3mm; text-align:center; page-break-inside:avoid; }
+          .label-head { font-size:8px; letter-spacing:1px; text-transform:uppercase; color:#9E1B34; }
+          .label-name { font-weight:700; font-size:11px; margin:2px 0; line-height:1.2; }
+          .label-meta { font-size:9px; color:#333; }
+          .label svg { margin-top:2px; }
+        </style>
+        <div class="labels">${cells}</div>`, title, { watermark: false });
+    }
   }
 
   /** Ask how many stickers and how they sit on the sheet, then print. */
   function openLabelDialog(rows, kind, title) {
+    if (!rows || !rows.length) return UI.err('Nothing to print.');
+    if (rows.length === 1 && window.Stickers) {
+      return Stickers.open('medicine', rows[0]);
+    }
     UI.modal({
       title: title || 'Print barcode labels',
       size: 'narrow',
@@ -99,8 +115,8 @@
         <form id="lb-form">
           <div class="grid c2">
             ${UI.field({ name: 'copies', label: 'Copies of each', type: 'number', min: 1, value: 1 })}
-            ${UI.field({ name: 'columns', label: 'Labels across the page', type: 'number', min: 1, max: 6, value: 3,
-              hint: 'Use 1 for a roll printer' })}
+            ${UI.field({ name: 'columns', label: 'Labels across the page', type: 'number', min: 1, max: 6, value: 1,
+              hint: '1 for TSC / thermal roll printer, 3 for A4 sheet' })}
           </div>
         </form>
         <div class="mt" style="max-width:180px">${labelCell(rows[0], kind)}</div>`,
@@ -127,7 +143,7 @@
 
       <div class="card"><div class="card-head"><h3>Medicine barcodes</h3>
         <input type="search" id="bc-q" placeholder="Search medicines…" style="max-width:220px">
-        ${isPharmacist() ? `
+        ${canPrint() ? `
           <button class="btn ghost sm" id="bc-fill">Generate for every medicine missing one</button>
           <button class="btn sm" id="bc-print">Print label sheet</button>` : ''}</div>
         <div id="bc-stats"></div>
@@ -147,53 +163,60 @@
     const selected = new Set();
 
     const load = async () => {
-      const data = await API.get('/api/stock/barcodes' + API.qs({ q: body.querySelector('#bc-q').value.trim() }));
-      body.querySelector('#bc-stats').innerHTML = `
-        <div class="grid c3" style="padding:12px 16px 0">
-          <div class="stat teal"><div class="label">Medicines</div><div class="value">${UI.num(data.total)}</div></div>
-          <div class="stat ok"><div class="label">Scannable</div>
-            <div class="value">${UI.num(data.total - data.missing)}</div><div class="foot">Barcode linked or printed</div></div>
-          <div class="stat ${data.missing ? 'crimson' : ''}"><div class="label">Still without a code</div>
-            <div class="value">${UI.num(data.missing)}</div><div class="foot">Generate and paste a label</div></div>
-        </div>`;
+      try {
+        const data = await API.get('/api/stock/barcodes' + API.qs({ q: body.querySelector('#bc-q').value.trim() }));
+        body.querySelector('#bc-stats').innerHTML = `
+          <div class="grid c3" style="padding:12px 16px 0">
+            <div class="stat teal"><div class="label">Medicines</div><div class="value">${UI.num(data.total)}</div></div>
+            <div class="stat ok"><div class="label">Scannable</div>
+              <div class="value">${UI.num(data.total - data.missing)}</div><div class="foot">Barcode linked or printed</div></div>
+            <div class="stat ${data.missing ? 'crimson' : ''}"><div class="label">Still without a code</div>
+              <div class="value">${UI.num(data.missing)}</div><div class="foot">Generate and paste a label</div></div>
+          </div>`;
 
-      body.querySelector('#bc-list').innerHTML = UI.table([
-        { label: '', render: (d) => d.barcode
-          ? `<input type="checkbox" data-pick="${d.id}"${selected.has(d.id) ? ' checked' : ''}>` : '' },
-        { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
-          `<div class="muted small"><code>${UI.esc(d.code)}</code> ${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
-        { label: 'Barcode', render: (d) => d.barcode
-          ? `<div style="max-width:160px">${Barcode.svg(d.barcode, { module: 1.2, height: 30, fontSize: 9 })}</div>`
-          : UI.badge('No code yet', 'danger') },
-        { label: 'On hand', num: true, render: (d) => UI.num(d.on_hand) },
-        { label: 'Batch labels', num: true, render: (d) => UI.num(d.labelled_batches) },
-        { label: '', render: (d) => !isPharmacist() ? '' : (d.barcode
-          ? `<button class="btn ghost sm" data-one="${d.id}">Print</button>`
-          : `<button class="btn sm" data-gen="${d.id}">Generate</button>
-             <button class="btn ghost sm" data-link="${d.id}">Scan pack</button>`) },
-      ], data.rows, { emptyText: 'No medicine matched.' });
+        body.querySelector('#bc-list').innerHTML = UI.table([
+          { label: '', render: (d) => d.barcode
+            ? `<input type="checkbox" data-pick="${d.id}"${selected.has(d.id) ? ' checked' : ''}>` : '' },
+          { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
+            `<div class="muted small"><code>${UI.esc(d.code)}</code> ${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
+          { label: 'Barcode', render: (d) => d.barcode
+            ? `<div style="max-width:160px">${Barcode.svg(d.barcode, { module: 1.2, height: 30, fontSize: 9 })}</div>`
+            : UI.badge('No code yet', 'danger') },
+          { label: 'On hand', num: true, render: (d) => UI.num(d.on_hand) },
+          { label: 'Batch labels', num: true, render: (d) => UI.num(d.labelled_batches) },
+          { label: '', render: (d) => !canPrint() ? '' : (d.barcode
+            ? `<button class="btn ghost sm" data-one="${d.id}">Print</button>`
+            : `<button class="btn sm" data-gen="${d.id}">Generate</button>
+               <button class="btn ghost sm" data-link="${d.id}">Scan pack</button>`) },
+        ], data.rows, { emptyText: 'No medicine matched.' });
 
-      body.querySelectorAll('[data-pick]').forEach((cb) => cb.addEventListener('change', () => {
-        const id = Number(cb.dataset.pick);
-        if (cb.checked) selected.add(id); else selected.delete(id);
-      }));
-      body.querySelectorAll('[data-gen]').forEach((b) => b.addEventListener('click', async () => {
-        const drug = await API.post(`/api/stock/barcodes/drug/${b.dataset.gen}/generate`, {});
-        UI.ok(`${drug.name} is now ${drug.barcode}.`);
-        await load();
-        openLabelDialog([drug], 'drug', `Labels for ${drug.name}`);
-      }));
-      body.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', async () => {
-        const code = prompt('Scan the barcode printed on the pack:');
-        if (!code || !code.trim()) return;
-        await API.post(`/api/stock/barcodes/drug/${b.dataset.link}`, { barcode: code.trim() });
-        UI.ok('Pack barcode linked.');
-        load();
-      }));
-      body.querySelectorAll('[data-one]').forEach((b) => b.addEventListener('click', async () => {
-        const rows = await API.get('/api/stock/labels/drugs' + API.qs({ drugIds: b.dataset.one }));
-        openLabelDialog(rows, 'drug', `Labels for ${rows[0].name}`);
-      }));
+        body.querySelectorAll('[data-pick]').forEach((cb) => cb.addEventListener('change', () => {
+          const id = Number(cb.dataset.pick);
+          if (cb.checked) selected.add(id); else selected.delete(id);
+        }));
+        body.querySelectorAll('[data-gen]').forEach((b) => b.addEventListener('click', async () => {
+          const drug = await API.post(`/api/stock/barcodes/drug/${b.dataset.gen}/generate`, {});
+          UI.ok(`${drug.name} is now ${drug.barcode}.`);
+          await load();
+          if (window.Stickers) Stickers.open('medicine', drug);
+          else openLabelDialog([drug], 'drug', `Labels for ${drug.name}`);
+        }));
+        body.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', async () => {
+          const code = prompt('Scan the barcode printed on the pack:');
+          if (!code || !code.trim()) return;
+          await API.post(`/api/stock/barcodes/drug/${b.dataset.link}`, { barcode: code.trim() });
+          UI.ok('Pack barcode linked.');
+          load();
+        }));
+        body.querySelectorAll('[data-one]').forEach((b) => b.addEventListener('click', async () => {
+          const rows = await API.get('/api/stock/labels/drugs' + API.qs({ drugIds: b.dataset.one }));
+          if (!rows || !rows.length) return UI.err('Medicine not found.');
+          if (window.Stickers) Stickers.open('medicine', rows[0]);
+          else openLabelDialog(rows, 'drug', `Labels for ${rows[0].name}`);
+        }));
+      } catch (err) {
+        body.querySelector('#bc-list').innerHTML = `<div class="alert danger" style="margin:16px">${UI.esc(err.message)}</div>`;
+      }
     };
 
     let t;

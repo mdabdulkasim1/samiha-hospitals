@@ -41,7 +41,7 @@ const management = requireRole();
  * on the one route that needs it rather than opening every other route to
  * an eight-megabyte body.
  */
-const fileBody = express.json({ limit: '8mb' });
+const fileBody = express.json({ limit: '15mb' });
 const MAX_FILE = 6 * 1024 * 1024;
 const FILE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'application/pdf'];
 

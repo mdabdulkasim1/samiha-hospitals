@@ -15,6 +15,8 @@
  * standing next to it.
  */
 const express = require('express');
+const crypto = require('crypto');
+const config = require('../config');
 const { db } = require('../db');
 const clinicClock = require('../lib/clinicClock');
 const { wrap, badRequest } = require('../lib/http');
@@ -247,16 +249,55 @@ router.post('/tokens/:id/room', deskRoles, wrap((req, res) => {
   res.json(queue.moveRoom(Number(req.params.id), int(req.body.roomId) || null));
 }));
 
+function getTvPin() {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE `key` = ?").get('tv_display_pin');
+    if (row && row.value) return String(row.value).trim();
+  } catch (_) { }
+  return String(process.env.TV_DISPLAY_PIN || '2026').trim();
+}
+
+function computeTvToken(pin) {
+  return crypto.createHmac('sha256', config.session.secret || 'samiha-dev-secret')
+    .update('tv-display:' + pin).digest('hex');
+}
+
+function isValidTvAccess(req) {
+  if (req.user) return true; // logged-in staff always allowed
+  const expectedPin = getTvPin();
+  const pin = req.headers['x-tv-pin'] || req.query.pin;
+  if (pin && String(pin).trim() === expectedPin) return true;
+
+  const expectedToken = computeTvToken(expectedPin);
+  const token = req.headers['x-tv-token'] || req.query.tvToken;
+  if (token && String(token).trim() === expectedToken) return true;
+
+  return false;
+}
+
+router.post('/display/verify-pin', wrap((req, res) => {
+  const pin = String(req.body.pin || '').trim();
+  const expectedPin = getTvPin();
+  if (!pin || pin !== expectedPin) {
+    return res.status(401).json({ ok: false, error: 'Incorrect PIN. Please enter the valid TV security PIN.' });
+  }
+  res.json({ ok: true, tvToken: computeTvToken(expectedPin) });
+}));
+
 // ------------------------------------------------- the screen in the corridor
-router.get('/display', anyone, wrap((req, res) => {
+router.get('/display', wrap((req, res) => {
+  if (!isValidTvAccess(req)) {
+    return res.status(401).json({ error: 'PIN required', needsPin: true });
+  }
   /*
    * The board shows the building the screen is hanging in. A television at
    * one branch calling numbers issued at another is worse than a blank
    * screen — somebody would stand up.
    */
+  const branchId = req.branchId || (req.query.branchId ? Number(req.query.branchId) : null);
   res.json({
     ...queue.display(str(req.query.floor), str(req.query.date) || today(), new Date(),
-      { branchId: req.branchId }),
+      { branchId }),
     slides: slideList(str(req.query.floor)),
   });
 }));
@@ -269,7 +310,7 @@ router.get('/display', anyone, wrap((req, res) => {
  * because this container is rebuilt on every deploy — a poster written
  * beside the code is gone by the next release.
  */
-const slideBody = express.json({ limit: '8mb' });
+const slideBody = express.json({ limit: '15mb' });
 const MAX_SLIDE = 6 * 1024 * 1024;
 const SLIDE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
@@ -345,8 +386,11 @@ router.get('/slides', anyone, wrap((req, res) => {
   });
 }));
 
-/** The image itself. Cached hard: a television re-fetches it all day. */
-router.get('/slides/:id/image', anyone, wrap((req, res) => {
+/** The image itself. Cached hard: a television re-fetches it all day. Protected by TV PIN or staff session. */
+router.get('/slides/:id/image', wrap((req, res) => {
+  if (!isValidTvAccess(req)) {
+    return res.status(401).json({ error: 'PIN required', needsPin: true });
+  }
   const row = db.prepare('SELECT mime, content FROM display_slides WHERE id = ?')
     .get(Number(req.params.id));
   if (!row) throw badRequest('No such slide.');

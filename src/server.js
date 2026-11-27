@@ -14,8 +14,8 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: false }));
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: false, limit: '15mb' }));
 
 // Minimal cookie helpers (avoids pulling in cookie-parser for two functions).
 app.use((req, res, next) => {

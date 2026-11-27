@@ -619,12 +619,7 @@
 
           <div class="card"><div class="card-head"><h3>Diagnostic orders</h3>
             <button class="btn ghost sm" id="order-labs">+ Order tests</button></div>
-            <div class="card-body" id="lab-list">
-              ${visit.labOrders.length ? visit.labOrders.map((o) =>
-                `<div class="mb small"><b>${UI.esc(o.order_no)}</b> ${UI.statusBadge(o.status)}
-                 <div class="muted">${UI.esc(o.tests || '')}</div></div>`).join('')
-                : '<div class="muted small">None ordered.</div>'}
-            </div>
+            <div class="card-body" id="lab-list"></div>
           </div>
 
           <div class="card"><div class="card-head"><h3>Actions</h3></div>
@@ -914,9 +909,79 @@
     });
 
     // ---- lab ordering ----------------------------------------------------
+    const drawLabs = () => {
+      const host = el.querySelector('#lab-list');
+      const active = (visit.labOrders || []).filter((o) => o.status !== 'cancelled');
+      if (!active.length) {
+        host.innerHTML = '<div class="muted small">None ordered.</div>';
+        return;
+      }
+      const isSigned = !!(c && c.signed_at);
+      host.innerHTML = active.map((o) => {
+        const canModify = !isSigned && !o.released_at && o.status !== 'reported' && o.status !== 'sample_collected';
+        return `
+          <div class="mb small" style="border-bottom:1px solid var(--line);padding-bottom:8px">
+            <div class="row-between">
+              <span><b>${UI.esc(o.order_no)}</b> ${UI.statusBadge(o.status || 'pending')}</span>
+              ${canModify ? `
+                <span class="btn-row">
+                  <button type="button" class="btn ghost sm" data-change-order="${o.id}" title="Change tests">Change</button>
+                  <button type="button" class="btn ghost sm" data-remove-order="${o.id}" style="color:var(--danger)" title="Remove order">Remove</button>
+                </span>` : ''}
+            </div>
+            <div class="muted">${UI.esc(o.tests || '')}</div>
+          </div>`;
+      }).join('');
+
+      host.querySelectorAll('[data-remove-order]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const orderId = Number(btn.dataset.removeOrder);
+          const order = (visit.labOrders || []).find((x) => x.id === orderId);
+          if (!(await UI.confirm(`Remove diagnostic order ${order ? order.order_no : ''}?`))) return;
+          try {
+            try {
+              await API.delete(`/api/lab/orders/${orderId}`);
+            } catch {
+              await API.post(`/api/lab/orders/${orderId}/cancel`, { reason: 'Removed by consulting doctor' });
+            }
+            visit.labOrders = (visit.labOrders || []).filter((x) => x.id !== orderId);
+            drawLabs();
+            UI.ok('Diagnostic order removed.');
+          } catch (err) {
+            UI.err(err.message);
+          }
+        });
+      });
+
+      host.querySelectorAll('[data-change-order]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const orderId = Number(btn.dataset.changeOrder);
+          const order = (visit.labOrders || []).find((x) => x.id === orderId);
+          openLabOrder({
+            patientId: visit.patient_id, visitId, patientName: visit.patient_name, tests,
+            existingOrder: order,
+            onPlaced: (updated) => {
+              if (updated) {
+                const idx = (visit.labOrders || []).findIndex((x) => x.id === orderId);
+                if (idx !== -1) visit.labOrders[idx] = { ...visit.labOrders[idx], ...updated };
+              }
+              drawLabs();
+            },
+          });
+        });
+      });
+    };
+    drawLabs();
+
     el.querySelector('#order-labs').addEventListener('click', () => openLabOrder({
       patientId: visit.patient_id, visitId, patientName: visit.patient_name, tests,
-      onPlaced: () => APP.reload(),
+      onPlaced: (newOrder) => {
+        if (newOrder) {
+          visit.labOrders = visit.labOrders || [];
+          visit.labOrders.push(newOrder);
+        }
+        drawLabs();
+      },
     }));
 
     // ---- save / sign -----------------------------------------------------
@@ -925,8 +990,15 @@
     el.querySelector('#save-note').addEventListener('click', async (e) => {
       e.target.disabled = true;
       try {
-        await API.post(`/api/visits/${visitId}/consultation`, collect());
+        const res = await API.post(`/api/visits/${visitId}/consultation`, collect());
         UI.ok('Clinical note saved.');
+        if (res && Array.isArray(res.prescriptions)) {
+          prescriptions = res.prescriptions.map((p) => ({
+            drugId: p.drug_id, drugName: p.drug_name, dose: p.dose, frequency: p.frequency,
+            route: p.route, durationDays: p.duration_days, quantity: p.quantity, instructions: p.instructions,
+          }));
+          drawRx();
+        }
       } catch (err) { UI.err(err.message); } finally { e.target.disabled = false; }
     });
 
@@ -957,24 +1029,40 @@
    * needs; the cashier prices it and takes the money; the bench sees it after
    * that. The dialog says so rather than letting the order look finished.
    */
-  async function openLabOrder({ patientId, visitId = null, patientName = '', tests = null, onPlaced }) {
+  async function openLabOrder({ patientId, visitId = null, patientName = '', tests = null, existingOrder = null, onPlaced }) {
     const catalogue = tests || await API.get('/api/masters/lab-tests');
     const chosen = new Set();
-    // Prices only exist here for the desks that may see them; a doctor's copy
-    // of the catalogue arrives with them blanked by the server.
+    if (existingOrder && existingOrder.test_ids) {
+      String(existingOrder.test_ids).split(',').forEach((id) => {
+        const n = Number(id.trim());
+        if (n) chosen.add(n);
+      });
+    }
     const prices = APP.seesPrices();
 
     UI.modal({
-      title: `Order diagnostics${patientName ? ' — ' + patientName : ''}`,
+      title: existingOrder ? `Change diagnostics — ${existingOrder.order_no}` : `Order diagnostics${patientName ? ' — ' + patientName : ''}`,
       size: 'wide',
       body: `<div class="search-row"><input type="search" id="lt-q" placeholder="Filter tests…" autofocus>
-          <select name="priority"><option value="routine">Routine</option>
-            <option value="urgent">Urgent</option><option value="stat">STAT</option></select></div>
+          <select name="priority">
+            <option value="routine"${existingOrder && existingOrder.priority === 'routine' ? ' selected' : ''}>Routine</option>
+            <option value="urgent"${existingOrder && existingOrder.priority === 'urgent' ? ' selected' : ''}>Urgent</option>
+            <option value="stat"${existingOrder && existingOrder.priority === 'stat' ? ' selected' : ''}>STAT</option>
+          </select></div>
         <div id="lt-list" class="table-wrap" style="max-height:340px;overflow-y:auto"></div>
-        ${UI.field({ name: 'clinicalNotes', label: 'Clinical notes for the lab', placeholder: 'e.g. fasting sample, suspected anaemia' })}
-        <div id="lt-total" class="alert info" hidden></div>`,
-      footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="order">Place order</button>`,
+        ${UI.field({ name: 'clinicalNotes', label: 'Clinical notes for the lab', placeholder: 'e.g. fasting sample, suspected anaemia', value: existingOrder ? existingOrder.clinical_notes || '' : '' })}
+        <div id="lt-total" class="alert info" ${chosen.size ? '' : 'hidden'}></div>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="order">${existingOrder ? 'Update order' : 'Place order'}</button>`,
       onMount(modal) {
+        const updateTotal = () => {
+          const total = catalogue.filter((t) => chosen.has(t.id)).reduce((sum, t) => sum + (t.price || 0), 0);
+          const out = modal.querySelector('#lt-total');
+          out.hidden = !chosen.size;
+          out.innerHTML = prices
+            ? `${chosen.size} test(s) selected — <b>${UI.money(total)}</b> will be added to the bill.`
+            : `${chosen.size} test(s) selected. The cashier prices these and takes the payment;
+               the lab starts once the bill is settled.`;
+        };
         const draw = (filter = '') => {
           const rows = catalogue.filter((t) => !filter
             || t.name.toLowerCase().includes(filter) || t.code.toLowerCase().includes(filter));
@@ -989,29 +1077,44 @@
           modal.querySelectorAll('[data-test]').forEach((cb) => cb.addEventListener('change', () => {
             const id = Number(cb.dataset.test);
             if (cb.checked) chosen.add(id); else chosen.delete(id);
-            const total = catalogue.filter((t) => chosen.has(t.id)).reduce((sum, t) => sum + (t.price || 0), 0);
-            const out = modal.querySelector('#lt-total');
-            out.hidden = !chosen.size;
-            out.innerHTML = prices
-              ? `${chosen.size} test(s) selected — <b>${UI.money(total)}</b> will be added to the bill.`
-              : `${chosen.size} test(s) selected. The cashier prices these and takes the payment;
-                 the lab starts once the bill is settled.`;
+            updateTotal();
           }));
         };
         draw();
+        updateTotal();
         modal.querySelector('#lt-q').addEventListener('input', (e) => draw(e.target.value.trim().toLowerCase()));
       },
       async onAction(act, modal) {
         if (act !== 'order') return;
         if (!chosen.size) { UI.err('Select at least one test.'); return 'keep'; }
         const values = UI.formValues(modal);
-        const order = await API.post('/api/lab/orders', {
-          patientId, visitId,
-          tests: [...chosen].map((id) => ({ testId: id })),
-          priority: values.priority, clinicalNotes: values.clinicalNotes,
-        });
-        UI.ok(`Order ${order.order_no} placed — it goes to the cashier, then the lab.`);
-        if (onPlaced) onPlaced(order);
+        if (existingOrder) {
+          await API.put(`/api/lab/orders/${existingOrder.id}`, {
+            tests: [...chosen].map((id) => ({ testId: id })),
+            priority: values.priority, clinicalNotes: values.clinicalNotes,
+          });
+          const chosenTests = catalogue.filter((t) => chosen.has(t.id));
+          const updated = {
+            ...existingOrder,
+            tests: chosenTests.map((t) => t.name).join(', '),
+            test_ids: [...chosen].join(','),
+            priority: values.priority,
+            clinical_notes: values.clinicalNotes,
+          };
+          UI.ok(`Order ${existingOrder.order_no} updated.`);
+          if (onPlaced) onPlaced(updated);
+        } else {
+          const order = await API.post('/api/lab/orders', {
+            patientId, visitId,
+            tests: [...chosen].map((id) => ({ testId: id })),
+            priority: values.priority, clinicalNotes: values.clinicalNotes,
+          });
+          const chosenTests = catalogue.filter((t) => chosen.has(t.id));
+          order.tests = chosenTests.map((t) => t.name).join(', ');
+          order.test_ids = [...chosen].join(',');
+          UI.ok(`Order ${order.order_no} placed — it goes to the cashier, then the lab.`);
+          if (onPlaced) onPlaced(order);
+        }
       },
     });
   }

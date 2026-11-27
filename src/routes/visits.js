@@ -494,13 +494,13 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
 
     // Prescriptions — replace the pending set so an edited plan stays consistent.
     if (Array.isArray(req.body.prescriptions)) {
-      db.prepare("DELETE FROM prescriptions WHERE consultation_id = ? AND status = 'pending'").run(consultationId);
+      db.prepare("DELETE FROM prescriptions WHERE consultation_id = ? AND (status = 'pending' OR status IS NULL)").run(consultationId);
       for (const rx of req.body.prescriptions) {
         if (!rx || !rx.drugName) continue;
         db.prepare(
           `INSERT INTO prescriptions (consultation_id, visit_id, patient_id, drug_id, drug_name, dose,
-                                      frequency, route, duration_days, quantity, instructions)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                                      frequency, route, duration_days, quantity, instructions, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'))`
         ).run(consultationId, id, visit.patient_id, int(rx.drugId) || null, str(rx.drugName),
               str(rx.dose), str(rx.frequency), str(rx.route, 'oral'),
               rx.durationDays === undefined ? null : int(rx.durationDays),
@@ -591,8 +591,10 @@ router.get('/:id/results-page', clinicalRoles, wrap((req, res) => {
     labOrders: db.prepare(
       `SELECT o.*, (SELECT GROUP_CONCAT(test_name, ', ') FROM lab_order_items
          WHERE order_id = o.id AND parent_item_id IS NULL) AS tests,
-              (SELECT COALESCE(SUM(price),0) FROM lab_order_items WHERE order_id = o.id) AS total_price
-         FROM lab_orders o WHERE o.visit_id = ? ORDER BY o.id`
+            (SELECT GROUP_CONCAT(test_id) FROM lab_order_items
+         WHERE order_id = o.id AND parent_item_id IS NULL) AS test_ids,
+            (SELECT COALESCE(SUM(price),0) FROM lab_order_items WHERE order_id = o.id) AS total_price
+         FROM lab_orders o WHERE o.visit_id = ? AND (o.status IS NULL OR o.status != 'cancelled') ORDER BY o.id`
     ).all(id),
     // "M.A. Prints Medication List"
     medicationList: db.prepare('SELECT * FROM prescriptions WHERE visit_id = ? ORDER BY id').all(id),
@@ -626,8 +628,10 @@ router.get('/:id', clinicalRoles, wrap((req, res) => {
   visit.consultation = consultation ? consultationPayload(consultation.id) : null;
   visit.labOrders = db.prepare(
     `SELECT o.*, (SELECT GROUP_CONCAT(test_name, ', ') FROM lab_order_items
-         WHERE order_id = o.id AND parent_item_id IS NULL) AS tests
-       FROM lab_orders o WHERE o.visit_id = ? ORDER BY o.id`
+         WHERE order_id = o.id AND parent_item_id IS NULL) AS tests,
+            (SELECT GROUP_CONCAT(test_id) FROM lab_order_items
+         WHERE order_id = o.id AND parent_item_id IS NULL) AS test_ids
+       FROM lab_orders o WHERE o.visit_id = ? AND (o.status IS NULL OR o.status != 'cancelled') ORDER BY o.id`
   ).all(id);
   visit.prescriptions = db.prepare('SELECT * FROM prescriptions WHERE visit_id = ? ORDER BY id').all(id);
   visit.invoices = seesMoney(req.user)

@@ -138,7 +138,7 @@
           const host = body.querySelector('#dx-list');
           host.innerHTML = UI.table([
             { label: 'Order', render: (r) => `<code>${UI.esc(r.order_no)}</code>` +
-              (r.priority !== 'routine'
+              (r.priority && r.priority !== 'routine'
                 ? ' ' + UI.badge(r.priority.toUpperCase(), r.priority === 'stat' ? 'danger' : 'warn') : '') },
             { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
               `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}${
@@ -402,7 +402,7 @@
           ${UI.esc(order.age_years || '—')}${UI.esc((order.gender || '').charAt(0).toUpperCase())}
           ${order.visit_no ? ' · ' + UI.esc(order.visit_no) : ''}
           ${order.doctor_code ? ' · ordered by ' + UI.esc(order.doctor_code) : ''}
-          ${order.priority !== 'routine'
+          ${order.priority && order.priority !== 'routine'
             ? ` · <b style="color:var(--danger)">${UI.esc(order.priority.toUpperCase())}</b>` : ''}
           ${order.clinical_notes ? `<div class="muted small mt">${UI.esc(order.clinical_notes)}</div>` : ''}
         </div>

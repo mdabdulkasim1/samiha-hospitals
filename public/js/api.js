@@ -8,6 +8,10 @@
   async function request(method, path, body) {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
+    const tvToken = localStorage.getItem('samiha_tv_token');
+    if (tvToken) headers['X-TV-Token'] = tvToken;
+    const tvPin = localStorage.getItem('samiha_tv_pin');
+    if (tvPin) headers['X-TV-PIN'] = tvPin;
 
     const res = await fetch(path, {
       method,
@@ -17,6 +21,16 @@
     });
 
     if (res.status === 401 && !path.includes('/auth/')) {
+      if (path.includes('/queue/display')) {
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+        const err = new Error((data && data.error) || 'PIN required');
+        err.status = 401;
+        err.needsPin = true;
+        err.payload = data;
+        throw err;
+      }
       API.setToken(null);
       window.dispatchEvent(new CustomEvent('samiha:unauthorised'));
       throw new Error('Your session has expired. Please sign in again.');
@@ -67,6 +81,13 @@
       token = value;
       if (value) localStorage.setItem('samiha_token', value);
       else localStorage.removeItem('samiha_token');
+    },
+    getTvToken: () => localStorage.getItem('samiha_tv_token'),
+    setTvToken(tok, pin) {
+      if (tok) localStorage.setItem('samiha_tv_token', tok);
+      else localStorage.removeItem('samiha_tv_token');
+      if (pin) localStorage.setItem('samiha_tv_pin', pin);
+      else localStorage.removeItem('samiha_tv_pin');
     },
     qs(params) {
       const parts = Object.entries(params || {})

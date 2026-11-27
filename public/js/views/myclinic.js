@@ -41,7 +41,13 @@
                 : (data.hours ? 'Visiting hours ' + UI.esc(data.hours) : 'No visiting hours fixed for this day')}
                 ${data.doctor.room_no ? ' · Room ' + UI.esc(data.doctor.room_no) : ''}</div>
             </div>
-            <div class="btn-row">
+            <div class="btn-row" style="align-items:center;flex-wrap:wrap;gap:8px">
+              ${data.doctors && data.doctors.length > 0 ? `
+                <label class="muted small" style="margin-right:2px">Doctor:</label>
+                <select id="d-doctor" style="max-width:240px;font-weight:600;padding:6px 10px;border-radius:6px;border:1px solid var(--border)">
+                  ${data.doctors.map(d => `<option value="${d.id}" ${d.id === data.doctor.id ? 'selected' : ''}>${UI.esc(d.name)}${d.specialization ? ' · ' + UI.esc(d.specialization) : ''}</option>`).join('')}
+                </select>
+              ` : ''}
               <button class="btn ghost sm" id="d-prev">← Previous day</button>
               <input type="date" id="d-date" value="${UI.esc(date)}" style="max-width:165px">
               <button class="btn ghost sm" id="d-next">Next day →</button>
@@ -120,10 +126,21 @@
 
       el.querySelector('#d-upcoming').querySelectorAll('tbody tr').forEach((tr, i) => {
         tr.style.cursor = 'pointer';
-        tr.addEventListener('click', () => APP.navigate('myclinic', { date: data.upcoming[i].date }));
+        tr.addEventListener('click', () => APP.navigate('myclinic', {
+          date: data.upcoming[i].date,
+          doctorId: data.doctor ? data.doctor.id : undefined,
+        }));
       });
 
-      const go = (d) => APP.navigate('myclinic', { date: d });
+      const go = (d) => APP.navigate('myclinic', {
+        date: d,
+        doctorId: data.doctor ? data.doctor.id : undefined,
+      });
+      if (el.querySelector('#d-doctor')) {
+        el.querySelector('#d-doctor').addEventListener('change', (e) => {
+          APP.navigate('myclinic', { date, doctorId: e.target.value });
+        });
+      }
       el.querySelector('#d-date').addEventListener('change', (e) => go(e.target.value));
       el.querySelector('#d-prev').addEventListener('click', () => go(shift(date, -1)));
       el.querySelector('#d-next').addEventListener('click', () => go(shift(date, 1)));

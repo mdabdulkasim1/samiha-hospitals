@@ -98,6 +98,10 @@ function attachUser(req, _res, next) {
 
 /** Rejects unauthenticated requests. */
 function requireAuth(req, _res, next) {
+  // Allow TV display PIN verification, queue display, and slide images without staff login
+  if (req.path === '/queue/display' || req.path === '/queue/display/verify-pin' || /^\/queue\/slides\/\d+\/image$/.test(req.path)) {
+    return next();
+  }
   if (!req.user) return next(unauthorized());
   next();
 }

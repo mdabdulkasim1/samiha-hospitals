@@ -365,6 +365,7 @@ router.post('/', requireRole('reception'), wrap((req, res) => {
 
   const uhid = generate('uhid');
   const fields = {
+    active: 1,
     stage,
     enquiry_at: stage === 'enquiry' ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
     uhid,

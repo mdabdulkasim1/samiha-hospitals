@@ -98,7 +98,7 @@ test.before(async () => {
     title: 'Mrs.', firstName: 'Ayesha', lastName: 'Begum', gender: 'female', age: 34,
     phone: '9876543210', guardianRelation: 'W/o', guardianName: 'Mohamed Rafiq',
     address: '14, Nethaji Road, Melapalayam', city: 'Tirunelveli', pincode: '627005',
-    consentTreatment: true,
+    consentTreatment: true, allowDuplicate: true,
   });
   assert.strictEqual(made.status, 201, JSON.stringify(made.body));
   ids.patient = made.body.id;
@@ -161,7 +161,7 @@ test('the address uses both lines rather than ending in three dots', async () =>
 
 test('a record with gaps prints the blanks rather than the word undefined', async () => {
   const bare = (await api('POST', '/api/patients', {
-    firstName: 'Rafeek', gender: 'male', phone: '9000000077', consentTreatment: true,
+    firstName: 'Rafeek', gender: 'male', phone: '9000000077', consentTreatment: true, allowDuplicate: true,
   })).body;
   const p = (await api('GET', `/api/patients/${bare.id}`)).body;
   const { Stickers } = loadStickers();
@@ -225,7 +225,7 @@ test('printing asks for its own page size and no watermark over the bars', async
   assert.strictEqual((html.match(/class="sticker sample"/g) || []).length, 3, 'three tubes, three stickers');
 
   box.Stickers.print('file', p, { copies: 1 });
-  assert.ok(box.printed.html.includes('@page { size: 100mm 65mm; margin: 0; }'));
+  assert.ok(box.printed.html.includes('@page { size: 100mm 75mm; margin: 0; }'));
 
   /*
    * The watermark is off and the application stylesheet is left out. Either
@@ -244,4 +244,31 @@ test('more than forty copies is a jammed printer, not an order', async () => {
   const box = loadStickers();
   box.Stickers.print('sample', p, { copies: 500 });
   assert.strictEqual((box.printed.html.match(/class="sticker sample"/g) || []).length, 40);
+});
+
+test('the medicine sticker carries the medicine name, strength, MRP, clinic header and barcode', () => {
+  const { Stickers, Barcode } = loadStickers();
+  const drug = {
+    id: 1,
+    name: 'Aceclofenac + Paracetamol',
+    code: 'ACECLO-TAB',
+    strength: '100mg/325mg',
+    form: 'tablet',
+    manufacturer: 'Cipla',
+    mrp: '45.00',
+    barcode: 'MED10000001'
+  };
+  const html = Stickers.medicineSticker(drug);
+  assert.ok(html.includes('class="sticker medicine"'), 'renders as medicine sticker');
+  assert.ok(html.includes('Aceclofenac + Paracetamol'), 'includes drug name');
+  assert.ok(html.includes('100mg/325mg'), 'includes strength');
+  assert.ok(html.includes('MRP'), 'includes MRP');
+  assert.ok(html.includes('<svg'), 'contains barcode SVG');
+
+  const box = loadStickers();
+  box.Stickers.print('medicine', drug, { copies: 1 });
+  const { html: printHtml, title } = box.printed;
+  assert.ok(title.includes('Aceclofenac + Paracetamol'));
+  assert.ok(printHtml.includes('@page { size: 50mm 25mm; margin: 0; }'), 'sized at 50x25mm for TSC roll printer');
+  assert.strictEqual((printHtml.match(/class="sticker medicine"/g) || []).length, 1);
 });

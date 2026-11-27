@@ -60,7 +60,7 @@
 
       const drawOrders = (into) => { into.innerHTML = UI.table([
         { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
-          (o.priority !== 'routine' ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '') },
+          (o.priority && o.priority !== 'routine' ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '') },
         { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b><div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
         { label: 'Source', render: (o) => UI.esc(o.ip_no || o.visit_no || '—') },
         { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
@@ -83,7 +83,7 @@
               the bench cannot start these</span></div>
           <div class="card-body tight" style="opacity:.62">${UI.table([
             { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
-              (o.priority !== 'routine'
+              (o.priority && o.priority !== 'routine'
                 ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '') },
             { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
               `<div class="muted small">${UI.esc(o.uhid)}</div>` },
@@ -598,7 +598,7 @@
       body: `
         <div class="row-between mb">
           <div>${UI.statusBadge(o.status)}
-            ${o.priority !== 'routine' ? UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : ''}
+            ${o.priority && o.priority !== 'routine' ? UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : ''}
             ${UI.badge(o.uhid, 'teal')}</div>
           <span class="muted small">Ordered ${UI.dateTime(o.ordered_at)} by
             ${o.doctor_code ? `<code>${UI.esc(o.doctor_code)}</code> ` : ''}${UI.esc(o.doctor_name || '—')}</span>

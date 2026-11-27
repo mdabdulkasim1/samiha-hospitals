@@ -1117,7 +1117,7 @@ CREATE TABLE `prescriptions` (
   `dose_morning` DOUBLE NULL,
   `dose_afternoon` DOUBLE NULL,
   `dose_night` DOUBLE NULL,
-  `dose_unit` DOUBLE NULL,
+  `dose_unit` VARCHAR(50) NULL,
   `food_relation` VARCHAR(255) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

@@ -240,7 +240,15 @@ router.get('/', deskRoles, wrap((req, res) => {
  */
 router.get('/my-day', deskRoles, wrap((req, res) => {
   const asked = req.query.doctorId ? int(req.query.doctorId) : null;
-  const doctorId = (req.user.role === 'doctor' && !asked) ? req.user.id : (asked || req.user.id);
+  let doctorId = (req.user.role === 'doctor' && !asked) ? req.user.id : asked;
+  if (!doctorId && req.user.role !== 'doctor') {
+    // If admin, owner, or front-desk opens My Clinic without specifying a doctor,
+    // default to the first active consulting doctor
+    const firstDoc = db.prepare("SELECT id FROM users WHERE role = 'doctor' AND active = 1 ORDER BY id ASC LIMIT 1").get();
+    if (firstDoc) doctorId = firstDoc.id;
+  }
+  if (!doctorId) doctorId = req.user.id;
+
   if (req.user.role === 'doctor' && doctorId !== req.user.id) {
     throw forbidden('You can only open your own clinic list.');
   }
@@ -252,6 +260,15 @@ router.get('/my-day', deskRoles, wrap((req, res) => {
       WHERE u.id = ? AND u.role = 'doctor'`
   ).get(doctorId);
   if (!doctor) throw notFound('Doctor not found');
+
+  const doctors = req.user.role !== 'doctor'
+    ? db.prepare(
+        `SELECT u.id, u.name, dp.specialization
+           FROM users u LEFT JOIN doctor_profiles dp ON dp.user_id = u.id
+          WHERE u.role = 'doctor' AND u.active = 1
+          ORDER BY u.name`
+      ).all()
+    : null;
 
   const date = str(req.query.date) || scheduling.dateKey(new Date());
 
@@ -297,6 +314,7 @@ router.get('/my-day', deskRoles, wrap((req, res) => {
 
   res.json({
     doctor,
+    doctors,
     date,
     label: scheduling.humanDate(date),
     hours: scheduling.windowLabel(doctorId, date),

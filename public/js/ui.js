@@ -417,8 +417,28 @@
       if (!w) return UI.err('Allow pop-ups to print this document.');
       // open() clears whatever is there — a holding page, or nothing at all.
       w.document.open();
+      const autoCloseScript = `<script>
+        (function() {
+          var closed = false;
+          function autoClose() {
+            if (closed) return;
+            closed = true;
+            setTimeout(function() {
+              try { window.close(); } catch (e) {}
+            }, 80);
+          }
+          window.addEventListener('afterprint', autoClose);
+          if ('onafterprint' in window) window.onafterprint = autoClose;
+          if (window.matchMedia) {
+            window.matchMedia('print').addEventListener('change', function(m) {
+              if (!m.matches) autoClose();
+            });
+          }
+        })();
+      </script>`;
       w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>` +
         (standalone ? '' : '<link rel="stylesheet" href="/css/app.css">') +
+        autoCloseScript +
         `</head><body>${watermark ? UI.watermark() : ''}${html}</body></html>`);
       w.document.close();
       /*
@@ -427,7 +447,26 @@
        * so the state is checked rather than assumed — otherwise the window
        * sits there showing the right page and never offers to print it.
        */
-      const go = () => { try { w.focus(); w.print(); } catch { /* window closed */ } };
+      const go = () => {
+        try {
+          const autoClose = () => {
+            setTimeout(() => {
+              try { if (w && !w.closed) w.close(); } catch {}
+            }, 80);
+          };
+          w.addEventListener('afterprint', autoClose, { once: true });
+          if ('onafterprint' in w) {
+            w.onafterprint = autoClose;
+          }
+          if (w.matchMedia) {
+            w.matchMedia('print').addEventListener('change', (mql) => {
+              if (!mql.matches) autoClose();
+            }, { once: true });
+          }
+          w.focus();
+          w.print();
+        } catch { /* window closed */ }
+      };
       if (w.document.readyState === 'complete') setTimeout(go, 60);
       else w.addEventListener('load', go, { once: true });
     },

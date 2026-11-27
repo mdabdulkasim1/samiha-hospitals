@@ -78,19 +78,29 @@
    * the cutting guide on plain paper; on die-cut stock it simply sits
    * inside the die.
    */
-  const sheetStyles = (w, h, cols) => `
+  const sheetStyles = (w, h, cols = 1) => `
     <style>
       @page { size: ${w}mm ${h}mm; margin: 0; }
       * { box-sizing: border-box; }
-      html, body { margin: 0; padding: 0; background: #fff; }
+      html, body { margin: 0; padding: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       body { font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-             color: #16232B; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .sheet { display: grid; grid-template-columns: repeat(${cols}, ${w}mm); }
-      .sticker { width: ${w}mm; height: ${h}mm; page-break-inside: avoid; break-inside: avoid;
+             color: #16232B; margin: 0; padding: 0; }
+      .sheet { margin: 0; padding: 0; }
+      .sticker { width: ${w}mm; height: ${h}mm; box-sizing: border-box;
                  overflow: hidden; position: relative; }
+      @media print {
+        html, body { margin: 0 !important; padding: 0 !important; width: ${w}mm !important; overflow: hidden !important; }
+        .sheet { display: block !important; margin: 0 !important; padding: 0 !important; width: 100% !important; }
+        .sticker { display: block !important; width: ${w}mm !important;
+                   height: ${h <= 30 ? (h - 0.6) : (h - 1.2)}mm !important;
+                   max-height: ${h <= 30 ? (h - 0.6) : (h - 1.2)}mm !important;
+                   margin: 0 !important; overflow: hidden !important;
+                   page-break-inside: avoid !important; break-inside: avoid !important; }
+        .sticker + .sticker { page-break-before: always !important; break-before: page !important; }
+      }
       @media screen {
         body { background: #eef1f3; padding: 10px; }
-        .sheet { gap: 6px; }
+        .sheet { display: flex; flex-wrap: wrap; gap: 6px; }
         .sticker { background: #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18); }
       }
     </style>`;
@@ -107,6 +117,10 @@
   function fileSticker(p) {
     const guardian = [p.guardian_relation, p.guardian_name].filter(Boolean).join(' ')
       || (p.guardian_name || '');
+    const addr = addressLines(p);
+    const addr2Row = addr[1]
+      ? `<div class="row"><span class="lab blank"></span><span class="val">${esc(addr[1])}</span></div>`
+      : '';
     return `
       <div class="sticker file">
         <div class="frame">
@@ -114,20 +128,21 @@
             <div class="uhid"><span class="k">UHID</span><span class="v">${esc(p.uhid)}</span></div>
             <div class="badge">${esc(BADGE)}</div>
           </div>
-          <div class="row"><span class="lab">Name</span><span class="val">${esc(fullName(p))}</span></div>
-          <div class="row split">
-            <span class="lab">Age</span><span class="val">${esc(p.age_years || '')}</span>
-            <span class="lab second">Sex</span><span class="val">${esc(p.gender ? UI.titleise(p.gender) : '')}</span>
-          </div>
-          <div class="row"><span class="lab wide">S/o · D/o · W/o</span>
-            <span class="val">${esc(guardian)}</span></div>
-          <div class="row"><span class="lab">Address</span>
-            <span class="val">${esc(addressLines(p)[0])}</span></div>
-          <div class="row"><span class="lab blank"></span>
-            <span class="val">${esc(addressLines(p)[1])}</span></div>
-          <div class="row split">
-            <span class="lab">Reg. Date</span><span class="val">${esc(regDate(p))}</span>
-            <span class="lab second">Mob.</span><span class="val">${esc(p.phone || '')}</span>
+          <div class="rows">
+            <div class="row"><span class="lab">Name</span><span class="val">${esc(fullName(p))}</span></div>
+            <div class="row split">
+              <span class="lab">Age</span><span class="val">${esc(p.age_years || '')}</span>
+              <span class="lab second">Sex</span><span class="val">${esc(p.gender ? UI.titleise(p.gender) : '')}</span>
+            </div>
+            <div class="row"><span class="lab wide">S/o · D/o · W/o</span>
+              <span class="val">${esc(guardian)}</span></div>
+            <div class="row"><span class="lab">Address</span>
+              <span class="val">${esc(addr[0])}</span></div>
+            ${addr2Row}
+            <div class="row split">
+              <span class="lab">Reg. Date</span><span class="val">${esc(regDate(p))}</span>
+              <span class="lab second">Mob.</span><span class="val">${esc(p.phone || '')}</span>
+            </div>
           </div>
         </div>
       </div>`;
@@ -135,10 +150,10 @@
 
   const FILE_STYLES = `
     <style>
-      .file .frame { position: absolute; inset: 3mm; border: 0.4mm dashed #9aa7ad; border-radius: 2mm;
-                     padding: 4mm 5mm; display: flex; flex-direction: column; justify-content: space-between; }
+      .file .frame { position: absolute; inset: 1.2mm; border: 0.35mm dashed #9aa7ad; border-radius: 1.5mm;
+                     padding: 3mm 4.5mm; display: flex; flex-direction: column; }
       .file .top { display: flex; align-items: center; justify-content: space-between; gap: 2mm;
-                   overflow: hidden; }
+                   overflow: hidden; padding-bottom: 1.5mm; border-bottom: 0.5mm solid #2C6B72; }
       .file .uhid { display: flex; align-items: baseline; gap: 2.5mm; flex: 1 1 auto; min-width: 0; }
       .file .uhid .k { font-size: 5.4mm; font-weight: 800; color: #2C6B72; letter-spacing: .25mm;
                        flex: none; }
@@ -147,19 +162,20 @@
        * cut off: a file number ending in an ellipsis is a file nobody can
        * find. It takes the room it needs and the badge gives way.
        */
-      .file .uhid .v { flex: 1 1 auto; min-width: 0; border-bottom: 0.6mm solid #16232B;
-                       font-size: 4mm; font-weight: 700; padding-bottom: 0.6mm;
-                       white-space: nowrap; }
-      .file .badge { background: #2C6B72; color: #fff; border-radius: 1.5mm; padding: 1.2mm 2mm;
-                     font-size: 2.5mm; font-weight: 800; letter-spacing: .25mm; white-space: nowrap;
+      .file .uhid .v { flex: 1 1 auto; min-width: 0;
+                       font-size: 4.5mm; font-weight: 700;
+                       white-space: nowrap; color: #16232B; }
+      .file .badge { background: #2C6B72; color: #fff; border-radius: 1.5mm; padding: 1.2mm 2.2mm;
+                     font-size: 2.6mm; font-weight: 800; letter-spacing: .25mm; white-space: nowrap;
                      flex: none; }
+      .file .rows { display: flex; flex-direction: column; justify-content: space-evenly; flex: 1; gap: 2.2mm; margin-top: 1.5mm; }
       .file .row { display: flex; align-items: baseline; gap: 2mm; }
       .file .row.split { gap: 2mm; }
-      .file .lab { font-weight: 800; font-size: 3.6mm; white-space: nowrap; }
-      .file .lab.wide { font-size: 3.4mm; }
-      .file .lab.second { margin-left: 3mm; }
+      .file .lab { font-weight: 800; font-size: 3.8mm; white-space: nowrap; }
+      .file .lab.wide { font-size: 3.5mm; }
+      .file .lab.second { margin-left: 4mm; }
       .file .lab.blank { width: 0; }
-      .file .val { flex: 1; min-width: 0; border-bottom: 0.3mm dotted #8b9aa2; font-size: 3.3mm;
+      .file .val { flex: 1; min-width: 0; border-bottom: 0.3mm dotted #8b9aa2; font-size: 3.6mm;
                    padding-bottom: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     </style>`;
 
@@ -217,9 +233,73 @@
       .sample .dt { color: #3a4a52; white-space: nowrap; }
     </style>`;
 
+  /**
+   * The medicine barcode sticker for pharmacy dispensing and strips.
+   * Sized at 50 × 25 mm to match the TSC TE244 barcode roll printer.
+   */
+  function medicineSticker(d, { batch } = {}) {
+    const code = String((batch && batch.barcode) || d.barcode || '').trim();
+    const bars = (window.Barcode && code)
+      ? Barcode.svg(code, { module: 1.4, height: 32, showText: false })
+      : '';
+    const name = d.name || d.drug_name || '';
+    const strength = d.strength ? ` ${d.strength}` : '';
+    const formInfo = [d.form, d.manufacturer || d.brand].filter(Boolean).join(' · ');
+    const mrpVal = (batch && batch.mrp !== undefined) ? batch.mrp : d.mrp;
+    const mrpText = (mrpVal !== null && mrpVal !== undefined && mrpVal !== '')
+      ? `MRP ${window.UI && UI.money ? UI.money(mrpVal) : ('₹' + mrpVal)}`
+      : '';
+    const bInfo = batch || (d.batch_no ? d : null);
+    const metaLine = bInfo && bInfo.batch_no
+      ? `B.No: ${bInfo.batch_no}${bInfo.expiry_date ? ` · Exp: ${window.UI && UI.dateShort ? UI.dateShort(bInfo.expiry_date) : bInfo.expiry_date}` : ''}`
+      : (formInfo || (d.code ? `Code: ${d.code}` : ''));
+    const clinicName = (window.APP && APP.clinic && APP.clinic.name) || 'SAMIHA HEALTHCARE';
+
+    return `
+      <div class="sticker medicine">
+        <div class="frame">
+          <div class="head">
+            <span class="clinic">${esc(clinicName)}</span>
+            ${mrpText ? `<span class="mrp">${esc(mrpText)}</span>` : ''}
+          </div>
+          <div class="nm">${esc(name + strength)}</div>
+          ${metaLine ? `<div class="meta">${esc(metaLine)}</div>` : ''}
+          <div class="bars">${bars || '<div class="no-bc">No barcode</div>'}</div>
+          <div class="foot">
+            <span class="id">${esc(code || d.code || '')}</span>
+            <span class="brand">${esc(d.code ? d.code : (d.form || ''))}</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  const MEDICINE_STYLES = `
+    <style>
+      .medicine .frame { position: absolute; inset: 1.2mm; border: 0.3mm dashed #b6c1c7; border-radius: 1mm;
+                         padding: 1.2mm 1.6mm; display: flex; flex-direction: column; justify-content: space-between; }
+      .medicine .head { display: flex; align-items: baseline; justify-content: space-between; gap: 1mm; font-size: 2.2mm; }
+      .medicine .clinic { font-weight: 700; color: #9E1B34; text-transform: uppercase; letter-spacing: 0.1mm;
+                          overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 32mm; }
+      .medicine .mrp { font-weight: 700; color: #16232B; white-space: nowrap; font-size: 2.3mm; }
+      .medicine .nm { font-weight: 800; font-size: 3.1mm; line-height: 1.15; max-height: 6.8mm;
+                      overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .medicine .meta { font-size: 2.3mm; color: #3a4a52; white-space: nowrap; overflow: hidden;
+                        text-overflow: ellipsis; margin-top: 0.2mm; }
+      .medicine .bars { flex: 1; display: flex; align-items: center; justify-content: center;
+                        min-height: 7mm; padding: 0.3mm 0; }
+      .medicine .bars svg { height: 100%; width: 100%; max-height: 8.5mm; display: block; }
+      .medicine .foot { display: flex; align-items: baseline; justify-content: space-between; gap: 1mm;
+                        font-size: 2.3mm; }
+      .medicine .id { font-family: ui-monospace, Menlo, monospace; font-weight: 700; letter-spacing: .1mm;
+                      white-space: nowrap; }
+      .medicine .brand { color: #5A6B74; white-space: nowrap; font-size: 2.1mm; }
+      .medicine .no-bc { font-size: 2.4mm; color: #b03a2e; font-weight: 600; }
+    </style>`;
+
   const SIZES = {
-    file: { w: 100, h: 65, cols: 1, styles: FILE_STYLES, render: fileSticker, title: 'File sticker' },
-    sample: { w: 50, h: 25, cols: 2, styles: SAMPLE_STYLES, render: sampleSticker, title: 'Sample sticker' },
+    file: { w: 100, h: 75, cols: 1, styles: FILE_STYLES, render: fileSticker, title: 'File sticker' },
+    sample: { w: 50, h: 25, cols: 1, styles: SAMPLE_STYLES, render: sampleSticker, title: 'Sample sticker' },
+    medicine: { w: 50, h: 25, cols: 1, styles: MEDICINE_STYLES, render: medicineSticker, title: 'Medicine sticker' },
   };
 
   /**
@@ -235,9 +315,10 @@
     const n = Math.max(1, Math.min(Number(copies) || 1, 40));
     let cells = '';
     for (let i = 0; i < n; i += 1) cells += spec.render(patient, {});
+    const labelTitle = patient.uhid || patient.name || patient.drug_name || patient.code || '';
     UI.print(
       sheetStyles(spec.w, spec.h, spec.cols) + spec.styles + `<div class="sheet">${cells}</div>`,
-      `${spec.title} — ${patient.uhid}`,
+      `${spec.title} — ${labelTitle}`,
       { standalone: true, watermark: false, width: 760, height: 620 }
     );
     return undefined;
@@ -261,35 +342,57 @@
         </div>
       </div>`;
 
+    const titleStr = kind === 'medicine'
+      ? `${spec.title} — ${patient.name || patient.drug_name || patient.code || ''}`
+      : `${spec.title} — ${patient.uhid || ''}`;
+
+    const subtitleStr = kind === 'file'
+      ? 'For the cover of the paper file. Prints at 100 × 75 mm.'
+      : kind === 'medicine'
+      ? 'For the medicine strip, box or bottle. Prints at 50 × 25 mm.'
+      : 'For the tube, the container or the swab. Prints at 50 × 25 mm.';
+
+    const warnStr = kind === 'sample' && !patient.uhid
+      ? '<div class="alert warn mt">This record has no UHID, so there is nothing to barcode.</div>'
+      : (kind === 'medicine' && !patient.barcode
+        ? '<div class="alert warn mt">This medicine has no barcode yet. Generate one first.</div>'
+        : '');
+
     UI.modal({
-      title: `${spec.title} — ${patient.uhid}`,
+      title: titleStr,
       size: 'narrow',
       body: `
-        ${spec.styles.replace(/\.file |\.sample /g, (m) => m)}
+        ${spec.styles.replace(/\.file |\.sample |\.medicine /g, (m) => m)}
         <style>
           .preview-sticker { width:${spec.w}mm; height:${spec.h}mm; position:relative; overflow:hidden; }
           .preview-sticker .frame { position:absolute; }
         </style>
-        <p class="muted" style="margin-top:0">${kind === 'file'
-    ? 'For the cover of the paper file. Prints at 100 × 65 mm.'
-    : 'For the tube, the container or the swab. Prints at 50 × 25 mm, two across.'}</p>
+        <p class="muted" style="margin-top:0">${subtitleStr}</p>
         ${preview()}
-        <div class="mt">${UI.field({ name: 'copies', label: 'How many', type: 'number',
-    min: 1, max: 40, value: kind === 'sample' ? 3 : 1,
-    hint: kind === 'sample' ? 'One for each tube or container being filled.' : '' })}</div>
-        ${kind === 'sample' && !patient.uhid
-    ? '<div class="alert warn mt">This record has no UHID, so there is nothing to barcode.</div>' : ''}`,
+        ${warnStr}`,
       footer: `<button class="btn ghost" data-act="__close">Close</button>
                <button class="btn" data-act="print">Print</button>`,
       onAction(act, modal) {
         if (act !== 'print') return undefined;
-        const copies = Number(modal.querySelector('[name=copies]').value) || 1;
+        const copiesInput = modal.querySelector('[name=copies]');
+        const copies = copiesInput ? (Number(copiesInput.value) || 1) : 1;
         print(kind, patient, { copies });
-        return 'keep';
+        return undefined;
       },
     });
     return undefined;
   }
 
-  window.Stickers = { open, print, fileSticker, sampleSticker, fullName };
+  window.Stickers = {
+    open,
+    print,
+    fileSticker,
+    sampleSticker,
+    medicineSticker,
+    sheetStyles,
+    fileStyles: FILE_STYLES,
+    sampleStyles: SAMPLE_STYLES,
+    medicineStyles: MEDICINE_STYLES,
+    fullName
+  };
 })();
