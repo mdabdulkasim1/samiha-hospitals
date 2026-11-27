@@ -104,8 +104,8 @@
    * owner has switched something off.
    */
   const ROLE_SEES = {
-    dashboard: '*', queue: '*', patients: '*', track: '*',
-    whatsapp: '*', reports: '*', workflow: '*', assets: '*',
+    dashboard: '*', queue: '*', display: '*', patients: '*', track: '*',
+    whatsapp: '*', reports: '*', workflow: '*', assets: '*', schedule: '*',
     enquiries: ['admin', 'reception', 'counselor', 'cashier'],
     appointments: ['admin', 'reception', 'nurse', 'doctor', 'counselor', 'cashier'],
     'upcoming-appointments': ['admin', 'reception', 'nurse', 'doctor', 'counselor', 'cashier'],
@@ -115,11 +115,13 @@
     lab: ['admin', 'lab', 'doctor', 'nurse', 'reception', 'cashier'],
     pharmacy: ['admin', 'pharmacy', 'pharmacy_sales', 'nurse', 'reception', 'cashier'],
     ipd: ['admin', 'ward', 'nurse', 'doctor', 'reception', 'cashier'],
+    consumables: ['admin', 'nurse'],
     billing: ['admin', 'cashier', 'counselor'],
     insurance: ['admin', 'cashier', 'reception', 'counselor'],
     rates: ['admin', 'cashier', 'reception'],
     financial: ['admin', 'counselor'],
     accounts: ['admin', 'counselor', 'cashier'],
     staff: ['admin'],
+    branches: ['admin'],
   };
 })();

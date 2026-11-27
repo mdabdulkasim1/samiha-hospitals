@@ -47,8 +47,10 @@ const KEY = 'access.hidden';
 const SCREENS = [
   { id: 'dashboard', label: 'Dashboard', group: 'Front office' },
   { id: 'queue', label: 'Patient Queue', group: 'Front office' },
+  { id: 'display', label: 'Waiting-room TV', group: 'Front office' },
   { id: 'enquiries', label: 'Enquiries', group: 'Front office' },
   { id: 'appointments', label: 'Appointments', group: 'Front office' },
+  { id: 'upcoming-appointments', label: 'Upcoming Appointment List', group: 'Front office' },
   { id: 'patients', label: 'Patients', group: 'Front office' },
   { id: 'track', label: 'Patient Track', group: 'Front office' },
   { id: 'vitals', label: 'Nurse Station', group: 'Clinical' },
@@ -57,6 +59,7 @@ const SCREENS = [
   { id: 'lab', label: 'Diagnostics', group: 'Clinical' },
   { id: 'pharmacy', label: 'Pharmacy', group: 'Clinical' },
   { id: 'ipd', label: 'Wards & Beds', group: 'In-patient' },
+  { id: 'consumables', label: 'Consumables Store', group: 'In-patient' },
   { id: 'assets', label: 'Assets & Calibration', group: 'In-patient' },
   { id: 'billing', label: 'Billing & Payments', group: 'Money' },
   { id: 'insurance', label: 'Insurance & TPA', group: 'Money' },
@@ -67,6 +70,8 @@ const SCREENS = [
   { id: 'reports', label: 'Reports', group: 'Channels & insight' },
   { id: 'workflow', label: 'Workflow Map', group: 'Channels & insight' },
   { id: 'staff', label: 'Staff & Doctors', group: 'Channels & insight' },
+  { id: 'schedule', label: "Doctors' Timing", group: 'Channels & insight' },
+  { id: 'branches', label: 'Branches', group: 'Channels & insight' },
 ];
 
 /*
