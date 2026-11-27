@@ -92,9 +92,14 @@
                 <div id="bk-chosen"></div>
               </div>
               <div id="pm-guest" hidden>
-                ${UI.field({ name: 'guestName', label: 'Patient name', value: params.name || '' })}
-                ${UI.field({ name: 'guestPhone', label: 'Mobile number', value: params.phone || '' })}
-                <div class="muted small">The front desk will complete registration when they arrive.</div>
+                ${UI.field({ name: 'guestName', label: 'Patient name', value: params.name || '', required: true })}
+                ${UI.field({ name: 'guestPhone', label: 'Mobile number', value: params.phone || '', required: true })}
+                <div class="grid c2">
+                  ${UI.field({ name: 'guestAge', label: 'Age', type: 'number', min: '0', max: '130', placeholder: 'Years', value: params.age || '' })}
+                  ${UI.field({ name: 'guestGender', label: 'Gender', value: params.gender || 'male',
+                    options: [{ value: 'male', label: 'Male' }, { value: 'female', label: 'Female' }, { value: 'other', label: 'Other' }] })}
+                </div>
+                <div class="muted small">A patient record and UHID will be created automatically upon booking.</div>
               </div>
             </fieldset>
 
@@ -153,7 +158,12 @@
         };
         if (values.serviceId) payload.serviceId = Number(values.serviceId);
         if (state.patient) payload.patientId = state.patient.id;
-        else { payload.guestName = values.guestName; payload.guestPhone = values.guestPhone; }
+        else {
+          payload.guestName = values.guestName;
+          payload.guestPhone = values.guestPhone;
+          payload.guestAge = values.guestAge;
+          payload.guestGender = values.guestGender;
+        }
 
         if (!payload.patientId && !payload.guestName) { UI.err('Choose a patient or enter a name.'); return 'keep'; }
 
@@ -161,7 +171,11 @@
         if (params.enquiryId) {
           await API.patch(`/api/enquiries/${params.enquiryId}`, { status: 'converted' });
         }
-        UI.ok(`Booked — ${appt.appt_no}, token #${appt.token_no}. Confirmation sent on WhatsApp.`);
+        if (appt.uhid) {
+          UI.ok(`Booked — ${appt.appt_no} (UHID: ${appt.uhid}), token #${appt.token_no}. Patient registered & confirmation sent.`);
+        } else {
+          UI.ok(`Booked — ${appt.appt_no}, token #${appt.token_no}. Confirmation sent on WhatsApp.`);
+        }
         APP.reload();
       },
     });

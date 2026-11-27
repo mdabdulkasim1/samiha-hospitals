@@ -143,6 +143,8 @@ router.get('/upcoming', deskRoles, wrap((req, res) => {
            p.uhid,
            TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) AS patient_name,
            p.phone AS patient_phone,
+           p.age_years,
+           p.gender,
            (SELECT v.id FROM visits v WHERE v.appointment_id = a.id ORDER BY v.id DESC LIMIT 1) AS visit_id
       FROM appointments a
       LEFT JOIN users u ON u.id = a.doctor_id
@@ -216,6 +218,8 @@ router.get('/', deskRoles, wrap((req, res) => {
             s.name AS service_name, s.code AS service_code, s.price AS service_price,
             p.uhid, TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) AS patient_name,
             p.phone AS patient_phone,
+            p.age_years,
+            p.gender,
             (SELECT v.id FROM visits v WHERE v.appointment_id = a.id ORDER BY v.id DESC LIMIT 1) AS visit_id
        FROM appointments a
        LEFT JOIN users u ON u.id = a.doctor_id
@@ -334,7 +338,7 @@ router.post('/', deskRoles, wrap((req, res) => {
   required(req.body, ['doctorId', 'scheduledAt']);
   const doctorId = int(req.body.doctorId);
   const scheduledAt = str(req.body.scheduledAt).replace('T', ' ').slice(0, 19).padEnd(19, ':00').slice(0, 19);
-  const patientId = int(req.body.patientId) || null;
+  let patientId = int(req.body.patientId) || null;
 
   if (!patientId && !str(req.body.guestName)) {
     throw conflict('Provide either an existing patientId or a guestName for an unregistered caller.');
@@ -348,6 +352,47 @@ router.post('/', deskRoles, wrap((req, res) => {
   ).get(doctorId);
   if (!doctor || doctor.role !== 'doctor') throw notFound('Doctor not found');
 
+  const guestName = str(req.body.guestName);
+  const guestPhone = phone(req.body.guestPhone);
+  const guestAge = req.body.guestAge !== undefined && req.body.guestAge !== '' ? (int(req.body.guestAge) || null)
+    : (req.body.age !== undefined && req.body.age !== '' ? (int(req.body.age) || null) : null);
+  const rawGender = str(req.body.guestGender || req.body.gender) || 'male';
+  const guestGender = ['male', 'female', 'other'].includes(rawGender.toLowerCase()) ? rawGender.toLowerCase() : 'male';
+
+  // Automatically register a new patient when booking from the unregistered / new section
+  if (!patientId && guestName) {
+    const rawName = guestName.trim();
+    const parts = rawName.split(/\s+/);
+    const firstName = str(req.body.firstName) || parts[0] || 'Unknown';
+    const lastName = str(req.body.lastName) || (parts.length > 1 ? parts.slice(1).join(' ') : null);
+
+    const uhid = generate('uhid');
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+
+    const newPatient = db.prepare(
+      `INSERT INTO patients
+         (uhid, first_name, last_name, phone, whatsapp, age_years, gender, stage, active,
+          is_uninsured, consent_treatment, consent_privacy, consent_contact, consent_signed_at,
+          consent_signed_by, created_by, registered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'registered', 1, 1, 1, 1, 1, ?, ?, ?, ?)`
+    ).run(
+      uhid,
+      firstName,
+      lastName,
+      guestPhone || null,
+      guestPhone || null,
+      guestAge,
+      guestGender,
+      now,
+      rawName,
+      req.user.id,
+      now
+    );
+
+    patientId = newPatient.lastInsertRowid;
+    audit.log(req, 'register', 'patient', patientId, { uhid, stage: 'registered', source: 'appointment_booking' });
+  }
+
   const dateStr = scheduledAt.slice(0, 10);
   const apptNo = generate('appointment');
   const token = scheduling.nextToken(doctorId, dateStr);
@@ -358,19 +403,19 @@ router.post('/', deskRoles, wrap((req, res) => {
        (appt_no, patient_id, guest_name, guest_phone, doctor_id, department_id, service_id, scheduled_at,
         slot_minutes, token_no, visit_kind, source, status, reason, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?)`
-  ).run(apptNo, patientId, str(req.body.guestName), phone(req.body.guestPhone), doctorId,
+  ).run(apptNo, patientId, guestName, guestPhone, doctorId,
         int(req.body.departmentId) || doctor.department_id, serviceId, scheduledAt,
         int(req.body.slotMinutes, doctor.slot_minutes || 15) || 15, token,
         str(req.body.visitKind, 'new'), str(req.body.source, 'reception'),
         str(req.body.reason), req.user.id);
 
   const patient = patientId ? db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) : null;
-  const to = patient ? (patient.whatsapp || patient.phone) : phone(req.body.guestPhone);
+  const to = patient ? (patient.whatsapp || patient.phone) : guestPhone;
   if (to) {
     whatsapp.notify({
       to, template: 'appointment_confirmed', refType: 'appointment', refId: info.lastInsertRowid,
       data: {
-        apptNo, patientName: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : str(req.body.guestName),
+        apptNo, patientName: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : guestName,
         doctorName: doctor.name, when: scheduling.humanDateTime(scheduledAt), token,
       },
     });
@@ -379,12 +424,16 @@ router.post('/', deskRoles, wrap((req, res) => {
   // The doctor hears about it on their own phone, not only on the desk screen.
   const created = db.prepare('SELECT * FROM appointments WHERE id = ?').get(info.lastInsertRowid);
   staffAlerts.appointmentBooked(created, {
-    patientName: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : str(req.body.guestName),
+    patientName: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : guestName,
     bookedBy: req.user.name,
   });
 
-  audit.log(req, 'create', 'appointment', info.lastInsertRowid, { apptNo, doctorId, scheduledAt });
-  res.status(201).json(created);
+  audit.log(req, 'create', 'appointment', info.lastInsertRowid, { apptNo, doctorId, scheduledAt, patientId });
+  res.status(201).json({
+    ...created,
+    uhid: patient ? patient.uhid : null,
+    patient_name: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : guestName,
+  });
 }));
 
 // ----------------------------------------------------------- reschedule etc.
@@ -470,6 +519,8 @@ router.get('/:id(\\d+)', deskRoles, wrap((req, res) => {
            p.uhid,
            TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) AS patient_name,
            p.phone AS patient_phone,
+           p.age_years,
+           p.gender,
            (SELECT v.id FROM visits v WHERE v.appointment_id = a.id ORDER BY v.id DESC LIMIT 1) AS visit_id
       FROM appointments a
       LEFT JOIN users u ON u.id = a.doctor_id
