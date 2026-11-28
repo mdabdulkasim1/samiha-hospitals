@@ -71,7 +71,7 @@ function recalc(invoiceId) {
     const released = db.prepare(
       `UPDATE lab_orders
           SET released_at = datetime('now'), billing_status = 'paid'
-        WHERE invoice_id = ? AND released_at IS NULL AND status != 'cancelled'`
+        WHERE invoice_id = ? AND released_at IS NULL AND (status IS NULL OR status != 'cancelled')`
     ).run(invoiceId).changes;
 
     /*

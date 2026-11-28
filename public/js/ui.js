@@ -535,10 +535,9 @@
       </style><div class="watermark"><img src="/assets/logo.svg" alt=""></div>`;
     },
 
-    /** Print one of the A5 sheets, which carry their own house style. */
-    printSheet(html, title, windowRef = null, { watermark = true } = {}) {
-      // Roughly A5 at 96dpi, so the window itself is the shape of the page.
-      return UI.print(html, title, { standalone: true, width: 620, height: 900, windowRef, watermark });
+    /** Print one of the A5 / Letterpad sheets, which carry their own house style. */
+    printSheet(html, title, windowRef = null, { watermark = true, width = 620, height = 900 } = {}) {
+      return UI.print(html, title, { standalone: true, width, height, windowRef, watermark });
     },
     /**
      * The house style for the A5 sheets a patient takes home — the

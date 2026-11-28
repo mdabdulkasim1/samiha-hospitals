@@ -114,7 +114,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
        LEFT JOIN admissions a ON a.id = o.admission_id
       WHERE (? IS NULL OR o.status = ?) AND (? IS NULL OR o.visit_id = ?) AND (? IS NULL OR o.patient_id = ?)
         AND (? = '' OR (? = 'released' AND o.released_at IS NOT NULL)
-                    OR (? = 'awaiting' AND o.released_at IS NULL AND o.status != 'cancelled'))
+                    OR (? = 'awaiting' AND o.released_at IS NULL AND (o.status IS NULL OR o.status != 'cancelled')))
         AND (? = '' OR o.order_no LIKE ? OR p.uhid LIKE ?
              OR TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) LIKE ?)
       ORDER BY CASE o.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END, o.id DESC
@@ -136,7 +136,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
     .reduce((acc, r) => ({ ...acc, [r.status]: r.c }), {});
   // What the bench can actually start on, and what is still at the counter.
   counts.awaiting_payment = db.prepare(
-    "SELECT COUNT(*) AS c FROM lab_orders WHERE released_at IS NULL AND status != 'cancelled'"
+    "SELECT COUNT(*) AS c FROM lab_orders WHERE released_at IS NULL AND (status IS NULL OR status != 'cancelled')"
   ).get().c;
   res.json({ rows, counts });
 }));
@@ -185,8 +185,8 @@ router.post('/orders', requireRole('doctor', 'lab', 'nurse'), wrap((req, res) =>
     const admissionId = int(req.body.admissionId) || null;
     const info = db.prepare(
       `INSERT INTO lab_orders (order_no, visit_id, admission_id, patient_id, doctor_id, priority, clinical_notes,
-                               billing_status, released_at, release_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                               status, billing_status, released_at, release_note)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'ordered', ?, ?, ?)`
     ).run(orderNo, int(req.body.visitId) || null, admissionId,
           int(req.body.patientId), int(req.body.doctorId) || req.user.id,
           str(req.body.priority, 'routine'), str(req.body.clinicalNotes),

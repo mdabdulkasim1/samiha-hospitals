@@ -167,7 +167,7 @@ router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
        LEFT JOIN doctor_profiles dp ON dp.user_id = o.doctor_id
        LEFT JOIN visits v ON v.id = o.visit_id
        LEFT JOIN invoices i ON i.id = o.invoice_id
-      WHERE o.released_at IS NULL AND o.status != 'cancelled'
+      WHERE o.released_at IS NULL AND (o.status IS NULL OR o.status != 'cancelled')
       ORDER BY CASE o.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END, o.id`
   ).all();
 

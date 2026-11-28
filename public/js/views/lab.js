@@ -16,8 +16,8 @@
             <div class="label">${c.awaiting_payment ? 'Waiting at the counter' : 'Awaiting sample'}</div>
             <div class="value">${UI.num(c.awaiting_payment ? c.awaiting_payment : (c.ordered || 0))}</div>
             <div class="foot">${c.awaiting_payment
-              ? 'Ordered, not yet paid for'
-              : 'Collect and label'}</div></div>
+          ? 'Ordered, not yet paid for'
+          : 'Collect and label'}</div></div>
           <div class="stat orange"><div class="label">In process</div>
             <div class="value">${UI.num((c.sample_collected || 0) + (c.in_process || 0))}</div><div class="foot">On the analyser</div></div>
           <div class="stat teal"><div class="label">Awaiting verification</div><div class="value">${UI.num(c.result_entered || 0)}</div>
@@ -29,15 +29,15 @@
         <div class="tabs" id="l-tabs">
           <button class="active" data-tab="orders">Orders</button>
           ${APP.can(['lab', 'nurse', 'doctor'])
-            ? '<button data-tab="record">Record tests done</button>' : ''}
+          ? '<button data-tab="record">Record tests done</button>' : ''}
           ${APP.can(['lab']) ? '<button data-tab="reports">Reports</button>' : ''}
         </div>
         <div id="l-body">
           <div class="search-row">
             <select id="l-status">
               <option value="">All statuses</option>
-              ${['ordered','sample_collected','in_process','result_entered','reported','cancelled'].map((s) =>
-                `<option value="${s}"${params.status === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+              ${['ordered', 'sample_collected', 'in_process', 'result_entered', 'reported', 'cancelled'].map((s) =>
+            `<option value="${s}"${params.status === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
             </select>
           </div>
 
@@ -58,19 +58,24 @@
       const waiting = res.rows.filter((o) => !o.released);
       const work = res.rows.filter((o) => o.released);
 
-      const drawOrders = (into) => { into.innerHTML = UI.table([
-        { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
-          (o.priority && o.priority !== 'routine' ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '') },
-        { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b><div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
-        { label: 'Source', render: (o) => UI.esc(o.ip_no || o.visit_no || '—') },
-        { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-        { label: 'Ordered by', render: (o) => o.doctor_code
-          ? `<code>${UI.esc(o.doctor_code)}</code><div class="muted small">${UI.esc(o.doctor_name || '')}</div>`
-          : UI.esc(o.doctor_name || '—') },
-        { label: 'Status', render: (o) => UI.statusBadge(o.status) },
-        { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
-        ...(APP.seesPrices() ? [{ label: 'Amount', num: true, render: (o) => UI.money(o.total_price) }] : []),
-      ], work, { emptyText: 'Nothing paid for is waiting to be run.' });
+      const drawOrders = (into) => {
+        into.innerHTML = UI.table([
+          {
+            label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
+              (o.priority && o.priority !== 'routine' ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '')
+          },
+          { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b><div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
+          { label: 'Source', render: (o) => UI.esc(o.ip_no || o.visit_no || '—') },
+          { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
+          {
+            label: 'Ordered by', render: (o) => o.doctor_code
+              ? `<code>${UI.esc(o.doctor_code)}</code><div class="muted small">${UI.esc(o.doctor_name || '')}</div>`
+              : UI.esc(o.doctor_name || '—')
+          },
+          { label: 'Status', render: (o) => UI.statusBadge(o.status) },
+          { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
+          ...(APP.seesPrices() ? [{ label: 'Amount', num: true, render: (o) => UI.money(o.total_price) }] : []),
+        ], work, { emptyText: 'Nothing paid for is waiting to be run.' });
         UI.bindRows(into, work, (o) => openOrder(o.id));
 
         const heldHost = body.querySelector('#lo-held');
@@ -82,16 +87,20 @@
             <span class="muted small">${UI.num(waiting.length)} order(s) ordered but not yet paid —
               the bench cannot start these</span></div>
           <div class="card-body tight" style="opacity:.62">${UI.table([
-            { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
+          {
+            label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
               (o.priority && o.priority !== 'routine'
-                ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '') },
-            { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
-              `<div class="muted small">${UI.esc(o.uhid)}</div>` },
-            { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-            { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || '—') },
-            { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
-            { label: '', render: () => UI.badge('Awaiting payment', 'warn') },
-          ], waiting, {})}</div></div>`;
+                ? ' ' + UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : '')
+          },
+          {
+            label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
+              `<div class="muted small">${UI.esc(o.uhid)}</div>`
+          },
+          { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
+          { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || '—') },
+          { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
+          { label: '', render: () => UI.badge('Awaiting payment', 'warn') },
+        ], waiting, {})}</div></div>`;
       };
 
       const showOrders = () => {
@@ -152,17 +161,22 @@
 
       listHost.innerHTML = UI.table([
         { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` },
-        { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
-          `<div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${
-            UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
+        {
+          label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
+            `<div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>`
+        },
         { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
         { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || '—') },
         { label: 'Reported', render: (o) => UI.esc(UI.dateTime(o.reported_at || o.ordered_at)) },
-        { label: '', render: (o) =>
-          `<button class="btn ghost sm" data-print="${o.id}">Print report</button>` },
-      ], rows, { emptyText: term
-        ? 'No released report matches that.'
-        : 'No reports have been released yet.' });
+        {
+          label: '', render: (o) =>
+            `<button class="btn ghost sm" data-print="${o.id}">Print report</button>`
+        },
+      ], rows, {
+        emptyText: term
+          ? 'No released report matches that.'
+          : 'No reports have been released yet.'
+      });
 
       /*
        * The click has to open the window itself. A browser only allows a print
@@ -236,11 +250,15 @@
             <div class="card-body tight" id="lr-picked"></div>
             <div class="card-body">
               <div id="lr-who"></div>
-              ${UI.field({ name: 'priority', label: 'Priority', value: 'routine',
-                options: [{ value: 'routine', label: 'Routine' }, { value: 'urgent', label: 'Urgent' },
-                  { value: 'stat', label: 'STAT' }] })}
-              ${UI.field({ name: 'clinicalNotes', label: 'Note', rows: 2,
-                placeholder: 'Fasting sample, repeat, sample haemolysed…' })}
+              ${UI.field({
+      name: 'priority', label: 'Priority', value: 'routine',
+      options: [{ value: 'routine', label: 'Routine' }, { value: 'urgent', label: 'Urgent' },
+      { value: 'stat', label: 'STAT' }]
+    })}
+              ${UI.field({
+      name: 'clinicalNotes', label: 'Note', rows: 2,
+      placeholder: 'Fasting sample, repeat, sample haemolysed…'
+    })}
               <button class="btn block mt" id="lr-save" disabled>Record these tests</button>
               <div id="lr-out"></div>
             </div>
@@ -260,8 +278,7 @@
         <div class="item-grid">
           ${g.items.map((t) => `<button type="button" class="item-btn" data-test="${t.id}">
             <span class="item-name">${UI.esc(t.name)}</span>
-            <span class="item-rate">${UI.esc(t.sample_type || UI.titleise(t.category))}${
-              APP.seesPrices() && !t.price ? ' · no rate set' : ''}</span>
+            <span class="item-rate">${UI.esc(t.sample_type || UI.titleise(t.category))}${APP.seesPrices() && !t.price ? ' · no rate set' : ''}</span>
           </button>`).join('')}
         </div>`
         : UI.empty('No diagnostics are set up yet.', '🧪');
@@ -280,8 +297,10 @@
     // ---- what has been picked
     const paintPicked = () => {
       body.querySelector('#lr-picked').innerHTML = UI.table([
-        { label: 'Test', render: (t) => `<b>${UI.esc(t.name)}</b>` +
-          (APP.seesPrices() && !t.price ? '<div class="muted small">no rate set — will not reach the bill</div>' : '') },
+        {
+          label: 'Test', render: (t) => `<b>${UI.esc(t.name)}</b>` +
+            (APP.seesPrices() && !t.price ? '<div class="muted small">no rate set — will not reach the bill</div>' : '')
+        },
         { label: '', render: (t, i) => `<button class="btn ghost sm" data-rm="${i}">Remove</button>` },
       ], picked, { emptyText: 'Nothing picked yet.' });
 
@@ -440,12 +459,11 @@
       const flag = String(i.abnormal_flag || '').toLowerCase();
       const cls = flag === 'high' || flag === 'critical' ? 'lr-high' : (flag === 'low' ? 'lr-low' : '');
       return `<tr>
-        <td class="lr-test"${indent ? ' style="padding-left:14px;font-weight:400"' : ''}>${UI.esc(i.test_name)}</td>
+        <td class="lr-test"${indent ? ' style="padding-left:16px;font-weight:400"' : ''}>${UI.esc(i.test_name)}</td>
         <td class="num lr-val ${cls}">${UI.esc(i.result_value || '—')}</td>
         <td>${UI.esc(i.unit || '')}</td>
         <td>${UI.esc(i.ref_range || '')}</td>
-        <td class="num ${cls}" style="font-weight:700">${
-          flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
+        <td class="num ${cls}" style="font-weight:800;font-size:12px">${flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
       </tr>`;
     };
 
@@ -453,7 +471,7 @@
       const under = kids.get(i.id) || [];
       if (!under.length) return line(i, false);
       return `<tr><td class="lr-test" colspan="5"
-          style="padding-top:7px;border-bottom:1px solid #E4EAED">${UI.esc(i.test_name)}</td></tr>`
+          style="padding-top:10px;padding-bottom:5px;font-weight:800;font-size:14.5px;color:#176B7C;border-bottom:1.8px solid #B0BEC5;letter-spacing:0.8px">${UI.esc(i.test_name)}</td></tr>`
         + under.map((k) => line(k, true)).join('');
     }).join('');
   }
@@ -581,12 +599,16 @@
     const imaging = o.items.filter(isImaging).map((i) => `
       <fieldset><legend>${UI.esc(i.test_name)} ${UI.statusBadge(i.status)}</legend>
         ${open(i) ? `
-          ${UI.field({ name: `find-${i.id}`, label: 'Findings', rows: 8, value: i.result_value || '',
-            placeholder: reportPrompt(i) })}
+          ${UI.field({
+      name: `find-${i.id}`, label: 'Findings', rows: 8, value: i.result_value || '',
+      placeholder: reportPrompt(i)
+    })}
           <div class="muted small" style="margin:-.35rem 0 .6rem">${UI.esc(reportPrompt(i))}</div>
-          ${UI.field({ name: `imp-${i.id}`, label: 'Impression', value: i.result_notes || '',
-            placeholder: 'The one line the referring doctor reads first' })}`
-          : `<div class="muted small">Findings</div>
+          ${UI.field({
+      name: `imp-${i.id}`, label: 'Impression', value: i.result_notes || '',
+      placeholder: 'The one line the referring doctor reads first'
+    })}`
+        : `<div class="muted small">Findings</div>
              <p style="white-space:pre-wrap">${UI.esc(i.result_value || '—')}</p>
              <div class="muted small">Impression</div>
              <p><b>${UI.esc(i.result_notes || '—')}</b></p>`}
@@ -613,11 +635,11 @@
         ${imaging}`,
       footer: `<button class="btn ghost" data-act="__close">Close</button>
         <button class="btn ghost" data-act="requisition">Print the order</button>
-        ${['result_entered','verified','reported'].includes(o.status) ? '<button class="btn ghost" data-act="print">Print report</button>' : ''}
+        ${['result_entered', 'verified', 'reported'].includes(o.status) ? '<button class="btn ghost" data-act="print">Print report</button>' : ''}
         ${canEdit && o.status === 'ordered' ? '<button class="btn teal" data-act="collect">Collect sample</button>' : ''}
         ${canEdit && o.status === 'sample_collected' ? '<button class="btn teal" data-act="start">Start processing</button>' : ''}
-        ${canEdit && ['in_process','sample_collected','result_entered'].includes(o.status) ? '<button class="btn" data-act="save">Save results</button>' : ''}
-        ${APP.can(['lab','doctor']) && o.status === 'result_entered' ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>' : ''}`,
+        ${canEdit && ['in_process', 'sample_collected', 'result_entered'].includes(o.status) ? '<button class="btn" data-act="save">Save results</button>' : ''}
+        ${APP.can(['lab', 'doctor']) && o.status === 'result_entered' ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>' : ''}`,
 
       async onAction(act, modal) {
         if (act === 'print') return printReport(o);
@@ -691,17 +713,16 @@
             <div class="v">${UI.esc(age)} · ${UI.esc(UI.titleise(o.gender || '—'))}</div></div>
           ${measurements(o.vitals)}
           <div><div class="k">UHID</div><div class="v">${UI.esc(o.uhid)}</div></div>
-          <div><div class="k">Aadhaar</div><div class="v">${
-            formatAadhaar(o.aadhaar_number) || '—'}</div></div>
+          <div><div class="k">Aadhaar</div><div class="v">${formatAadhaar(o.aadhaar_number) || '—'}</div></div>
           <div><div class="k">Ordered</div><div class="v">${UI.esc(UI.dateTime(o.ordered_at))}</div></div>
           <div><div class="k">Order</div><div class="v">${UI.esc(o.order_no)}</div></div>
           <div><div class="k">Ordered by</div><div class="v">${UI.esc(o.doctor_code || '—')}</div></div>
           ${o.visit_no || o.ip_no
-            ? `<div><div class="k">Episode</div><div class="v">${UI.esc(o.visit_no || o.ip_no)}</div></div>` : ''}
+        ? `<div><div class="k">Episode</div><div class="v">${UI.esc(o.visit_no || o.ip_no)}</div></div>` : ''}
         </div>
 
         ${o.priority && o.priority !== 'routine'
-          ? `<div class="warn">${UI.esc(o.priority.toUpperCase())} — process ahead of the routine queue</div>` : ''}
+        ? `<div class="warn">${UI.esc(o.priority.toUpperCase())} — process ahead of the routine queue</div>` : ''}
         ${o.allergies ? `<div class="warn">Allergic to: ${UI.esc(o.allergies)}</div>` : ''}
 
         <table>
@@ -718,7 +739,7 @@
 
         ${sample ? `<div class="rq-barcode">
           ${window.Barcode ? Barcode.svg(sample.barcode, { module: 1.4, height: 32, fontSize: 8 })
-                           : UI.esc(sample.barcode)}
+          : UI.esc(sample.barcode)}
           <div class="block" style="margin-top:2px"><div class="k">Sample collected</div>
             <p>${UI.esc(UI.dateTime(sample.collected_at))}</p></div>
         </div>` : `<div class="block"><div class="k">Sample</div>
@@ -778,38 +799,280 @@
     const title = scans.length && !measured.length
       ? (allCardiac ? 'Cardiology Report'
         : scans.every((i) => /ultrasound|usg|doppler/i.test(i.test_name)) ? 'Ultrasound Report'
-        : scans.every((i) => /x-ray|xray|iopa/i.test(i.test_name)) ? 'Radiology Report'
-        : 'Imaging Report')
+          : scans.every((i) => /x-ray|xray|iopa/i.test(i.test_name)) ? 'Radiology Report'
+            : 'Imaging Report')
       : 'Diagnostic Report';
 
-    UI.printSheet(`${UI.sheetStyles()}
-      <style>
-        /*
-         * Column widths, because a reference range is often a sentence. A lipid
-         * profile publishes "< 150 normal · 150-199 borderline high · ..." and
-         * left to itself the browser gives that column the narrowest share,
-         * wrapping one range over six lines and making the sheet twice as long
-         * as it needs to be.
-         */
-        .lr-tbl col.c-test { width: 30%; }
-        .lr-tbl col.c-val  { width: 11%; }
+    const reportLeadTitle = title.toUpperCase();
+
+    const html = `
+      <style id="page-style">
+        @page {
+          size: A4 portrait;
+          margin: 66mm 14mm 46mm 14mm;
+        }
+        html, body {
+          margin: 0; padding: 0; background: transparent;
+          font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+          font-size: 13px; line-height: 1.45;
+          font-variant-numeric: lining-nums tabular-nums;
+          -webkit-font-smoothing: antialiased;
+        }
+        .sheet {
+          box-sizing: border-box;
+          color: #16232B;
+        }
+        @media print {
+          html, body { margin: 0 !important; padding: 0 !important; background: transparent !important; }
+          .sheet { width: 100% !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; }
+          .letterhead-guide, .letterfoot-guide, .no-print { display: none !important; }
+          .plain-header { display: none !important; }
+          .sheet.plain-mode .plain-header { display: block !important; }
+          .sheet.plain-mode .doc-title-lead { display: none !important; }
+          tr { page-break-inside: avoid; }
+          .sheet .block, .lr-scan, .stamp-row { page-break-inside: avoid; }
+        }
+        @media screen {
+          html, body { margin: 0; background: #eef1f3; }
+          body { padding: 14px 0 30px; }
+          .sheet {
+            width: 210mm; min-height: 297mm; box-sizing: border-box;
+            padding: 66mm 14mm 46mm 14mm; background: #fff;
+            box-shadow: 0 4px 18px rgba(0,0,0,0.18); margin: 0 auto;
+            position: relative;
+          }
+          .sheet.plain-mode {
+            padding: 12mm 14mm 14mm 14mm;
+          }
+          .sheet.plain-mode .plain-header {
+            display: block !important;
+          }
+          .sheet.plain-mode .letterhead-guide,
+          .sheet.plain-mode .letterfoot-guide,
+          .sheet.plain-mode .doc-title-lead {
+            display: none !important;
+          }
+          .letterhead-guide {
+            position: absolute; top: 0; left: 0; right: 0; height: 60mm;
+            border-bottom: 2px dashed #9E1B34; background: rgba(158, 27, 52, 0.04);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #9E1B34; font-size: 11px; font-weight: 700; letter-spacing: 0.8px;
+            box-sizing: border-box; text-align: center; line-height: 1.4;
+            pointer-events: none;
+          }
+          .letterhead-guide .sub { font-size: 8.5px; font-weight: normal; opacity: 0.8; }
+
+          .letterfoot-guide {
+            position: absolute; bottom: 0; left: 0; right: 0; height: 45mm;
+            border-top: 2px dashed #176B7C; background: rgba(23, 107, 124, 0.04);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #176B7C; font-size: 11px; font-weight: 700; letter-spacing: 0.8px;
+            box-sizing: border-box; text-align: center; line-height: 1.4;
+            pointer-events: none;
+          }
+          .letterfoot-guide .sub { font-size: 8.5px; font-weight: normal; opacity: 0.8; }
+
+          .no-print-bar {
+            width: 210mm; margin: 0 auto 10px; display: flex; align-items: center;
+            justify-content: space-between; background: #fff; padding: 10px 16px;
+            border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); font-size: 12px;
+            box-sizing: border-box;
+          }
+        }
+
+        .doc-title-lead {
+          font-family: Georgia, "Times New Roman", serif;
+          font-size: 16.5px; font-weight: 800; letter-spacing: 2px;
+          text-transform: uppercase; color: #176B7C; text-align: center;
+          border-bottom: 2px solid #176B7C; padding-bottom: 4px; margin-bottom: 8px;
+        }
+
+        .plain-header .head { text-align: center; border-bottom: 2px solid #9E1B34; padding-bottom: 6px; margin-bottom: 8px; }
+        .plain-header .clinic {
+          font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700;
+          letter-spacing: .3px; color: #9E1B34; line-height: 1.2;
+        }
+        .plain-header .tag {
+          font-size: 9px; letter-spacing: 2.2px; text-transform: uppercase;
+          color: #176B7C; margin-top: 3px; font-weight: 600;
+        }
+        .plain-header .addr { font-size: 10.5px; color: #5A6B74; margin-top: 4px; }
+        .plain-header .doc-title {
+          margin-top: 7px; font-size: 13px; font-weight: 700; letter-spacing: 3px;
+          text-transform: uppercase; color: #176B7C;
+        }
+
+        /* The patient strip: clear viewable 4-column grid */
+        .sheet .who {
+          display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px 14px;
+          padding: 6px 0 8px; border-bottom: 1.6px solid #D5DEE2;
+        }
+        .sheet .who > div { min-width: 0; }
+        .sheet .who .k {
+          font-size: 10px; letter-spacing: .9px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700; line-height: 1.2;
+        }
+        .sheet .who .v { font-size: 13.5px; font-weight: 600; margin-top: 1px; line-height: 1.35; color: #16232B; }
+        .sheet .who .v.lead { font-size: 17px; font-weight: 800; }
+        .bmi-band {
+          font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 3px;
+          background: #E8F4F8; color: #176B7C; margin-left: 4px;
+        }
+
+        /* Table styling across full A4 width with high readability */
+        .lr-tbl { width: 100%; border-collapse: collapse; margin-top: 8px; }
+        .lr-tbl col.c-test { width: 36%; }
+        .lr-tbl col.c-val  { width: 15%; }
         .lr-tbl col.c-unit { width: 13%; }
-        .lr-tbl col.c-ref  { width: 37%; }
-        .lr-tbl col.c-flag { width: 9%; }
-        .lr-tbl td { font-size: 8.6px; }
-        .lr-tbl td:nth-child(4) { font-size: 7.8px; line-height: 1.35; color: #4A5A62; }
-        .lr-test { font-weight: 700; }
-        .lr-val { font-weight: 700; }
-        .lr-high { color: #B03A2E; }
-        .lr-low { color: #B26A00; }
-        .lr-scan { margin-top: 11px; }
+        .lr-tbl col.c-ref  { width: 25%; }
+        .lr-tbl col.c-flag { width: 11%; }
+        .lr-tbl th {
+          text-align: left; font-size: 11px; letter-spacing: 1px; text-transform: uppercase;
+          color: #37474F; font-weight: 800; border-bottom: 2px solid #16232B; padding: 5px 8px;
+        }
+        .lr-tbl td { padding: 4.5px 8px; border-bottom: 1px solid #E0E7EA; vertical-align: middle; font-size: 13px; line-height: 1.4; }
+        .lr-tbl td:nth-child(4) { font-size: 11.5px; line-height: 1.35; color: #455A64; }
+        .lr-test { font-weight: 600; color: #16232B; }
+        .lr-val { font-weight: 700; font-size: 14px; }
+        .lr-high { color: #B03A2E; font-weight: 800; }
+        .lr-low { color: #B26A00; font-weight: 800; }
+
+        .lr-scan { margin-top: 10px; page-break-inside: avoid; }
         .lr-scan h3 {
-          margin: 0 0 3px; font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase;
-          color: #176B7C; border-bottom: 1px solid #E4EAED; padding-bottom: 2px; font-weight: 700;
+          margin: 0 0 4px; font-size: 13.5px; letter-spacing: 1.2px; text-transform: uppercase;
+          color: #176B7C; border-bottom: 1.5px solid #E4EAED; padding-bottom: 3px; font-weight: 700;
+        }
+
+        .sheet .block { margin-top: 8px; page-break-inside: avoid; }
+        .sheet .block .k {
+          font-size: 10px; letter-spacing: .9px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700;
+        }
+        .sheet .block p { margin: 2px 0 0; white-space: pre-wrap; font-size: 12px; line-height: 1.4; }
+        .sheet .block .strong { font-weight: 700; font-size: 13px; }
+
+        .abnormal-summary {
+          margin-top: 12px;
+          padding: 8px 12px;
+          border-left: 3.5px solid #9E1B34;
+          background: #FAF3F4;
+          border-radius: 0 4px 4px 0;
+          page-break-inside: avoid;
+        }
+        @media print {
+          .abnormal-summary { background: transparent !important; }
+        }
+        .abnormal-summary .k {
+          font-size: 11px;
+          letter-spacing: 1.2px;
+          text-transform: uppercase;
+          color: #9E1B34;
+          font-weight: 800;
+          margin-bottom: 6px;
+        }
+        .abnormal-list {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .abnormal-item {
+          font-size: 13.5px;
+          line-height: 1.4;
+          color: #16232B;
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .abnormal-item b {
+          font-weight: 800;
+        }
+        .abnormal-badge {
+          font-size: 10.5px;
+          font-weight: 800;
+          letter-spacing: 0.6px;
+          padding: 1px 6px;
+          border-radius: 3px;
+          text-transform: uppercase;
+        }
+        .abnormal-badge.lr-high {
+          background: #FCE8E6;
+          color: #B03A2E;
+          border: 1px solid #F5C6CB;
+        }
+        .abnormal-badge.lr-low {
+          background: #FFF3CD;
+          color: #B26A00;
+          border: 1px solid #FFEEBA;
+        }
+
+        .sheet .stamp-row {
+          margin-top: 12px; display: flex; justify-content: flex-end; gap: 12mm; page-break-inside: avoid;
+        }
+        .sheet .stamp { text-align: center; width: 58mm; }
+        .sheet .stamp .box {
+          height: 14mm; border: 1.4px dashed #9EACB4; border-radius: 3px;
+          display: flex; align-items: center; justify-content: center;
+        }
+        .sheet .stamp .cap {
+          margin-top: 3px; font-size: 10px; color: #546E7A;
+          letter-spacing: .7px; text-transform: uppercase; font-weight: 700; line-height: 1.3;
+        }
+        .sheet .note {
+          margin-top: 8px; border-top: 1px solid #E4EAED; padding-top: 4px;
+          font-size: 9.5px; color: #78909C; text-align: center; line-height: 1.35;
         }
       </style>
+
+      <script>
+        function setPrintMode(mode) {
+          var sheet = document.querySelector('.sheet');
+          var plainStyle = document.getElementById('plain-page-style');
+          if (mode === 'plain') {
+            sheet.classList.add('plain-mode');
+            if (!plainStyle) {
+              plainStyle = document.createElement('style');
+              plainStyle.id = 'plain-page-style';
+              plainStyle.innerHTML = '@page { size: A4 portrait; margin: 10mm 14mm 12mm 14mm; }';
+              document.head.appendChild(plainStyle);
+            }
+          } else {
+            sheet.classList.remove('plain-mode');
+            if (plainStyle) plainStyle.remove();
+          }
+        }
+      </script>
+
+      <div class="no-print no-print-bar">
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="font-weight:700;color:#16232B">Stationery:</span>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="radio" name="report_stationery" value="letterpad" checked onchange="setPrintMode(this.value)">
+            <b>Pre-printed Letterhead (A4 · 60mm header / 45mm footer)</b>
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="radio" name="report_stationery" value="plain" onchange="setPrintMode(this.value)">
+            <span>Plain Paper (A4 · with clinic header)</span>
+          </label>
+        </div>
+        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:6px 16px;border-radius:4px;font-weight:700;cursor:pointer;font-size:12px">🖨️ Print</button>
+      </div>
+
       <div class="sheet">
-        ${UI.sheetHead(title)}
+        <div class="letterhead-guide">
+          <span>✂ 60mm PRE-PRINTED LETTERHEAD ZONE</span>
+          <span class="sub">Hospital name &amp; logo already printed on physical stationery</span>
+        </div>
+
+        <div class="letterfoot-guide">
+          <span>✂ 45mm PRE-PRINTED FOOTER ZONE</span>
+          <span class="sub">Hospital services &amp; contact info already printed on physical stationery</span>
+        </div>
+
+        <div class="plain-header" style="display:none">
+          ${UI.sheetHead(title)}
+        </div>
+
+        <div class="doc-title-lead">${reportLeadTitle}</div>
 
         <div class="who">
           <div style="grid-column:span 2">
@@ -820,13 +1083,11 @@
             <div class="v">${UI.esc(age)} · ${UI.esc(UI.titleise(o.gender || '—'))}</div></div>
           ${measurements(o.vitals)}
           <div><div class="k">UHID</div><div class="v">${UI.esc(o.uhid)}</div></div>
-          <div><div class="k">Aadhaar</div><div class="v">${
-            formatAadhaar(o.aadhaar_number) || '—'}</div></div>
+          <div><div class="k">Aadhaar</div><div class="v">${formatAadhaar(o.aadhaar_number) || '—'}</div></div>
           <div><div class="k">Reported</div>
             <div class="v">${UI.esc(UI.dateTime(o.reported_at || o.ordered_at))}</div></div>
           <div><div class="k">Order</div><div class="v">${UI.esc(o.order_no)}</div></div>
-          <div><div class="k">Referred by</div><div class="v">${
-            UI.esc(o.doctor_name || o.doctor_code || '—')}</div></div>
+          <div><div class="k">Referred by</div><div class="v">${UI.esc(o.doctor_name || o.doctor_code || '—')}</div></div>
         </div>
 
         ${measured.length ? `<table class="lr-tbl">
@@ -839,16 +1100,30 @@
 
         ${scans.map((i) => `<div class="lr-scan">
           <h3>${UI.esc(i.test_name)}</h3>
-          <div class="block" style="margin-top:5px"><div class="k">Findings</div>
+          <div class="block" style="margin-top:4px"><div class="k">Findings</div>
             <p>${UI.esc(i.result_value || 'Not reported.')}</p></div>
           ${i.result_notes ? `<div class="block"><div class="k">Impression</div>
             <p class="strong">${UI.esc(i.result_notes)}</p></div>` : ''}
         </div>`).join('')}
 
-        ${abnormal.some((i) => !isImaging(i)) ? `<div class="block">
+        ${abnormal.some((i) => !isImaging(i)) ? `<div class="block abnormal-summary">
           <div class="k">Outside the reference range</div>
-          <p>${abnormal.filter((i) => !isImaging(i))
-            .map((i) => UI.esc(`${i.test_name} — ${i.result_value} ${i.unit || ''}`.trim())).join('; ')}</p>
+          <div class="abnormal-list">
+            ${abnormal.filter((i) => !isImaging(i)).map((i) => {
+              const flag = String(i.abnormal_flag || '').toLowerCase();
+              const isHigh = flag === 'high' || flag === 'critical';
+              const isLow = flag === 'low';
+              const cls = isHigh ? 'lr-high' : (isLow ? 'lr-low' : '');
+              const flagBadge = flag && flag !== 'normal'
+                ? `<span class="abnormal-badge ${cls}">${UI.esc(flag.toUpperCase())}</span>`
+                : '';
+              return `<div class="abnormal-item">
+                <span style="color:#9E1B34;font-size:15px;line-height:1">•</span>
+                <span><b>${UI.esc(i.test_name)} — ${UI.esc(i.result_value)} ${UI.esc(i.unit || '')}</b></span>
+                ${flagBadge}
+              </div>`;
+            }).join('')}
+          </div>
         </div>` : ''}
         ${o.clinical_notes ? `<div class="block"><div class="k">Clinical notes</div>
           <p>${UI.esc(o.clinical_notes)}</p></div>` : ''}
@@ -861,20 +1136,22 @@
           <div class="stamp"><div class="box"></div>
             <div class="cap">
               ${o.verified_by
-                ? `<b>${UI.esc(o.verified_by.name)}</b><br>Verified &amp; released${
-                    o.reported_at ? ` · ${UI.esc(UI.dateTime(o.reported_at))}` : ''}`
-                : 'Lab in-charge · stamp &amp; signature'}
+        ? `<b>${UI.esc(o.verified_by.name)}</b><br>Verified &amp; released${o.reported_at ? ` · ${UI.esc(UI.dateTime(o.reported_at))}` : ''}`
+        : 'Lab in-charge · stamp &amp; signature'}
             </div></div>
         </div>
 
         <div class="note">
           ${scans.length && !measured.length
-            ? (allCardiac
-              ? 'This report is an interpretation of the tracing recorded at the time and is not a diagnosis on its own. Please correlate clinically.'
-              : 'This report is an opinion on the images acquired and is not a diagnosis on its own. Please correlate clinically.')
-            : 'Results relate only to the sample received. Please correlate clinically.'}
+        ? (allCardiac
+          ? 'This report is an interpretation of the tracing recorded at the time and is not a diagnosis on its own. Please correlate clinically.'
+          : 'This report is an opinion on the images acquired and is not a diagnosis on its own. Please correlate clinically.')
+        : 'Results relate only to the sample received. Please correlate clinically.'}
         </div>
-      </div>`, `Report ${o.order_no}`, win);
+      </div>
+    `;
+
+    UI.printSheet(html, `Report ${o.order_no}`, win, { watermark: false, width: 900, height: 1150 });
   }
 
   /*
