@@ -1423,31 +1423,192 @@
     const advice = formVals.advice || (consultation && consultation.advice) || '';
     const followUpDays = formVals.followUpDays || (consultation && consultation.follow_up_days) || '';
 
-    const html = `${UI.sheetStyles()}
-      <style>
+    const html = `
+      <style id="page-style">
+        @page { size: A5 portrait; margin: 34mm 8mm 8mm 8mm; }
+        html, body {
+          margin: 0; padding: 0; background: transparent;
+          font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+          font-size: 10px; line-height: 1.4;
+          font-variant-numeric: lining-nums tabular-nums;
+          -webkit-font-smoothing: antialiased;
+        }
+        .sheet {
+          box-sizing: border-box;
+          color: #16232B;
+        }
+        @media print {
+          html, body { margin: 0 !important; padding: 0 !important; background: transparent !important; }
+          .sheet { width: 100% !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; }
+          .letterhead-guide, .no-print { display: none !important; }
+          .plain-header { display: none !important; }
+        }
+        @media screen {
+          html, body { margin: 0; background: #eef1f3; }
+          body { padding: 14px 0 30px; }
+          .sheet {
+            width: 148mm; min-height: 210mm; box-sizing: border-box;
+            padding: 34mm 8mm 8mm 8mm; background: #fff;
+            box-shadow: 0 2px 14px rgba(0,0,0,0.18); margin: 0 auto;
+            position: relative;
+          }
+          .sheet.plain-mode {
+            padding: 9mm 8mm 8mm 8mm;
+          }
+          .sheet.plain-mode .plain-header {
+            display: block !important;
+          }
+          .sheet.plain-mode .letterhead-guide {
+            display: none !important;
+          }
+          .letterhead-guide {
+            position: absolute; top: 0; left: 0; right: 0; height: 32mm;
+            border-bottom: 2px dashed #9E1B34; background: rgba(158, 27, 52, 0.04);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #9E1B34; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px;
+            box-sizing: border-box; text-align: center; line-height: 1.4;
+            pointer-events: none;
+          }
+          .letterhead-guide .sub { font-size: 8px; font-weight: normal; opacity: 0.8; }
+          .no-print-bar {
+            width: 148mm; margin: 0 auto 10px; display: flex; align-items: center;
+            justify-content: space-between; background: #fff; padding: 8px 14px;
+            border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); font-size: 11.5px;
+            box-sizing: border-box;
+          }
+        }
+
+        .plain-header .head { text-align: center; border-bottom: 1.6px solid #9E1B34; padding-bottom: 7px; margin-bottom: 8px; }
+        .plain-header .clinic {
+          font-family: Georgia, "Times New Roman", serif; font-size: 18px; font-weight: 700;
+          letter-spacing: .3px; color: #9E1B34; line-height: 1.2;
+        }
+        .plain-header .tag {
+          font-size: 7.5px; letter-spacing: 2.2px; text-transform: uppercase;
+          color: #176B7C; margin-top: 3px; font-weight: 600;
+        }
+        .plain-header .addr { font-size: 9px; color: #5A6B74; margin-top: 4px; }
+        .plain-header .doc-title {
+          margin-top: 7px; font-size: 10px; font-weight: 700; letter-spacing: 3px;
+          text-transform: uppercase; color: #176B7C;
+        }
+
+        /* The patient strip: label above value */
+        .sheet .who {
+          display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px 10px;
+          padding: 6px 0 8px; border-bottom: 1px solid #E4EAED;
+        }
+        .sheet .who > div { min-width: 0; }
+        .sheet .who .k {
+          font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
+          color: #8B9AA2; font-weight: 700;
+        }
+        .sheet .who .v { font-size: 10.5px; font-weight: 600; margin-top: 1px; }
+        .sheet .who .v.lead { font-size: 12px; font-weight: 700; }
+
+        .sheet .block { margin-top: 7px; }
+        .sheet .block .k {
+          font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
+          color: #8B9AA2; font-weight: 700;
+        }
+        .sheet .block p { margin: 1px 0 0; white-space: pre-wrap; font-size: 10px; }
+        .sheet .warn { color: #B03A2E; font-weight: 700; margin-top: 6px; font-size: 10px; }
+
         .rx-symbol {
-          font-family: Georgia, "Times New Roman", serif; font-size: 26px; line-height: 1;
-          margin: 12px 0 2px; color: #9E1B34;
+          font-family: Georgia, "Times New Roman", serif; font-size: 22px; line-height: 1;
+          margin: 8px 0 2px; color: #9E1B34; font-weight: 700;
         }
-        .rx-med { font-weight: 700; font-size: 12px; }
-        .rx-how { margin-top: 2px; font-size: 11.5px; }
+        .sheet table { width: 100%; border-collapse: collapse; margin-top: 4px; }
+        .sheet table th {
+          text-align: left; font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
+          color: #8B9AA2; font-weight: 700; border-bottom: 1px solid #16232B; padding: 2px 4px 3px;
+        }
+        .sheet table td { padding: 5px 4px; border-bottom: 1px solid #EDF1F3; vertical-align: top; font-size: 10px; }
+        .sheet table tr:last-child td { border-bottom: 0; }
+        .sheet .num { text-align: right; white-space: nowrap; }
+
+        .rx-med { font-weight: 700; font-size: 11px; }
+        .rx-how { margin-top: 1px; font-size: 10.5px; }
         .rx-pat {
-          display: inline-block; font-weight: 800; letter-spacing: 1px; color: #9E1B34;
-          border: 1px solid #9E1B34; border-radius: 3px; padding: 0 5px; margin-right: 6px;
-          font-size: 10.5px;
+          display: inline-block; font-weight: 800; letter-spacing: 0.5px; color: #9E1B34;
+          border: 1px solid #9E1B34; border-radius: 3px; padding: 0 4px; margin-right: 5px;
+          font-size: 9.5px;
         }
-        .rx-sig { color: #5A6B74; font-size: 10px; margin-top: 3px; }
-        .rx-key { margin-top: 6px; font-size: 9px; color: #8B9AA2; font-style: italic; }
-        .sheet table.dx { width: 100%; border-collapse: collapse; margin-top: 3px; }
-        .sheet table.dx td { border: 0; padding: 2px 0; vertical-align: top; }
-        .dx-rank { width: 68px; font-size: 8.5px; letter-spacing: .06em; text-transform: uppercase;
-                   color: #8B9AA2; font-weight: 600; padding-top: 3px !important; }
-        .dx-code { width: 62px; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
-        .dx-term { font-weight: 600; }
+        .rx-sig { color: #5A6B74; font-size: 9px; margin-top: 2px; }
+        .rx-key { margin-top: 4px; font-size: 8px; color: #8B9AA2; font-style: italic; }
+        .sheet table.dx { width: 100%; border-collapse: collapse; margin-top: 2px; }
+        .sheet table.dx td { border: 0; padding: 1px 0; vertical-align: top; }
+        .dx-rank { width: 62px; font-size: 7.5px; letter-spacing: .06em; text-transform: uppercase;
+                   color: #8B9AA2; font-weight: 600; padding-top: 2px !important; }
+        .dx-code { width: 56px; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; font-size: 10px; }
+        .dx-term { font-weight: 600; font-size: 10px; }
         .rx-qty { font-weight: 700; white-space: nowrap; }
+
+        .sheet .stamp-row {
+          margin-top: 14px; display: flex; justify-content: flex-end;
+        }
+        .sheet .stamp { text-align: center; width: 54mm; }
+        .sheet .stamp .box {
+          height: 18mm; border: 1px dashed #B9C6CC; border-radius: 3px;
+          display: flex; align-items: center; justify-content: center;
+        }
+        .sheet .stamp .cap {
+          margin-top: 3px; font-size: 7px; color: #8B9AA2;
+          letter-spacing: .8px; text-transform: uppercase; font-weight: 600;
+        }
+        .sheet .note {
+          margin-top: 10px; border-top: 1px solid #E4EAED; padding-top: 4px;
+          font-size: 7.5px; color: #8B9AA2; text-align: center; line-height: 1.4;
+        }
       </style>
+
+      <script>
+        function setPrintMode(mode) {
+          var sheet = document.querySelector('.sheet');
+          var pageStyle = document.querySelector('#page-style');
+          if (mode === 'plain') {
+            sheet.classList.add('plain-mode');
+            pageStyle.innerHTML = pageStyle.innerHTML.replace(/margin:\s*34mm 8mm 8mm 8mm/, 'margin: 9mm 8mm 8mm 8mm');
+            var p = document.getElementById('print-plain-override');
+            if (!p) {
+              p = document.createElement('style');
+              p.id = 'print-plain-override';
+              p.innerHTML = '@media print { .plain-header { display: block !important; } }';
+              document.head.appendChild(p);
+            }
+          } else {
+            sheet.classList.remove('plain-mode');
+            pageStyle.innerHTML = pageStyle.innerHTML.replace(/margin:\s*9mm 8mm 8mm 8mm/, 'margin: 34mm 8mm 8mm 8mm');
+            var p = document.getElementById('print-plain-override');
+            if (p) p.remove();
+          }
+        }
+      </script>
+
+      <div class="no-print no-print-bar">
+        <div style="display:flex;align-items:center;gap:12px">
+          <span style="font-weight:700;color:#16232B">Stationery:</span>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="radio" name="rx_stationery" value="letterhead" checked onchange="setPrintMode(this.value)">
+            <b>Pre-printed Letterhead (A5 · 32mm header)</b>
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="radio" name="rx_stationery" value="plain" onchange="setPrintMode(this.value)">
+            <span>Plain Paper (with header)</span>
+          </label>
+        </div>
+        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:5px 14px;border-radius:4px;font-weight:700;cursor:pointer;font-size:11px">🖨️ Print</button>
+      </div>
+
       <div class="sheet">
-        ${UI.sheetHead('Prescription')}
+        <div class="letterhead-guide">
+          <span>✂ 32mm PRE-PRINTED LETTERHEAD ZONE</span>
+          <span class="sub">Header &amp; logo already printed on physical stationery</span>
+        </div>
+
+        <div class="plain-header" style="display:none">
+          ${UI.sheetHead('Prescription')}
+        </div>
 
         <div class="who">
           <div style="grid-column:span 2">
@@ -1565,6 +1726,6 @@
           Not valid for medico-legal purposes. Take the medicines only as directed above and complete the full course.
         </div>
       </div>`;
-    UI.printSheet(html, 'Prescription ' + visit.visit_no);
+    UI.printSheet(html, 'Prescription ' + visit.visit_no, null, { watermark: false });
   }
 })();

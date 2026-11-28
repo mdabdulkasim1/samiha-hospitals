@@ -536,9 +536,9 @@
     },
 
     /** Print one of the A5 sheets, which carry their own house style. */
-    printSheet(html, title, windowRef = null) {
+    printSheet(html, title, windowRef = null, { watermark = true } = {}) {
       // Roughly A5 at 96dpi, so the window itself is the shape of the page.
-      return UI.print(html, title, { standalone: true, width: 620, height: 900, windowRef });
+      return UI.print(html, title, { standalone: true, width: 620, height: 900, windowRef, watermark });
     },
     /**
      * The house style for the A5 sheets a patient takes home — the
