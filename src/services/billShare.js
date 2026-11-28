@@ -107,20 +107,26 @@ function buildInvoice(id) {
 function buildPharmacySale(id) {
   const sale = db.prepare(
     `SELECT s.*, u.name AS billed_by, p.uhid, p.address AS patient_address,
+            p.first_name, p.last_name, p.dob, p.gender, p.aadhaar_number,
             (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
-            p.phone AS patient_phone, p.whatsapp AS patient_whatsapp, v.visit_no
+            p.phone AS patient_phone, p.whatsapp AS patient_whatsapp,
+            v.visit_no, d.name AS doctor_name, d.staff_code AS doctor_code
        FROM pharmacy_sales s
        LEFT JOIN users u ON u.id = s.created_by
        LEFT JOIN patients p ON p.id = s.patient_id
        LEFT JOIN visits v ON v.id = s.visit_id
+       LEFT JOIN users d ON d.id = v.doctor_id
       WHERE s.id = ?`
   ).get(id);
   if (!sale) throw notFound('Pharmacy bill not found');
 
   const items = db.prepare(
     `SELECT i.*, dr.generic_name, dr.form, dr.strength, dr.manufacturer, dr.schedule_type,
+            COALESCE(dr.mfr, b.mfr, '') AS mfr,
             COALESCE(i.hsn, dr.hsn, '3004') AS hsn_code
-       FROM pharmacy_sale_items i LEFT JOIN drugs dr ON dr.id = i.drug_id
+       FROM pharmacy_sale_items i
+       LEFT JOIN drugs dr ON dr.id = i.drug_id
+       LEFT JOIN drug_batches b ON b.id = i.batch_id
       WHERE i.sale_id = ? ORDER BY i.id`
   ).all(id);
 
@@ -149,12 +155,46 @@ function buildPharmacySale(id) {
     byRate.set(key, row);
   }
 
+  let payments = [];
+  if (sale.invoice_id) {
+    try {
+      payments = db.prepare('SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY id').all(sale.invoice_id);
+    } catch (e) { payments = []; }
+  }
+  if (!payments.length && Number(sale.paid_amount) > 0) {
+    payments = [{
+      paid_at: sale.created_at,
+      mode: sale.payment_mode || 'cash',
+      reference: sale.payment_reference || '',
+      amount: sale.paid_amount,
+      receipt_no: sale.bill_no,
+    }];
+  }
+  sale.payments = payments;
+
+  const profile = clinic.profile();
+  const balance = pharmacy.round2(Number(sale.net || 0) - Number(sale.paid_amount || 0));
+  const uri = balance > 0.009 ? upi.uri({
+    vpa: profile.upiId, payee: profile.upiName || profile.name,
+    amount: balance,
+    invoiceNo: sale.bill_no, note: `${sale.bill_no} ${profile.name || ''}`.trim(),
+  }) : null;
+  const pay = uri ? {
+    uri,
+    upiId: profile.upiId,
+    payee: profile.upiName || profile.name,
+    amount: balance,
+    matrix: upi.matrix ? upi.matrix(uri) : null,
+    svg: upi.qrSvg ? upi.qrSvg(uri) : null,
+  } : null;
+
   const data = {
     supplier: {
       ...config.pharmacy,
       state: config.clinic.state,
       stateCode: config.clinic.stateCode,
     },
+    clinic: profile,
     sale,
     items,
     summary,
@@ -162,6 +202,7 @@ function buildPharmacySale(id) {
     amountInWords: pharmacy.amountInWords(sale.net),
     placeOfSupply: `${config.clinic.state} (${config.clinic.stateCode})`,
     reverseCharge: 'No',
+    pay,
   };
 
   return {
@@ -171,7 +212,7 @@ function buildPharmacySale(id) {
     patientName: (sale.patient_name || '').trim() || sale.customer_name || '',
     suggestedNumber: sale.patient_whatsapp || sale.patient_phone || sale.customer_phone || null,
     net: sale.net,
-    balance: pharmacy.round2(Number(sale.net || 0) - Number(sale.paid_amount || 0)),
+    balance,
   };
 }
 

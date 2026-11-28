@@ -11,9 +11,39 @@
 
   function parse(value) {
     if (!value) return null;
-    // SQLite datetimes come back as 'YYYY-MM-DD HH:MM:SS' (UTC).
-    const s = String(value).includes('T') ? value : String(value).replace(' ', 'T') + 'Z';
-    const d = new Date(s);
+    if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
+    const str = String(value).trim();
+    if (!str) return null;
+
+    // Date-only: 'YYYY-MM-DD' -> parse as local calendar date
+    if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+      const [y, m, d] = str.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+
+    // Datetime with space: 'YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DD HH:MM'
+    // Stored as local clinic wall-clock time in MariaDB/MySQL. Parse as local time.
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(str)) {
+      const [datePart, timePart] = str.split(/\s+/);
+      const [y, m, d] = datePart.split('-').map(Number);
+      const [hh, mm, ss] = timePart.split(':').map(Number);
+      return new Date(y, m - 1, d, hh, mm, ss || 0);
+    }
+
+    // Datetime with T: if it already has Z or explicit timezone offset (e.g. +05:30), parse directly
+    if (str.includes('T')) {
+      if (str.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(str)) {
+        const d = new Date(str);
+        return isNaN(d.getTime()) ? null : d;
+      }
+      // 'YYYY-MM-DDTHH:MM:SS' without timezone -> parse as local time
+      const [datePart, timePart] = str.split('T');
+      const [y, m, d] = datePart.split('-').map(Number);
+      const [hh, mm, ss] = timePart.split(':').map(Number);
+      return new Date(y, m - 1, d, hh, mm, ss || 0);
+    }
+
+    const d = new Date(str);
     return isNaN(d.getTime()) ? null : d;
   }
 
@@ -44,6 +74,15 @@
       return d ? `${d.getDate()} ${MONTHS[d.getMonth()]}` : '—';
     },
     time(value) {
+      if (!value) return '—';
+      if (typeof value === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(value.trim())) {
+        const [hStr, mStr] = value.trim().split(':');
+        let h = parseInt(hStr, 10);
+        const m = parseInt(mStr, 10);
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        h = h % 12 || 12;
+        return `${h}:${String(m).padStart(2, '0')} ${ampm}`;
+      }
       const d = parse(value);
       if (!d) return '—';
       let h = d.getHours();

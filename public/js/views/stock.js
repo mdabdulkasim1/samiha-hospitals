@@ -9,6 +9,7 @@
 
   const money = (v) => UI.money(v);
   const isPharmacist = () => APP.can(['pharmacy']);
+  const isOwner = () => APP.user && APP.user.role === 'owner';
   const canPrint = () => APP.can(['pharmacy', 'nurse', 'reception', 'cashier']);
 
   // ------------------------------------------------------------------ scan
@@ -178,7 +179,8 @@
           { label: '', render: (d) => d.barcode
             ? `<input type="checkbox" data-pick="${d.id}"${selected.has(d.id) ? ' checked' : ''}>` : '' },
           { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
-            `<div class="muted small"><code>${UI.esc(d.code)}</code> ${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
+            `<div class="muted small"><code>${UI.esc(d.code)}</code> ${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary,#008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
+          { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
           { label: 'Barcode', render: (d) => d.barcode
             ? `<div style="max-width:160px">${Barcode.svg(d.barcode, { module: 1.2, height: 30, fontSize: 9 })}</div>`
             : UI.badge('No code yet', 'danger') },
@@ -276,13 +278,13 @@
     ], data.rows, { emptyText: 'No goods-received note recorded yet.' });
 
     body.querySelectorAll('[data-grn]').forEach((b) =>
-      b.addEventListener('click', () => openPurchase(Number(b.dataset.grn))));
+      b.addEventListener('click', () => openPurchase(Number(b.dataset.grn), () => purchases(body))));
     body.querySelector('#pu-suppliers').addEventListener('click', openSuppliers);
     const add = body.querySelector('#pu-new');
     if (add) add.addEventListener('click', () => openGrn(() => purchases(body)));
   }
 
-  async function openPurchase(id) {
+  async function openPurchase(id, onRefresh) {
     const p = await API.get(`/api/stock/purchases/${id}`);
     UI.modal({
       title: `Goods received ${p.grn_no}`,
@@ -298,11 +300,13 @@
         </div>
         ${UI.table([
           { label: 'Medicine', render: (i) => `<b>${UI.esc(i.drug_name)}</b>` +
-            `<div class="muted small">${UI.esc(i.strength || '')} ${UI.esc(i.form || '')}</div>` },
+            `<div class="muted small">${UI.esc(i.strength || '')} ${UI.esc(i.form || '')}${i.manufacturer ? ` · <span style="font-weight:600;color:var(--primary,#008080)">${UI.esc(i.manufacturer)}</span>` : ''}</div>` },
+          { label: 'MFR', render: (i) => i.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(i.mfr)}</span></b>` : (i.manufacturer ? UI.esc(i.manufacturer) : '—') },
+          { label: 'HSN', render: (i) => i.hsn ? `<code>${UI.esc(i.hsn)}</code>` : '—' },
           { label: 'Batch', render: (i) => `${UI.esc(i.batch_no)}<div class="muted small">Exp ${UI.esc(UI.date(i.expiry_date))}</div>` },
           { label: 'Barcode', render: (i) => i.barcode ? `<code>${UI.esc(i.barcode)}</code>` : '—' },
-          { label: 'Qty', num: true, render: (i) => `${UI.esc(i.qty)}${i.free_qty ? ` + ${UI.esc(i.free_qty)} free` : ''}` },
-          { label: 'Cost', num: true, render: (i) => money(i.purchase_price) },
+          { label: 'Qty', num: true, render: (i) => `${UI.esc(i.qty)}${i.free_qty ? ` + ${UI.esc(i.free_qty)} free` : ''}${i.pack_size ? `<div class="muted small">Pack: ${UI.esc(i.pack_size)}</div>` : ''}` },
+          { label: 'Rate (Cost)', num: true, render: (i) => money(i.purchase_price) },
           { label: 'MRP', num: true, render: (i) => money(i.mrp) },
           { label: 'Amount', num: true, render: (i) => money(i.amount) },
         ], p.items)}
@@ -315,9 +319,18 @@
           <div class="line"><span>Outstanding</span><span>${money(p.net - p.paid)}</span></div>
         </div>`,
       footer: `<button class="btn ghost" data-act="labels">Print batch labels</button>
+        ${isOwner() ? '<button class="btn" style="background:#0284c7;color:#fff;border-color:#0284c7" data-act="edit">✏ Edit & Update</button>' : ''}
         ${isPharmacist() && p.net - p.paid > 0.009 ? '<button class="btn" data-act="pay">Record a payment</button>' : ''}
         <button class="btn ghost" data-act="__close">Close</button>`,
       async onAction(act) {
+        if (act === 'edit') {
+          UI.closeAllModals();
+          editPurchase(p, () => {
+            openPurchase(p.id, onRefresh);
+            if (onRefresh) onRefresh();
+          });
+          return 'close';
+        }
         if (act === 'labels') {
           const ids = p.items.map((i) => i.batch_id).filter(Boolean).join(',');
           if (!ids) return 'keep';
@@ -330,6 +343,207 @@
           await API.post(`/api/stock/purchases/${p.id}/pay`, { amount });
           UI.ok('Payment recorded.');
           APP.reload();
+        }
+      },
+    });
+  }
+
+  /**
+   * Edit purchase modal — restricted strictly to owner role.
+   * Allows correcting supplier invoice details, medicine name, MFR, HSN, batch numbers,
+   * expiry dates, quantities, rates, MRPs, discounts, and GST taxes.
+   */
+  function editPurchase(p, onDone) {
+    if (!isOwner()) {
+      UI.err('Only the owner role is permitted to edit and update purchases.');
+      return;
+    }
+
+    const items = p.items || [];
+    const rowsHtml = items.map((it, idx) => `
+      <tr data-row="${idx}">
+        <td style="min-width:180px">
+          <input type="hidden" name="id" value="${it.id || ''}">
+          <input type="hidden" name="drug_id" value="${it.drug_id}">
+          <input type="text" name="drug_name" class="input sm" value="${UI.esc(it.drug_name || '')}" style="width:100%;font-weight:600;font-size:12px;padding:4px 6px;height:28px" title="Medicine Name" placeholder="Medicine Name">
+          <div class="muted small">${UI.esc(it.strength || '')} ${UI.esc(it.form || '')}</div>
+        </td>
+        <td><input type="text" name="mfr" class="input sm" value="${UI.esc(it.mfr || '')}" style="width:75px;text-transform:uppercase;font-size:11px;font-weight:700;padding:4px 6px;height:28px" placeholder="MFR"></td>
+        <td><input type="text" name="hsn" class="input sm" value="${UI.esc(it.hsn || '')}" style="width:85px;font-size:11px;padding:4px 6px;height:28px" placeholder="HSN"></td>
+        <td><input type="text" name="batch_no" class="input sm" value="${UI.esc(it.batch_no || '')}" required style="width:110px;font-size:11px;font-weight:700;padding:4px 6px;height:28px" placeholder="Batch No"></td>
+        <td><input type="date" name="expiry_date" class="input sm" value="${(it.expiry_date || '').slice(0, 10)}" required style="width:125px;font-size:11px;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="qty" class="input sm" value="${it.qty != null ? it.qty : 0}" min="0" step="1" required style="width:65px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="free_qty" class="input sm" value="${it.free_qty != null ? it.free_qty : 0}" min="0" step="1" style="width:60px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="purchase_price" class="input sm" value="${it.purchase_price != null ? it.purchase_price : 0}" min="0" step="0.01" required style="width:80px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="mrp" class="input sm" value="${it.mrp != null ? it.mrp : 0}" min="0" step="0.01" required style="width:80px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="discount_pct" class="input sm" value="${it.discount_pct != null ? it.discount_pct : 0}" min="0" max="100" step="0.01" style="width:60px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td><input type="number" name="tax_pct" class="input sm" value="${it.tax_pct != null ? it.tax_pct : 0}" min="0" max="100" step="0.01" style="width:60px;font-size:11px;text-align:right;padding:4px 6px;height:28px"></td>
+        <td style="text-align:right;font-weight:700;font-size:12px;padding-right:6px" class="row-amt">${money(it.amount)}</td>
+      </tr>
+    `).join('');
+
+    UI.modal({
+      title: `Edit Goods Received ${p.grn_no} (Owner correction)`,
+      size: 'wide',
+      body: `
+        <div class="mb">
+          <div class="alert info" style="margin-bottom:12px;padding:8px 12px;font-size:12px;">
+            <b>Owner correction:</b> Modify supplier invoice details, medicine name, MFR, HSN, batch numbers, expiry dates, quantities, rates, MRPs, or taxes. Batches and stock records will automatically adjust.
+          </div>
+          <form id="ep-head" class="grid c3" style="gap:10px;margin-bottom:12px">
+            <div>
+              <label class="small muted">Supplier</label>
+              <input type="text" class="input sm" value="${UI.esc(p.supplier_name)}" disabled style="background:var(--bg-subtle,#f1f5f9)">
+            </div>
+            <div>
+              <label class="small muted">Supplier Invoice No.</label>
+              <input type="text" name="invoice_no" class="input sm" value="${UI.esc(p.invoice_no || '')}" required>
+            </div>
+            <div>
+              <label class="small muted">Invoice Date</label>
+              <input type="date" name="invoice_date" class="input sm" value="${UI.esc((p.invoice_date || '').slice(0, 10))}">
+            </div>
+          </form>
+        </div>
+
+        <div style="overflow-x:auto;max-height:380px;border:1px solid var(--border,#e2e8f0);border-radius:6px;padding:2px">
+          <table class="table tight" id="ep-table" style="width:100%;font-size:12px;white-space:nowrap;margin-bottom:0">
+            <thead>
+              <tr style="background:var(--bg-subtle,#f8fafc)">
+                <th style="min-width:180px">Medicine</th>
+                <th style="width:75px">MFR</th>
+                <th style="width:85px">HSN</th>
+                <th style="width:110px">Batch *</th>
+                <th style="width:125px">Expiry *</th>
+                <th style="width:65px;text-align:right">Qty</th>
+                <th style="width:60px;text-align:right">Free</th>
+                <th style="width:80px;text-align:right">Rate (₹)</th>
+                <th style="width:80px;text-align:right">MRP (₹)</th>
+                <th style="width:60px;text-align:right">Disc %</th>
+                <th style="width:60px;text-align:right">GST %</th>
+                <th style="width:85px;text-align:right">Amount (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+
+        <form id="ep-foot" class="grid c2 mt" style="gap:12px;align-items:start">
+          <div>
+            <label class="small muted">Notes</label>
+            <textarea name="notes" class="input sm" rows="3" style="font-size:12px">${UI.esc(p.notes || '')}</textarea>
+          </div>
+          <div class="totals" id="ep-totals" style="margin-top:0">
+            <div class="line"><span>Gross</span><span id="ep-gross">${money(p.gross)}</span></div>
+            <div class="line"><span>Discount</span><span id="ep-disc">− ${money(p.discount)}</span></div>
+            <div class="line"><span>Tax</span><span id="ep-tax">${money(p.tax)}</span></div>
+            <div class="line grand"><span>Net</span><span id="ep-net">${money(p.net)}</span></div>
+            <div class="line"><span>Paid</span><span>${money(p.paid)}</span></div>
+            <div class="line"><span>Outstanding</span><span id="ep-out">${money(p.net - p.paid)}</span></div>
+          </div>
+        </form>
+      `,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+        <button class="btn" style="background:#0284c7;color:#fff;border-color:#0284c7" data-act="save">Save & Update purchase</button>`,
+      onMount(modal) {
+        const table = modal.querySelector('#ep-table');
+
+        const recalculate = () => {
+          let gross = 0;
+          let disc = 0;
+          let tax = 0;
+
+          const rows = table.querySelectorAll('tbody tr');
+          rows.forEach((tr) => {
+            const qty = parseFloat(tr.querySelector('[name=qty]').value) || 0;
+            const rate = parseFloat(tr.querySelector('[name=purchase_price]').value) || 0;
+            const dPct = parseFloat(tr.querySelector('[name=discount_pct]').value) || 0;
+            const tPct = parseFloat(tr.querySelector('[name=tax_pct]').value) || 0;
+
+            const lineGross = qty * rate;
+            const lineDisc = Math.round(lineGross * (dPct / 100) * 100) / 100;
+            const lineTax = Math.round((lineGross - lineDisc) * (tPct / 100) * 100) / 100;
+            const lineAmt = Math.round((lineGross - lineDisc + lineTax) * 100) / 100;
+
+            const amtCell = tr.querySelector('.row-amt');
+            if (amtCell) amtCell.textContent = money(lineAmt);
+
+            gross += lineGross;
+            disc += lineDisc;
+            tax += lineTax;
+          });
+
+          const net = Math.round((gross - disc + tax) * 100) / 100;
+          const paid = Number(p.paid || 0);
+
+          modal.querySelector('#ep-gross').textContent = money(gross);
+          modal.querySelector('#ep-disc').textContent = '− ' + money(disc);
+          modal.querySelector('#ep-tax').textContent = money(tax);
+          modal.querySelector('#ep-net').textContent = money(net);
+          modal.querySelector('#ep-out').textContent = money(net - paid);
+        };
+
+        table.addEventListener('input', (e) => {
+          if (['qty', 'purchase_price', 'discount_pct', 'tax_pct'].includes(e.target.name)) {
+            recalculate();
+          }
+        });
+      },
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const head = modal.querySelector('#ep-head');
+        if (!head.reportValidity()) return 'keep';
+
+        const rows = Array.from(modal.querySelectorAll('#ep-table tbody tr'));
+        const items = [];
+        for (const tr of rows) {
+          const batchNo = tr.querySelector('[name=batch_no]').value.trim();
+          const expDate = tr.querySelector('[name=expiry_date]').value;
+          if (!batchNo) {
+            UI.err('Batch number is required for all lines.');
+            tr.querySelector('[name=batch_no]').focus();
+            return 'keep';
+          }
+          if (!expDate) {
+            UI.err(`Expiry date is required for batch ${batchNo}.`);
+            tr.querySelector('[name=expiry_date]').focus();
+            return 'keep';
+          }
+          items.push({
+            id: tr.querySelector('[name=id]').value || undefined,
+            drug_id: tr.querySelector('[name=drug_id]').value,
+            drug_name: tr.querySelector('[name=drug_name]').value.trim(),
+            mfr: tr.querySelector('[name=mfr]').value.trim().toUpperCase(),
+            hsn: tr.querySelector('[name=hsn]').value.trim(),
+            batch_no: batchNo,
+            expiry_date: expDate,
+            qty: parseFloat(tr.querySelector('[name=qty]').value) || 0,
+            free_qty: parseFloat(tr.querySelector('[name=free_qty]').value) || 0,
+            purchase_price: parseFloat(tr.querySelector('[name=purchase_price]').value) || 0,
+            mrp: parseFloat(tr.querySelector('[name=mrp]').value) || 0,
+            discount_pct: parseFloat(tr.querySelector('[name=discount_pct]').value) || 0,
+            tax_pct: parseFloat(tr.querySelector('[name=tax_pct]').value) || 0,
+          });
+        }
+
+        const foot = modal.querySelector('#ep-foot');
+        const payload = {
+          invoice_no: head.querySelector('[name=invoice_no]').value.trim(),
+          invoice_date: head.querySelector('[name=invoice_date]').value,
+          notes: foot.querySelector('[name=notes]').value.trim(),
+          items,
+        };
+
+        try {
+          await API.put(`/api/stock/purchases/${p.id}`, payload);
+          UI.ok('Goods received note updated successfully.');
+          UI.closeAllModals();
+          if (onDone) onDone();
+        } catch (err) {
+          UI.err(err.message || 'Failed to update purchase');
+          return 'keep';
         }
       },
     });
@@ -598,6 +812,7 @@
         { label: 'Medicine', render: (r) => `<b>${UI.esc(r.name)}</b>` +
           `<div class="muted small"><code>${UI.esc(r.code)}</code> ${UI.esc(r.strength || '')} ${UI.esc(r.form || '')}` +
           `${r.barcode ? ` · ${UI.esc(r.barcode)}` : ''}</div>` },
+        { label: 'MFR', render: (r) => r.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(r.mfr)}</span></b>` : (r.manufacturer ? UI.esc(r.manufacturer) : '—') },
         { label: 'Opening', num: true, render: (r) => UI.num(r.opening) },
         { label: 'Received', num: true, render: (r) => UI.num(r.inward) },
         { label: 'Issued', num: true, render: (r) => UI.num(r.outward) },

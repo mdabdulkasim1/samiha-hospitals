@@ -11,6 +11,8 @@ const whatsapp = require('../services/whatsapp');
 const audit = require('../lib/audit');
 const config = require('../config');
 const billShare = require('../services/billShare');
+const clinic = require('../services/clinic');
+const upi = require('../services/upi');
 
 const router = express.Router();
 const rxRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', 'reception', 'cashier');
@@ -27,9 +29,9 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
             (SELECT MIN(b.expiry_date) FROM drug_batches b
               WHERE b.drug_id = d.id AND b.qty_available > 0 AND date(b.expiry_date) >= date('now')) AS next_expiry
        FROM drugs d
-      WHERE d.active = 1 AND (d.name LIKE ? OR d.generic_name LIKE ? OR d.code LIKE ?)
+      WHERE d.active = 1 AND (d.name LIKE ? OR d.generic_name LIKE ? OR d.code LIKE ? OR COALESCE(d.mfr,'') LIKE ? OR COALESCE(d.manufacturer,'') LIKE ? OR COALESCE(d.hsn,'') LIKE ?)
       ORDER BY d.name LIMIT ? OFFSET ?`
-  ).all(like, like, like, limit, offset);
+  ).all(like, like, like, like, like, like, limit, offset);
 
   /*
    * What each medicine will actually be charged at, and out of which batches.
@@ -42,7 +44,7 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
    * rather than a list price that may be years out of date.
    */
   const batchesOf = db.prepare(
-    `SELECT id, batch_no, mrp, qty_available, expiry_date
+    `SELECT id, batch_no, mrp, qty_available, expiry_date, mfr
        FROM drug_batches
       WHERE drug_id = ? AND qty_available > 0 AND date(expiry_date) >= date('now')
       ORDER BY date(expiry_date), id`
@@ -56,7 +58,7 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
   const prices = seesPrices(req.user);
   for (const r of rows) {
     r.batches = batchesOf.all(r.id).map((b) => ({
-      id: b.id, batchNo: b.batch_no, qty: b.qty_available, expiry: b.expiry_date,
+      id: b.id, batchNo: b.batch_no, qty: b.qty_available, expiry: b.expiry_date, mfr: b.mfr,
       mrp: prices ? b.mrp || r.mrp : null,
     }));
     r.sale_mrp = prices ? (r.batches.length ? r.batches[0].mrp : r.mrp) : null;
@@ -68,11 +70,11 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
 router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
   const info = db.prepare(
-    `INSERT INTO drugs (code, name, generic_name, form, strength, manufacturer, hsn, tax_pct, mrp,
+    `INSERT INTO drugs (code, name, generic_name, form, strength, mfr, manufacturer, hsn, tax_pct, mrp,
                         purchase_price, reorder_level, schedule_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(str(req.body.code).toUpperCase(), str(req.body.name), str(req.body.genericName), str(req.body.form),
-        str(req.body.strength), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
+        str(req.body.strength), str(req.body.mfr), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
         num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType));
   audit.log(req, 'create', 'drug', info.lastInsertRowid);
   res.status(201).json(db.prepare('SELECT * FROM drugs WHERE id = ?').get(info.lastInsertRowid));
@@ -668,8 +670,10 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
   const sale = db.prepare(
     `SELECT s.*, u.name AS billed_by,
             p.uhid, p.address AS patient_address,
+            p.first_name, p.last_name, p.dob, p.gender, p.aadhaar_number,
             (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
-            p.phone AS patient_phone, v.visit_no, d.name AS doctor_name
+            p.phone AS patient_phone, p.whatsapp AS patient_whatsapp,
+            v.visit_no, d.name AS doctor_name, d.staff_code AS doctor_code
        FROM pharmacy_sales s
        LEFT JOIN users u ON u.id = s.created_by
        LEFT JOIN patients p ON p.id = s.patient_id
@@ -681,8 +685,11 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
 
   const items = db.prepare(
     `SELECT i.*, dr.generic_name, dr.form, dr.strength, dr.manufacturer, dr.schedule_type,
-            COALESCE(i.hsn, dr.hsn, '3004') AS hsn_code   -- medicaments, if none is set
-       FROM pharmacy_sale_items i LEFT JOIN drugs dr ON dr.id = i.drug_id
+            COALESCE(dr.mfr, b.mfr, '') AS mfr,
+            COALESCE(i.hsn, dr.hsn, '3004') AS hsn_code
+       FROM pharmacy_sale_items i
+       LEFT JOIN drugs dr ON dr.id = i.drug_id
+       LEFT JOIN drug_batches b ON b.id = i.batch_id
       WHERE i.sale_id = ? ORDER BY i.id`
   ).all(id);
 
@@ -714,6 +721,24 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
     byRate.set(key, row);
   }
 
+  let payments = [];
+  if (sale.invoice_id) {
+    try {
+      payments = db.prepare('SELECT * FROM invoice_payments WHERE invoice_id = ? ORDER BY id').all(sale.invoice_id);
+    } catch (e) { payments = []; }
+  }
+  if (!payments.length && Number(sale.paid_amount) > 0) {
+    payments = [{
+      paid_at: sale.created_at,
+      mode: sale.payment_mode || 'cash',
+      reference: sale.payment_reference || '',
+      amount: sale.paid_amount,
+      receipt_no: sale.bill_no,
+    }];
+  }
+  sale.payments = payments;
+  sale.balance = Math.round((Number(sale.net || 0) - Number(sale.paid_amount || 0)) * 100) / 100;
+
   res.json({
     supplier: {
       ...config.pharmacy,
@@ -721,6 +746,7 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
       stateCode: config.clinic.stateCode,
       clinicName: config.clinic.name,
     },
+    clinic: clinic.profile(),
     sale,
     items,
     summary,
@@ -729,6 +755,29 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
     placeOfSupply: `${config.clinic.state} (${config.clinic.stateCode})`,
     reverseCharge: 'No',
     currencySymbol: config.clinic.currencySymbol,
+  });
+}));
+
+router.get('/sales/:id/upi', rxRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const sale = db.prepare('SELECT * FROM pharmacy_sales WHERE id = ?').get(id);
+  if (!sale) throw notFound('Pharmacy bill not found');
+
+  const profile = clinic.profile();
+  const balance = Math.max(0, pharmacy.round2(Number(sale.net || 0) - Number(sale.paid_amount || 0)));
+  const uri = balance > 0 ? upi.link({
+    upiId: profile.upiId, payeeName: profile.upiName, amount: balance,
+    invoiceNo: sale.bill_no, note: `${sale.bill_no} ${profile.name || ''}`.trim(),
+  }) : null;
+
+  res.json({
+    configured: Boolean(profile.upiId),
+    invoiceNo: sale.bill_no,
+    payee: profile.upiName || profile.name,
+    upiId: profile.upiId || null,
+    amount: balance,
+    uri,
+    svg: uri ? upi.qrSvg(uri) : null,
   });
 }));
 

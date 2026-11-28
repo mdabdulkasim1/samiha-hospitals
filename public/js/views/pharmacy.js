@@ -263,6 +263,7 @@
             }
             host.innerHTML = UI.table([
               { label: 'Medicine', render: (c) => `<b>${UI.esc(c.name)}</b>` +
+                (c.mfr ? ` <span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(c.mfr)}</span>` : '') +
                 `<div class="muted small">${UI.esc(c.strength || '')} ${UI.esc(c.form || '')}` +
                 `${['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase())
                     ? ' · ' + UI.badge('Schedule ' + c.schedule_type + ' — prescription only', 'warn')
@@ -347,12 +348,12 @@
               const q = e.target.value.trim().toLowerCase();
               const host = body.querySelector('#cs-results');
               if (q.length < 2) return void (host.innerHTML = '');
-              const hits = drugs.filter((d) => `${d.name} ${d.generic_name || ''} ${d.code}`.toLowerCase().includes(q))
+              const hits = drugs.filter((d) => `${d.name} ${d.generic_name || ''} ${d.mfr || ''} ${d.code}`.toLowerCase().includes(q))
                 .slice(0, 8);
               host.innerHTML = hits.length ? hits.map((d) => `
                 <button type="button" class="btn ghost sm block mb" data-add="${d.id}"
                   style="justify-content:space-between"${d.on_hand <= 0 ? ' disabled' : ''}>
-                  <span>${UI.esc(d.name)} ${UI.esc(d.strength || '')}
+                  <span><b>${UI.esc(d.name)}</b> ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''} ${UI.esc(d.strength || '')}
                     ${['H', 'H1', 'X'].includes(String(d.schedule_type || '').toUpperCase())
                       ? `<span class="badge warn">Sch ${UI.esc(d.schedule_type)}</span>` : ''}</span>
                   <span>${UI.money(d.sale_mrp || d.mrp)} · ${d.on_hand <= 0 ? 'out of stock' : `${d.on_hand} in stock`}</span>
@@ -526,14 +527,14 @@
                 ${APP.can(['pharmacy']) ? '<button class="btn ghost sm" id="receive">+ Quick receive</button>' +
                   '<button class="btn sm" id="grn">+ Goods received</button>' : ''}</div>
                 <div class="card-body tight">${UI.table([
-                  { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b><div class="muted small">${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
+                  { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b><div class="muted small">${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;margin-right:4px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''}${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
                   { label: 'On hand', num: true, render: (d) => `<b style="color:var(--danger)">${UI.esc(d.on_hand)}</b>` },
                   { label: 'Reorder at', num: true, render: (d) => UI.esc(d.reorder_level) },
                 ], alerts.lowStock, { emptyText: 'All medicines are above their reorder level.' })}</div>
               </div>
               <div class="card"><div class="card-head"><h3>Expiring soon</h3></div>
                 <div class="card-body tight">${UI.table([
-                  { label: 'Medicine', render: (b) => `<b>${UI.esc(b.drug_name)}</b><div class="muted small">Batch ${UI.esc(b.batch_no)}</div>` },
+                  { label: 'Medicine', render: (b) => `<b>${UI.esc(b.drug_name)}</b><div class="muted small">${b.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;margin-right:4px;font-weight:700">${UI.esc(b.mfr)}</span>` : ''}Batch ${UI.esc(b.batch_no)}</div>` },
                   { label: 'Expiry', render: (b) => UI.esc(UI.date(b.expiry_date)) },
                   { label: 'Qty', num: true, render: (b) => UI.esc(b.qty_available) },
                 ], alerts.expiringSoon, { emptyText: 'No batch expires within 90 days.' })}</div>
@@ -565,10 +566,13 @@
             const drugs = await API.get('/api/pharmacy/drugs' + API.qs({ q: body.querySelector('#dq').value.trim(), limit: 200 }));
             body.querySelector('#d-list').innerHTML = UI.table([
               { label: 'Code', render: (d) => `<code>${UI.esc(d.code)}</code>` },
-              { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b><div class="muted small">${UI.esc(d.generic_name || '')}</div>` },
-              { label: 'Form', render: (d) => `${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}` },
-              { label: 'Schedule', render: (d) => d.schedule_type ? UI.badge(d.schedule_type, d.schedule_type === 'H' ? 'warn' : '') : '—' },
-              { label: 'MRP', num: true, render: (d) => UI.money(d.mrp) },
+              { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
+                `<div class="muted small">${UI.esc(d.generic_name || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary, #008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
+              { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
+              { label: 'Form & Pack', render: (d) => `${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}${d.pack_size ? `<div class="muted small">Pack: ${UI.esc(d.pack_size)}</div>` : ''}` },
+              { label: 'HSN', render: (d) => d.hsn ? `<code>${UI.esc(d.hsn)}</code>` : '—' },
+              { label: 'Schedule', render: (d) => d.schedule_type ? UI.badge(d.schedule_type, (d.schedule_type === 'H' || d.schedule_type === 'H1' || d.schedule_type === 'X') ? 'warn' : '') : '—' },
+              { label: 'MRP / Rate', num: true, render: (d) => `<b>${UI.money(d.mrp)}</b>${d.purchase_price ? `<div class="muted small">Cost: ${UI.money(d.purchase_price)}</div>` : ''}` },
               { label: 'On hand', num: true, render: (d) => d.on_hand <= d.reorder_level
                 ? `<b style="color:var(--danger)">${UI.esc(d.on_hand)}</b>` : UI.esc(d.on_hand) },
               { label: 'Next expiry', render: (d) => d.next_expiry ? UI.esc(UI.date(d.next_expiry)) : '—' },
@@ -784,11 +788,180 @@
       docNo: info.billNo,
       patientName: info.name,
       suggested: info.number,
-      print: () => printGstBill(saleId),
+      print: (win) => printGstBill(saleId, win),
     });
   }
 
-  async function printGstBill(saleId) {
+  /**
+   * The pharmacy's standard A5 Tax Invoice.
+   * Follows the exact hospital billing sheet layout: letterhead, patient particulars grid,
+   * medicine rows with batch/exp/hsn/mfr, net payable, in words, paid in full badge / UPI,
+   * payments received block, and clinic stamp box.
+   */
+  async function printGstBill(saleId, windowRef = null) {
+    const win = windowRef || UI.openPrintWindow();
+    let pay = null;
+    let inv = null;
+    try {
+      inv = await API.get(`/api/pharmacy/sales/${saleId}/invoice`);
+    } catch (err) {
+      if (win) win.close();
+      UI.err('Could not load pharmacy invoice: ' + err.message);
+      return;
+    }
+    try {
+      pay = await API.get(`/api/pharmacy/sales/${saleId}/upi`);
+    } catch { pay = null; }
+
+    const { supplier: sup = {}, clinic = {}, sale = {}, items = [], summary = {} } = inv;
+    const isCounter = sale.sale_type === 'counter';
+    const age = sale.age_years ? `${sale.age_years} yrs`
+      : (sale.dob ? `${Math.floor((Date.now() - new Date(sale.dob).getTime()) / (365.25 * 24 * 3600 * 1000))} yrs` : '—');
+    const patientName = `${sale.first_name || ''} ${sale.last_name || ''}`.trim()
+      || sale.patient_name || sale.customer_name || 'Counter Sale / Walk-in';
+    const balance = Number(sale.balance !== undefined ? sale.balance : (Number(sale.net || 0) - Number(sale.paid_amount || 0)));
+    const paid = Number(sale.paid_amount !== undefined ? sale.paid_amount : (Number(sale.net || 0) - balance));
+
+    const payments = (sale.payments && sale.payments.length) ? sale.payments
+      : (paid > 0 ? [{
+          paid_at: sale.created_at,
+          mode: sale.payment_mode || 'cash',
+          reference: sale.payment_reference || '',
+          amount: paid,
+          receipt_no: sale.bill_no,
+        }] : []);
+
+    const gross = Number(sale.gross || summary.mrpTotal || items.reduce((s, x) => s + (Number(x.mrp) * Number(x.qty)), 0));
+
+    const html = `${UI.sheetStyles()}
+      <style>
+        .inv-tot { margin-top: 10px; margin-left: auto; width: 62mm; }
+        .inv-tot .line { display: flex; justify-content: space-between; padding: 2px 0; }
+        .inv-tot .line.off { color: #B06A00; }
+        .inv-tot .line.grand {
+          border-top: 1px solid #16232B; margin-top: 4px; padding-top: 5px;
+          font-size: 13px; font-weight: 700;
+        }
+        .inv-tot .line.due { font-weight: 700; color: #9E1B34; }
+        .inv-words { margin-top: 6px; font-size: 9px; color: #5A6B74; font-style: italic; }
+        .inv-pay { display: flex; gap: 10px; align-items: center; margin-top: 12px;
+                   border: 1px solid #E4EAED; border-radius: 4px; padding: 8px 10px; }
+        .inv-pay .qr { width: 27mm; height: 27mm; flex: none; }
+        .inv-pay .qr svg { width: 100%; height: 100%; display: block; }
+        .inv-pay .k { font-size: 7.5px; letter-spacing: .9px; text-transform: uppercase;
+                      color: #8B9AA2; font-weight: 600; }
+        .inv-pay .vpa { font-weight: 700; font-size: 11.5px; }
+        .inv-pay .amt { font-size: 13px; font-weight: 700; color: #9E1B34; }
+        .inv-pay .how { font-size: 8.5px; color: #5A6B74; margin-top: 3px; line-height: 1.5; }
+        .inv-paid { margin-top: 12px; text-align: center; font-weight: 700; color: #1B7A4B;
+                    border: 1px dashed #1B7A4B; border-radius: 4px; padding: 6px; letter-spacing: 2px; }
+        .inv-sub { font-size: 8.5px; color: #5A6B74; margin-top: 2px; line-height: 1.3; }
+        .screen-toolbar { text-align: right; margin: 0 auto 10px; width: 148mm; box-sizing: border-box; }
+        .screen-toolbar button { background: #fff; border: 1px solid #CBD5E1; padding: 6px 12px; border-radius: 6px; font-size: 11px; cursor: pointer; }
+        .screen-toolbar button:hover { background: #F1F5F9; }
+        @media print { .screen-toolbar { display: none !important; } }
+      </style>
+      <div class="screen-toolbar">
+        <button onclick="window.__printThermal && window.__printThermal(${saleId})">🖨 Switch to 80mm thermal slip</button>
+      </div>
+      <div class="sheet">
+        ${UI.sheetHead('Tax Invoice')}
+
+        <div class="who">
+          <div style="grid-column:span 2">
+            <div class="k">Patient</div>
+            <div class="v lead">${UI.esc(patientName)}</div>
+          </div>
+          <div><div class="k">Age / Sex</div>
+            <div class="v">${UI.esc(age)} · ${UI.esc(UI.titleise(sale.gender || '—'))}</div></div>
+          <div><div class="k">UHID</div><div class="v">${UI.esc(sale.uhid || '—')}</div></div>
+          <div><div class="k">Invoice</div><div class="v">${UI.esc(sale.bill_no)}</div></div>
+          <div><div class="k">Date</div><div class="v">${UI.esc(UI.date(sale.created_at))}</div></div>
+          <div><div class="k">Mobile</div><div class="v">${UI.esc(sale.patient_phone || sale.customer_phone || '—')}</div></div>
+          <div><div class="k">Aadhaar</div><div class="v">${aadhaarDigits(sale.aadhaar_number)}</div></div>
+          ${sale.visit_no ? `<div><div class="k">Visit</div><div class="v">${UI.esc(sale.visit_no)}</div></div>` : ''}
+          ${sale.doctor_code || sale.doctor_name ? `<div><div class="k">${sale.doctor_code ? 'Doctor code' : 'Doctor'}</div><div class="v">${UI.esc(sale.doctor_code || sale.doctor_name)}</div></div>` : ''}
+          <div><div class="k">Bill type</div><div class="v">${UI.esc(isCounter ? 'Pharmacy (Counter)' : 'Pharmacy')}</div></div>
+        </div>
+
+        <table class="mt"><thead><tr>
+          <th style="width:16px">#</th><th>Particulars</th>
+          <th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th>
+        </tr></thead><tbody>
+          ${items.map((i, n) => {
+            const details = [
+              i.batch_no ? `Batch: ${UI.esc(i.batch_no)}` : '',
+              i.expiry_date ? `Exp: ${monthYear(i.expiry_date)}` : '',
+              i.hsn_code ? `HSN: ${UI.esc(i.hsn_code)}` : '',
+              i.mfr ? `MFR: ${UI.esc(i.mfr)}` : '',
+            ].filter(Boolean).join(' · ');
+            return `<tr><td>${n + 1}</td>
+              <td>
+                <div style="font-weight:600">${UI.esc(i.drug_name)}${i.strength ? ' ' + UI.esc(i.strength) : ''}</div>
+                ${details ? `<div class="inv-sub">${details}</div>` : ''}
+              </td>
+              <td class="num">${UI.esc(i.qty)}</td>
+              <td class="num">${UI.money(i.mrp)}</td>
+              <td class="num">${UI.money(Number(i.mrp) * Number(i.qty))}</td></tr>`;
+          }).join('') || '<tr><td colspan="5">No medicines on this bill.</td></tr>'}
+        </tbody></table>
+
+        <div class="inv-tot">
+          <div class="line"><span>Gross</span><span>${UI.money(gross)}</span></div>
+          ${Number(sale.discount) > 0 ? `<div class="line off"><span>Discount</span><span>− ${UI.money(sale.discount)}</span></div>` : ''}
+          ${Number(sale.tax) > 0 ? `<div class="line"><span>Tax</span><span>${UI.money(sale.tax)}</span></div>` : ''}
+          ${sale.round_off ? `<div class="line"><span>Round off</span><span>${sale.round_off > 0 ? '+ ' : '− '}${UI.money(Math.abs(sale.round_off))}</span></div>` : ''}
+          <div class="line grand"><span>Net payable</span><span>${UI.money(sale.net)}</span></div>
+          ${paid > 0 ? `<div class="line"><span>Paid</span><span>${UI.money(paid)}</span></div>` : ''}
+          ${balance > 0.009 ? `<div class="line due"><span>Balance due</span><span>${UI.money(balance)}</span></div>` : ''}
+        </div>
+        <div class="inv-words">Rupees ${UI.esc(rupeesInWords(sale.net))} only.</div>
+
+        ${balance > 0.009 && pay && pay.svg ? `
+          <div class="inv-pay">
+            <div class="qr">${pay.svg}</div>
+            <div>
+              <div class="k">Scan to pay by UPI</div>
+              <div class="amt">${UI.money(pay.amount)}</div>
+              <div class="vpa">${UI.esc(pay.upiId)}</div>
+              <div class="how">Open any UPI app — GPay, PhonePe, Paytm, BHIM — scan this code and confirm.
+                The amount and the invoice number ${UI.esc(sale.bill_no)} are already in it.
+                <br>Payable to ${UI.esc(pay.payee || '')}.</div>
+            </div>
+          </div>` : ''}
+        ${balance <= 0.009 && sale.net > 0 ? '<div class="inv-paid">PAID IN FULL</div>' : ''}
+
+        ${payments && payments.length ? `
+          <div class="block"><div class="k">Payments received</div>
+            <table><tbody>
+              ${payments.map((p) => `<tr>
+                <td>${UI.esc(UI.date(p.paid_at))} · ${UI.esc(payMode(p.mode))}${
+                  p.reference ? ' · ' + UI.esc(p.reference) : ''}</td>
+                <td class="num">${UI.money(p.amount)}</td>
+                <td class="num">${UI.esc(p.receipt_no || sale.bill_no)}</td></tr>`).join('')}
+            </tbody></table></div>` : ''}
+
+        <div class="stamp-row">
+          <div class="stamp"><div class="box"></div>
+            <div class="cap">For ${UI.esc((clinic && clinic.name) || (APP.clinic || {}).name || 'SAMIHA POLYCLINIC & DIAGNOSTICS')}</div></div>
+        </div>
+
+        <div class="note">Computer-generated invoice — valid without a signature.
+          Please keep it for your records and for any insurance reimbursement.
+          ${(clinic && clinic.gstin) || (APP.clinic || {}).gstin ? `GSTIN ${UI.esc((clinic && clinic.gstin) || APP.clinic.gstin)}.` : ''}
+          ${sup.dlNumbers || (clinic && clinic.dl_no) || (APP.clinic || {}).dl_no ? `DL. No. ${UI.esc(sup.dlNumbers || clinic.dl_no || APP.clinic.dl_no)}.` : ''}</div>
+      </div>`;
+
+    if (win) {
+      win.__printThermal = (id) => printThermalBill(id, win);
+    }
+    UI.printSheet(html, 'Tax invoice ' + sale.bill_no, win);
+  }
+
+  /**
+   * The 80mm thermal slip fallback for POS thermal printers.
+   */
+  async function printThermalBill(saleId, windowRef = null) {
     const inv = await API.get(`/api/pharmacy/sales/${saleId}/invoice`);
     const { supplier: sup, sale, items, summary, hsnSummary } = inv;
     const rs = (n) => `${inv.currencySymbol}${Number(n || 0).toFixed(2)}`;
@@ -843,7 +1016,7 @@
               <tr class="r-sub">
                 <td colspan="4" class="r-l">B: ${UI.esc(i.batch_no || '—')} ·
                   Exp: ${i.expiry_date ? UI.esc(monthYear(i.expiry_date)) : '—'} ·
-                  HSN: ${UI.esc(i.hsn_code || '3004')} · GST ${UI.esc(i.tax_pct)}%</td>
+                  HSN: ${UI.esc(i.hsn_code || '3004')}${i.mfr ? ' · MFR: ' + UI.esc(i.mfr) : ''} · GST ${UI.esc(i.tax_pct)}%</td>
               </tr>
               <tr>
                 <td class="r-l">&nbsp;</td>
@@ -907,9 +1080,60 @@
       UI.warn(`Bill printed, but ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not configured — ` +
         'set them in the environment before issuing real tax invoices.');
     }
-    // No watermark on the 80mm roll: a thermal head prints one shade of black,
-    // so a ghosted logo comes out as speckle across the bill rather than a tint.
-    UI.print(receiptStyles() + html, `Tax invoice ${sale.bill_no}`, { watermark: false });
+    if (windowRef) {
+      windowRef.document.open();
+      windowRef.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Tax invoice ${sale.bill_no}</title>${receiptStyles()}</head><body>${html}</body></html>`);
+      windowRef.document.close();
+      windowRef.focus();
+      windowRef.print();
+    } else {
+      UI.print(receiptStyles() + html, `Tax invoice ${sale.bill_no}`, { watermark: false });
+    }
+  }
+
+  function aadhaarDigits(value) {
+    const digits = String(value || '').replace(/\D/g, '');
+    if (digits.length !== 12) return '—';
+    return `${digits.slice(0, 4)} ${digits.slice(4, 8)} ${digits.slice(8)}`;
+  }
+
+  function payMode(mode) {
+    const m = String(mode || '').toLowerCase();
+    if (m === 'upi') return 'UPI';
+    if (m === 'card') return 'Card';
+    if (m === 'cash') return 'Cash';
+    if (m === 'cheque') return 'Cheque';
+    if (m === 'bank_transfer' || m === 'neft' || m === 'rtgs') return 'Bank transfer';
+    return UI.titleise(m || 'cash');
+  }
+
+  function rupeesInWords(amount) {
+    const ONES = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',
+      'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+    const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+    const under100 = (n) => (n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]}${n % 10 ? '-' + ONES[n % 10] : ''}`);
+    const under1000 = (n) => [
+      n >= 100 ? `${ONES[Math.floor(n / 100)]} hundred` : '',
+      n % 100 ? under100(n % 100) : '',
+    ].filter(Boolean).join(' ');
+
+    const whole = Math.floor(Math.abs(Number(amount) || 0));
+    const paise = Math.round((Math.abs(Number(amount) || 0) - whole) * 100);
+    if (!whole && !paise) return 'zero';
+
+    const parts = [];
+    const groups = [[10000000, 'crore'], [100000, 'lakh'], [1000, 'thousand']];
+    let left = whole;
+    for (const [size, label] of groups) {
+      if (left >= size) {
+        parts.push(`${under1000(Math.floor(left / size))} ${label}`);
+        left %= size;
+      }
+    }
+    if (left) parts.push(under1000(left));
+    const words = parts.join(' ').replace(/\s+/g, ' ').trim();
+    const capped = words.charAt(0).toUpperCase() + words.slice(1);
+    return paise ? `${capped || 'Zero'} and ${under100(paise)} paise` : capped;
   }
 
   /** Expiry on a medicine label is month and year, never a day. */
@@ -1132,4 +1356,7 @@
       },
     });
   }
+
+  window.__printPharmacyInvoice = printGstBill;
+  window.__printThermal = printThermalBill;
 })();

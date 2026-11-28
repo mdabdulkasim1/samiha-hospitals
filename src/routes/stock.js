@@ -8,7 +8,7 @@
  */
 const express = require('express');
 const { db } = require('../db');
-const { wrap, notFound, badRequest, conflict } = require('../lib/http');
+const { wrap, notFound, badRequest, conflict, forbidden } = require('../lib/http');
 const { requireRole, seesPrices, hasFullAccess } = require('../lib/auth');
 const { required, str, int, num, money, oneOf, paging } = require('../lib/validate');
 const { generate } = require('../lib/ids');
@@ -181,15 +181,15 @@ router.get('/barcodes', readRoles, wrap((req, res) => {
   const q = str(req.query.q, '');
   const like = `%${q}%`;
   const rows = db.prepare(
-    `SELECT d.id, d.code, d.name, d.generic_name, d.form, d.strength, d.manufacturer,
+    `SELECT d.id, d.code, d.name, d.generic_name, d.form, d.strength, d.mfr, d.manufacturer,
             d.mrp, d.schedule_type, d.barcode,
             COALESCE((SELECT SUM(b.qty_available) FROM drug_batches b WHERE b.drug_id = d.id), 0) AS on_hand,
             (SELECT COUNT(*) FROM drug_batches b WHERE b.drug_id = d.id AND b.barcode IS NOT NULL) AS labelled_batches
        FROM drugs d
       WHERE d.active = 1 AND (? = '' OR d.name LIKE ? OR d.code LIKE ?
-                              OR COALESCE(d.generic_name,'') LIKE ? OR COALESCE(d.barcode,'') LIKE ?)
+                              OR COALESCE(d.generic_name,'') LIKE ? OR COALESCE(d.mfr,'') LIKE ? OR COALESCE(d.barcode,'') LIKE ?)
       ORDER BY d.name`
-  ).all(q, like, like, like, like);
+  ).all(q, like, like, like, like, like);
   const missing = rows.filter((r) => !r.barcode).length;
   res.json({ rows, total: rows.length, missing });
 }));
@@ -199,11 +199,11 @@ router.get('/labels/drugs', readRoles, wrap((req, res) => {
   const ids = str(req.query.drugIds, '').split(',').map((v) => parseInt(v, 10)).filter(Boolean);
   const rows = ids.length
     ? db.prepare(
-        `SELECT id, code, name, generic_name, form, strength, manufacturer, mrp, barcode
+        `SELECT id, code, name, generic_name, form, strength, mfr, manufacturer, mrp, barcode
            FROM drugs WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY name`
       ).all(...ids)
     : db.prepare(
-        "SELECT id, code, name, generic_name, form, strength, manufacturer, mrp, barcode " +
+        "SELECT id, code, name, generic_name, form, strength, mfr, manufacturer, mrp, barcode " +
         "FROM drugs WHERE active = 1 AND barcode IS NOT NULL ORDER BY name"
       ).all();
   const unlabelled = rows.filter((r) => !r.barcode).map((r) => r.name);
@@ -219,6 +219,7 @@ router.get('/labels', readRoles, wrap((req, res) => {
   if (!ids.length) throw badRequest('Choose at least one batch to print.');
   const rows = db.prepare(
     `SELECT b.id, b.batch_no, b.expiry_date, b.mrp, b.barcode, b.qty_available,
+            COALESCE(b.mfr, d.mfr, '') AS mfr,
             d.name AS drug_name, d.form, d.strength, d.manufacturer
        FROM drug_batches b JOIN drugs d ON d.id = b.drug_id
       WHERE b.id IN (${ids.map(() => '?').join(',')})`
@@ -255,7 +256,7 @@ router.get('/purchases/:id', readRoles, wrap((req, res) => {
   ).get(id);
   if (!purchase) throw notFound('Goods-received note not found');
   purchase.items = db.prepare(
-    `SELECT i.*, d.name AS drug_name, d.form, d.strength, b.barcode
+    `SELECT i.*, COALESCE(i.mfr, d.mfr, b.mfr, '') AS mfr, d.name AS drug_name, d.form, d.strength, d.manufacturer, d.hsn, d.pack_size, b.barcode
        FROM stock_purchase_items i JOIN drugs d ON d.id = i.drug_id
        LEFT JOIN drug_batches b ON b.id = i.batch_id
       WHERE i.purchase_id = ? ORDER BY i.id`
@@ -379,6 +380,198 @@ router.post('/purchases/:id/pay', stockRoles, wrap((req, res) => {
   res.json(db.prepare('SELECT * FROM stock_purchases WHERE id = ?').get(id));
 }));
 
+/**
+ * Edit & correct a goods-received purchase note (Owner only).
+ * Corrects mistaken invoice numbers, dates, batch numbers, expiry dates, quantities, rates, MRPs, MFR, etc.
+ */
+router.put('/purchases/:id', wrap((req, res) => {
+  if (!req.user || req.user.role !== 'owner') {
+    throw forbidden('Only the owner role is permitted to edit and update goods-received purchases.');
+  }
+
+  const id = int(req.params.id);
+  const purchase = db.prepare('SELECT * FROM stock_purchases WHERE id = ?').get(id);
+  if (!purchase) throw notFound('Goods-received note not found');
+
+  const supplierId = req.body.supplierId ? int(req.body.supplierId) : (req.body.supplier_id ? int(req.body.supplier_id) : purchase.supplier_id);
+  const supplier = db.prepare('SELECT * FROM suppliers WHERE id = ?').get(supplierId);
+  if (!supplier) throw notFound('Supplier not found');
+
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!items.length) throw badRequest('A purchase must contain at least one item line.');
+
+  for (const it of items) {
+    const batchNo = str(it.batchNo || it.batch_no || '');
+    const exp = str(it.expiryDate || it.expiry_date || '');
+    if (!batchNo) throw badRequest('Each item must have a batch number.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+      throw badRequest(`Expiry for batch ${batchNo} must be a valid date (YYYY-MM-DD).`);
+    }
+  }
+
+  db.transaction(() => {
+    let gross = 0;
+    let tax = 0;
+    let lineDiscount = 0;
+
+    const existingItems = db.prepare('SELECT * FROM stock_purchase_items WHERE purchase_id = ?').all(id);
+    const existingMap = new Map(existingItems.map(i => [i.id, i]));
+    const processedIds = new Set();
+
+    for (const it of items) {
+      const drugId = int(it.drugId || it.drug_id);
+      const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
+      if (!drug) throw notFound(`Medicine #${drugId} not found`);
+
+      const batchNo = str(it.batchNo || it.batch_no);
+      const expDate = str(it.expiryDate || it.expiry_date);
+      const mfrCode = str(it.mfr || '');
+      const hsnCode = str(it.hsn || '');
+      const drugName = str(it.drugName || it.drug_name || '');
+
+      // Correct drug master fields if updated
+      if (drugName && drugName !== drug.name) {
+        db.prepare('UPDATE drugs SET name = ? WHERE id = ?').run(drugName, drugId);
+      }
+      if (mfrCode) {
+        db.prepare('UPDATE drugs SET mfr = ? WHERE id = ?').run(mfrCode, drugId);
+      }
+      if (hsnCode) {
+        db.prepare('UPDATE drugs SET hsn = ? WHERE id = ?').run(hsnCode, drugId);
+      }
+
+      const qty = num(it.qty, 0);
+      const freeQty = num(it.freeQty !== undefined ? it.freeQty : it.free_qty, 0);
+      const purchasePrice = money(it.purchasePrice !== undefined ? it.purchasePrice : it.purchase_price, drug.purchase_price);
+      const mrp = money(it.mrp, drug.mrp);
+      const taxPct = num(it.taxPct !== undefined ? it.taxPct : it.tax_pct, drug.tax_pct);
+      const discountPct = num(it.discountPct !== undefined ? it.discountPct : it.discount_pct, 0);
+
+      const lineGross = purchasePrice * qty;
+      const lineDisc = round2(lineGross * (discountPct / 100));
+      const lineTax = round2((lineGross - lineDisc) * (taxPct / 100));
+      const lineAmount = round2(lineGross - lineDisc + lineTax);
+
+      gross += lineGross;
+      lineDiscount += lineDisc;
+      tax += lineTax;
+
+      const totalQty = qty + freeQty;
+      const itemId = it.id ? Number(it.id) : null;
+
+      if (itemId && existingMap.has(itemId)) {
+        const old = existingMap.get(itemId);
+        processedIds.add(old.id);
+        const oldTotalQty = Number(old.qty) + Number(old.free_qty);
+        const qtyDiff = totalQty - oldTotalQty;
+
+        // Update purchase item line
+        db.prepare(
+          `UPDATE stock_purchase_items
+              SET batch_no = ?, expiry_date = ?, qty = ?, free_qty = ?,
+                  purchase_price = ?, mrp = ?, tax_pct = ?, discount_pct = ?,
+                  amount = ?, mfr = ?
+            WHERE id = ?`
+        ).run(batchNo, expDate, qty, freeQty, purchasePrice, mrp, taxPct, discountPct, lineAmount, mfrCode, old.id);
+
+        // Update batch in drug_batches
+        if (old.batch_id) {
+          db.prepare(
+            `UPDATE drug_batches
+                SET batch_no = ?, expiry_date = ?, mrp = ?, purchase_price = ?,
+                    mfr = ?,
+                    qty_received = GREATEST(0, qty_received + ?),
+                    qty_available = GREATEST(0, qty_available + ?)
+              WHERE id = ?`
+          ).run(batchNo, expDate, mrp, purchasePrice, mfrCode, qtyDiff, qtyDiff, old.batch_id);
+
+          // Update stock_ledger entry
+          db.prepare(
+            `UPDATE stock_ledger
+                SET qty_delta = ?, credit_amount = ?,
+                    notes = ?
+              WHERE ref_type = 'purchase' AND ref_id = ? AND batch_id = ?`
+          ).run(totalQty, lineAmount, `GRN ${purchase.grn_no} — ${supplier.name} (Batch ${batchNo})`, id, old.batch_id);
+        }
+      } else {
+        // New item line
+        const batchBarcode = str(it.barcode) || generate('batchBarcode');
+        const bInfo = db.prepare(
+          `INSERT INTO drug_batches (drug_id, batch_no, expiry_date, qty_received, qty_available,
+                                     mrp, purchase_price, supplier, mfr, barcode, received_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
+        ).run(drugId, batchNo, expDate, totalQty, totalQty, mrp, purchasePrice, supplier.name, mfrCode, batchBarcode);
+        const batchId = bInfo.lastInsertRowid;
+
+        db.prepare(
+          `INSERT INTO stock_purchase_items (purchase_id, drug_id, batch_id, batch_no, expiry_date,
+                                             qty, free_qty, purchase_price, mrp, tax_pct, discount_pct, amount, mfr)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(id, drugId, batchId, batchNo, expDate, qty, freeQty, purchasePrice, mrp, taxPct, discountPct, lineAmount, mfrCode);
+
+        db.prepare(
+          `INSERT INTO stock_ledger (drug_id, batch_id, txn_type, qty_delta, balance_after,
+                                     ref_type, ref_id, notes, created_by, created_at, credit_amount)
+           VALUES (?, ?, 'purchase', ?,
+                   (SELECT COALESCE(SUM(qty_available), 0) FROM drug_batches WHERE drug_id = ?),
+                   'purchase', ?, ?, ?, NOW(), ?)`
+        ).run(drugId, batchId, totalQty, drugId, id, `GRN ${purchase.grn_no} — ${supplier.name} (Batch ${batchNo})`, req.user.id, lineAmount);
+      }
+
+      // Update drug master price defaults
+      db.prepare('UPDATE drugs SET mrp = ?, purchase_price = ? WHERE id = ?').run(mrp, purchasePrice, drugId);
+    }
+
+    // Delete any lines that were removed
+    for (const [oldId, old] of existingMap.entries()) {
+      if (!processedIds.has(oldId)) {
+        const oldTotalQty = Number(old.qty) + Number(old.free_qty);
+        if (old.batch_id) {
+          db.prepare(
+            `UPDATE drug_batches
+                SET qty_received = GREATEST(0, qty_received - ?),
+                    qty_available = GREATEST(0, qty_available - ?)
+              WHERE id = ?`
+          ).run(oldTotalQty, oldTotalQty, old.batch_id);
+          db.prepare("DELETE FROM stock_ledger WHERE ref_type = 'purchase' AND ref_id = ? AND batch_id = ?")
+            .run(id, old.batch_id);
+        }
+        db.prepare('DELETE FROM stock_purchase_items WHERE id = ?').run(oldId);
+      }
+    }
+
+    const headDiscount = req.body.discount !== undefined ? money(req.body.discount, 0) : purchase.discount;
+    const totalDiscount = round2(lineDiscount + headDiscount);
+    const net = round2(gross - totalDiscount + tax);
+    const paid = money(purchase.paid, 0);
+    const status = paid <= 0 ? 'received' : paid >= net - 0.009 ? 'paid' : 'partially_paid';
+
+    db.prepare(
+      `UPDATE stock_purchases
+          SET supplier_id = ?, invoice_no = ?, invoice_date = ?,
+              gross = ?, discount = ?, tax = ?, net = ?, status = ?, notes = ?
+        WHERE id = ?`
+    ).run(supplierId, str(req.body.invoice_no !== undefined ? req.body.invoice_no : purchase.invoice_no),
+          str(req.body.invoice_date !== undefined ? req.body.invoice_date : purchase.invoice_date),
+          round2(gross), totalDiscount, round2(tax), net, status,
+          str(req.body.notes !== undefined ? req.body.notes : purchase.notes), id);
+  })();
+
+  audit.log(req, 'update_purchase', 'stock_purchase', id, { invoice_no: req.body.invoice_no });
+  const updatedPurchase = db.prepare(
+    `SELECT p.*, s.name AS supplier_name, s.gstin, s.phone AS supplier_phone, u.name AS received_by
+       FROM stock_purchases p JOIN suppliers s ON s.id = p.supplier_id
+       LEFT JOIN users u ON u.id = p.created_by WHERE p.id = ?`
+  ).get(id);
+  updatedPurchase.items = db.prepare(
+    `SELECT i.*, COALESCE(i.mfr, d.mfr, b.mfr, '') AS mfr, d.name AS drug_name, d.form, d.strength, d.manufacturer, d.hsn, d.pack_size, b.barcode
+       FROM stock_purchase_items i JOIN drugs d ON d.id = i.drug_id
+       LEFT JOIN drug_batches b ON b.id = i.batch_id
+      WHERE i.purchase_id = ? ORDER BY i.id`
+  ).all(id);
+  res.json(updatedPurchase);
+}));
+
 // ------------------------------------------------------------ stock register
 /**
  * The register proper: for every medicine, what we held at the start of the
@@ -399,6 +592,7 @@ function registerFor(req) {
 
   const rows = db.prepare(
     `SELECT d.id AS drug_id, d.code, d.name, d.generic_name, d.form, d.strength,
+            d.mfr, d.manufacturer,
             d.schedule_type, d.barcode,
             d.reorder_level, d.mrp, d.purchase_price, d.unit_rate,
             COALESCE((SELECT SUM(l.qty_delta) FROM stock_ledger l
@@ -416,9 +610,9 @@ function registerFor(req) {
                        WHERE b.drug_id = d.id AND date(b.expiry_date) < date('now')), 0) AS expired_qty
        FROM drugs d
       WHERE (? IS NULL OR d.id = ?)
-        AND (? = '' OR d.name LIKE ? OR d.code LIKE ? OR COALESCE(d.generic_name,'') LIKE ?)
+        AND (? = '' OR d.name LIKE ? OR d.code LIKE ? OR COALESCE(d.generic_name,'') LIKE ? OR COALESCE(d.mfr,'') LIKE ?)
       ORDER BY d.name`
-  ).all(from, from, to, from, to, drugId, drugId, q, like, like, like);
+  ).all(from, from, to, from, to, drugId, drugId, q, like, like, like, like);
 
   /*
    * What the shelf is worth: the unit rate an administrator has set, times
@@ -486,6 +680,8 @@ router.get('/register.xlsx', requireRole('pharmacy'), wrap((req, res) => {
   const register = xlsx.fromRows('Stock register', rows.map((r) => ({
     Code: r.code,
     Medicine: r.name,
+    MFR: r.mfr || '',
+    Manufacturer: r.manufacturer || '',
     Generic: r.generic_name || '',
     Form: r.form || '',
     Strength: r.strength || '',
@@ -503,7 +699,7 @@ router.get('/register.xlsx', requireRole('pharmacy'), wrap((req, res) => {
     'Unit rate': prices ? (r.unit_rate > 0 ? r.unit_rate : '') : '',
     Value: prices ? (r.value === null ? '' : r.value) : '',
     MRP: prices ? (r.mrp || '') : '',
-  })), ['Code', 'Medicine', 'Generic', 'Form', 'Strength', 'Schedule', 'Barcode',
+  })), ['Code', 'Medicine', 'MFR', 'Manufacturer', 'Generic', 'Form', 'Strength', 'Schedule', 'Barcode',
     'Reorder level', 'Opening', 'Received', 'Issued', 'Closing', 'On hand',
     'Expired on shelf', 'Unit rate', 'Value', 'MRP']);
 

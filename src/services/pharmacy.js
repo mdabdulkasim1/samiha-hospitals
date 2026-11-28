@@ -157,7 +157,7 @@ function writeLedger({ drugId, batchId, txnType, qtyDelta, refType, refId, notes
  * counter can pick the exact expiry it is selling, not just the medicine.
  * `refType`/`refId` let a goods-received note own the ledger entry.
  */
-function receiveStock({ drugId, batchNo, expiryDate, qty, mrp, purchasePrice, supplier, userId,
+function receiveStock({ drugId, batchNo, expiryDate, qty, mrp, purchasePrice, supplier, mfr, userId,
                         barcode, refType, refId, notes }) {
   const existing = db.prepare('SELECT * FROM drug_batches WHERE drug_id = ? AND batch_no = ?').get(drugId, batchNo);
   let batchId;
@@ -166,16 +166,17 @@ function receiveStock({ drugId, batchNo, expiryDate, qty, mrp, purchasePrice, su
       `UPDATE drug_batches
           SET qty_received = qty_received + ?, qty_available = qty_available + ?,
               mrp = ?, purchase_price = ?, expiry_date = ?, supplier = COALESCE(?, supplier),
+              mfr = COALESCE(?, mfr),
               barcode = COALESCE(barcode, ?)
         WHERE id = ?`
-    ).run(qty, qty, mrp, purchasePrice, expiryDate, supplier, barcode || null, existing.id);
+    ).run(qty, qty, mrp, purchasePrice, expiryDate, supplier, mfr || null, barcode || null, existing.id);
     batchId = existing.id;
   } else {
     const info = db.prepare(
       `INSERT INTO drug_batches (drug_id, batch_no, expiry_date, qty_received, qty_available,
-                                 mrp, purchase_price, supplier, barcode)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(drugId, batchNo, expiryDate, qty, qty, mrp, purchasePrice, supplier || null, barcode || null);
+                                 mrp, purchase_price, supplier, mfr, barcode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(drugId, batchNo, expiryDate, qty, qty, mrp, purchasePrice, supplier || null, mfr || null, barcode || null);
     batchId = info.lastInsertRowid;
   }
   writeLedger({
@@ -218,7 +219,7 @@ function consume(batchId, qty) {
 
 function lowStock() {
   return db.prepare(
-    `SELECT d.id, d.code, d.name, d.form, d.strength, d.reorder_level,
+    `SELECT d.id, d.code, d.name, d.form, d.strength, d.mfr, d.manufacturer, d.reorder_level,
             COALESCE(SUM(CASE WHEN date(b.expiry_date) >= date('now') THEN b.qty_available ELSE 0 END), 0) AS on_hand
        FROM drugs d LEFT JOIN drug_batches b ON b.drug_id = d.id
       WHERE d.active = 1
@@ -230,7 +231,7 @@ function lowStock() {
 
 function expiringSoon(days = 90) {
   return db.prepare(
-    `SELECT b.*, d.name AS drug_name, d.code AS drug_code
+    `SELECT b.*, d.name AS drug_name, d.code AS drug_code, COALESCE(b.mfr, d.mfr, '') AS mfr
        FROM drug_batches b JOIN drugs d ON d.id = b.drug_id
       WHERE b.qty_available > 0
         AND date(b.expiry_date) <= date('now', '+' || ? || ' days')

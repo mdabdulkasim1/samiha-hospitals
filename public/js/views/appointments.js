@@ -195,7 +195,7 @@
 
       modal.querySelector('#bk-summary').innerHTML = (state.date && state.time)
         ? `<div class="alert ok"><b>Selected:</b> ${UI.esc(UI.date(state.date))} at
-             ${UI.esc(UI.time(state.date + ' ' + state.time + ':00'))}</div>`
+             ${UI.esc(UI.time(state.time))}</div>`
         : '';
     };
 

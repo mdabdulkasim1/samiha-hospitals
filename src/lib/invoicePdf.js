@@ -346,97 +346,157 @@ function amountLine(given, amount) {
 
 const balanceOf = (sale) => Math.round((Number(sale.net || 0) - Number(sale.paid_amount || 0)) * 100) / 100;
 
+function monthYearPdf(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(String(dateStr).split('T')[0] + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return dateStr;
+  const m = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${m[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+}
+
 function pharmacyInvoice(data) {
-  const { supplier = {}, sale = {}, items = [], summary = {}, hsnSummary = [] } = data;
+  const { supplier = {}, clinic = {}, sale = {}, items = [], summary = {}, pay = null } = data;
   const doc = new Document({ size: 'A5', margin: 26 });
+  const clinicProfile = clinic.name ? clinic : {
+    name: 'SAMIHA POLYCLINIC & DIAGNOSTICS',
+    address: supplier.address || 'Nethaji Road, Melapalayam — 627 005',
+    phone: supplier.phone || '+91 72007 50420',
+    gstin: supplier.gstin,
+    dl_no: supplier.dlNumbers,
+  };
+
   const head = (d) => letterhead(d, {
-    name: supplier.name || 'SAMIHA PHARMACEUTICALS',
-    subtitle: supplier.tagline || '',
-    address: supplier.address, phone: supplier.phone, title: 'GST TAX INVOICE',
+    name: clinicProfile.name || 'SAMIHA POLYCLINIC & DIAGNOSTICS',
+    subtitle: 'CARE • COMPASSION • COMMITMENT',
+    address: clinicProfile.address,
+    phone: clinicProfile.phone,
+    title: 'TAX INVOICE',
   });
   doc.onPage = head;
   head(doc);
 
-  const licences = [
-    supplier.gstin ? `GSTIN ${supplier.gstin}` : '',
-    supplier.dlNumbers ? `DL ${supplier.dlNumbers}` : '',
-    supplier.fssai ? `FSSAI ${supplier.fssai}` : '',
-  ].filter(Boolean).join('  ·  ');
-  if (licences) {
-    doc.y += doc.paragraph(licences, doc.margin, doc.y, doc.inner, { size: 7, color: QUIET });
-    doc.y += 2;
-  }
+  const age = sale.age_years ? `${sale.age_years} yrs`
+    : (sale.dob ? `${Math.floor((Date.now() - new Date(sale.dob).getTime()) / (365.25 * 24 * 3600 * 1000))} yrs` : '—');
+  const patientName = `${sale.first_name || ''} ${sale.last_name || ''}`.trim()
+    || sale.patient_name || sale.customer_name || 'Walk-in / Counter';
 
-  whoBlock(doc, [
-    ['Patient', (sale.patient_name || '').trim() || sale.customer_name || 'Counter sale', 2],
-    ['Bill no', sale.bill_no],
+  const who = [
+    ['Patient', patientName, 2],
+    ['Invoice', sale.bill_no],
+    ['Age / Sex', `${age} · ${titleise(sale.gender || '—')}`],
+    ['UHID', sale.uhid || '—'],
     ['Date', dmy(sale.created_at)],
-    ['UHID', sale.uhid],
-    ['Mobile', sale.patient_phone || sale.customer_phone],
-    ['Place of supply', data.placeOfSupply],
-    ['Reverse charge', data.reverseCharge || 'No'],
-    ...(sale.visit_no ? [['Visit', sale.visit_no]] : []),
-  ]);
+    ['Mobile', sale.patient_phone || sale.customer_phone || '—'],
+    ['Aadhaar', aadhaar(sale.aadhaar_number)],
+    ['Bill type', sale.sale_type === 'counter' ? 'Pharmacy (Counter)' : 'Pharmacy'],
+  ];
+  if (sale.visit_no) who.push(['Visit', sale.visit_no]);
+  if (sale.doctor_code || sale.doctor_name) who.push([sale.doctor_code ? 'Doctor code' : 'Doctor', sale.doctor_code || sale.doctor_name]);
+  whoBlock(doc, who);
 
   const w = doc.inner;
   table(doc, [
-    { title: '#', width: 14 },
-    { title: 'Medicine · batch · expiry', width: w - 14 - 30 - 46 - 34 - 56 },
-    { title: 'Qty', width: 30, align: 'right' },
-    { title: 'MRP', width: 46, align: 'right' },
-    { title: 'GST', width: 34, align: 'right' },
-    { title: 'Amount', width: 56, align: 'right' },
-  ], items.map((i, k) => [
-    k + 1,
-    `${i.drug_name}${i.batch_no ? ` · B.No ${i.batch_no}` : ''}${i.expiry_date ? ` · Exp ${i.expiry_date}` : ''}`
-      + `${i.hsn_code ? ` · HSN ${i.hsn_code}` : ''}`,
-    i.qty, plain(i.mrp), `${Number(i.tax_pct || 0)}%`, plain(i.amount),
-  ]), { reserve: 170 });
+    { title: '#', width: 16 },
+    { title: 'Particulars', width: w - 16 - 36 - 62 - 66 },
+    { title: 'Qty', width: 36, align: 'right' },
+    { title: 'Rate', width: 62, align: 'right' },
+    { title: 'Amount', width: 66, align: 'right' },
+  ], items.map((i, k) => {
+    const drugName = `${i.drug_name || ''}${i.strength ? ' ' + i.strength : ''}`.trim();
+    const details = [
+      i.batch_no ? `Batch: ${i.batch_no}` : '',
+      i.expiry_date ? `Exp: ${monthYearPdf(i.expiry_date)}` : '',
+      i.hsn_code ? `HSN: ${i.hsn_code}` : '',
+      i.mfr ? `MFR: ${i.mfr}` : '',
+    ].filter(Boolean).join(' · ');
+    const desc = details ? `${drugName}\n${details}` : drugName;
+    return [
+      k + 1,
+      desc,
+      i.qty,
+      plain(i.mrp),
+      plain(Number(i.mrp) * Number(i.qty)),
+    ];
+  }), { reserve: 150 });
+
+  if (!items.length) {
+    doc.text('No medicines on this bill.', doc.margin, doc.y + 9, { size: 8.4, color: QUIET });
+    doc.y += 14;
+  }
+
+  const gross = sale.gross_total || summary.mrpTotal || items.reduce((s, x) => s + (Number(x.mrp) * Number(x.qty)), 0);
+  const net = sale.net || sale.total_amount || 0;
+  const paid = sale.paid_amount !== undefined ? sale.paid_amount : net;
+  const balance = Math.round((Number(net) - Number(paid)) * 100) / 100;
 
   doc.ensure(60);
   doc.y += 6;
   totals(doc, [
-    ['Taxable value', money(summary.taxable)],
-    ['CGST', money(summary.cgst)],
-    ['SGST', money(summary.sgst)],
+    ['Gross', money(gross)],
     ...(Number(sale.discount) ? [['Discount', `- ${money(sale.discount)}`, 'off']] : []),
-    ['Net payable', money(sale.net), 'grand'],
-    ...(Number(sale.paid_amount) ? [['Paid', money(sale.paid_amount)]] : []),
-    ...(balanceOf(sale) > 0.009 ? [['Balance due', money(balanceOf(sale)), 'due']] : []),
+    ...(Number(sale.tax) ? [['Tax', money(sale.tax)]] : []),
+    ['Net payable', money(net), 'grand'],
+    ...(Number(paid) ? [['Paid', money(paid)]] : []),
+    ...(balance > 0.009 ? [['Balance due', money(balance), 'due']] : []),
   ]);
 
   doc.y += 2;
-  doc.text(amountLine(data.amountInWords, sale.net), doc.margin, doc.y + 8,
+  doc.text(`Rupees ${rupeesInWords(net)} only.`, doc.margin, doc.y + 8,
     { size: 7.8, color: QUIET });
   doc.y += 14;
 
-  if (hsnSummary.length) {
-    doc.ensure(24 + hsnSummary.length * 14);
-    doc.text('TAX SUMMARY', doc.margin, doc.y + 6, { size: 6.2, color: LABEL, font: 'bold', letterSpacing: .7 });
+  if (balance > 0.009 && pay && pay.matrix) {
+    doc.ensure(92);
+    const h = 86;
+    doc.rect(doc.margin, doc.y, doc.inner, h, { stroke: RULE, width: .6 });
+    doc.qr(pay.matrix, doc.margin + 8, doc.y + 8, h - 16);
+    const x = doc.margin + h - 16 + 20;
+    doc.text('SCAN TO PAY BY UPI', x, doc.y + 16, { size: 6.2, color: LABEL, font: 'bold', letterSpacing: .7 });
+    doc.text(money(pay.amount), x, doc.y + 31, { size: 12, font: 'bold', color: BRAND });
+    doc.text(pay.upiId || '', x, doc.y + 44, { size: 9.5, font: 'bold' });
+    doc.paragraph(`Open any UPI app — GPay, PhonePe, Paytm, BHIM — scan this code and confirm. `
+      + `The amount and the invoice number ${sale.bill_no} are already in it.`
+      + (pay.payee ? ` Payable to ${pay.payee}.` : ''),
+    x, doc.y + 50, doc.right - x - 10, { size: 7.2, color: QUIET });
+    doc.y += h + 8;
+  } else if (Number(net) > 0 && balance <= 0.009) {
+    doc.ensure(26);
+    doc.rect(doc.margin, doc.y, doc.inner, 20, { stroke: '#1B7A4B', width: .8, dash: '3 2' });
+    doc.text('PAID IN FULL', doc.width / 2, doc.y + 14,
+      { font: 'bold', size: 10, color: '#1B7A4B', align: 'center', letterSpacing: 2 });
+    doc.y += 28;
+  }
+
+  const payments = (sale.payments && sale.payments.length) ? sale.payments
+    : (Number(paid) > 0 ? [{
+        paid_at: sale.created_at,
+        mode: sale.payment_mode || 'cash',
+        reference: sale.payment_reference || '',
+        amount: paid,
+        receipt_no: sale.bill_no,
+      }] : []);
+
+  if (payments.length) {
+    doc.ensure(30 + payments.length * 13);
+    doc.text('PAYMENTS RECEIVED', doc.margin, doc.y + 6,
+      { size: 6.2, color: LABEL, font: 'bold', letterSpacing: .7 });
     doc.y += 10;
-    table(doc, [
-      { title: 'HSN', width: 70 },
-      { title: 'Rate', width: 50, align: 'right' },
-      { title: 'Taxable', width: (doc.inner - 120) / 3, align: 'right' },
-      { title: 'CGST', width: (doc.inner - 120) / 3, align: 'right' },
-      { title: 'SGST', width: (doc.inner - 120) / 3, align: 'right' },
-    ], hsnSummary.map((r) => [r.hsn, `${r.rate}%`, plain(r.taxable), plain(r.cgst), plain(r.sgst)]),
-    { reserve: 70, size: 8 });
+    for (const p of payments) {
+      doc.text(`${dmy(p.paid_at)} · ${payMode(p.mode)}${p.reference ? ' · ' + p.reference : ''}`,
+        doc.margin, doc.y + 8, { size: 8 });
+      doc.text(p.receipt_no || '', doc.right - 90, doc.y + 8, { size: 8, color: QUIET, align: 'right' });
+      doc.text(money(p.amount), doc.right, doc.y + 8, { size: 8, align: 'right' });
+      doc.y += 12;
+    }
+    doc.y += 4;
   }
 
-  const signed = [
-    supplier.pharmacistName ? `Dispensed by ${supplier.pharmacistName}` : '',
-    supplier.pharmacistRegNo ? `Reg. ${supplier.pharmacistRegNo}` : '',
-  ].filter(Boolean).join(' · ');
-  if (signed) {
-    doc.ensure(18);
-    doc.text(signed, doc.margin, doc.y + 8, { size: 7.4, color: QUIET });
-    doc.y += 14;
-  }
-
-  footer(doc, 'Computer-generated tax invoice — valid without a signature. '
-    + 'Medicines once sold are not taken back, except as the law requires. '
-    + 'Keep this bill for any warranty or insurance claim.');
+  footer(doc, [
+    'Computer-generated invoice — valid without a signature.',
+    'Please keep it for your records and for any insurance reimbursement.',
+    clinicProfile.gstin ? `GSTIN ${clinicProfile.gstin}.` : '',
+    clinicProfile.dl_no ? `DL. No. ${clinicProfile.dl_no}.` : '',
+  ].filter(Boolean).join(' '));
 
   return doc.end();
 }

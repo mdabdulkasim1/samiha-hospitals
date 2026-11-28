@@ -994,10 +994,18 @@
         if (act !== 'pay') return;
         const form = modal.querySelector('#pay-form');
         if (!form.reportValidity()) return 'keep';
-        const r = await API.post(`/api/billing/invoices/${inv.id}/payments`, UI.formValues(form));
-        UI.ok(`Payment recorded — receipt ${r.receiptNo}. Sent to the patient on WhatsApp.`);
-        printReceipt(r.receiptNo);
-        refresh();
+        const win = UI.openPrintWindow();
+        try {
+          const r = await API.post(`/api/billing/invoices/${inv.id}/payments`, UI.formValues(form));
+          UI.ok(`Payment recorded — receipt ${r.receiptNo}.`);
+          refresh();
+          const updated = await API.get(`/api/billing/invoices/${inv.id}`);
+          await printInvoice(updated, win);
+        } catch (err) {
+          if (win) win.close();
+          UI.err(err.message);
+          return 'keep';
+        }
       },
     });
   }
@@ -1436,35 +1444,37 @@
     const part = r.balance > 0.009 || (r.paid_before || 0) > 0.009;
 
     return `
-      <h4 class="mt">What this bill covers</h4>
-      <table><thead><tr>
-        <th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th>
-      </tr></thead><tbody>
-        ${items.map((i) => `<tr>
-          <td>${UI.esc(i.description)}</td>
-          <td class="num">${UI.esc(i.qty)}</td>
-          <td class="num">${UI.money(i.unit_price)}</td>
-          <td class="num">${UI.money(i.amount)}</td></tr>`).join('')}
-      </tbody></table>
+      <div class="block" style="margin-top:10px">
+        <div class="k" style="margin-bottom:4px">What this bill covers</div>
+        <table><thead><tr>
+          <th style="width:16px">#</th><th>Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th>
+        </tr></thead><tbody>
+          ${items.map((i, n) => `<tr>
+            <td>${n + 1}</td>
+            <td>${UI.esc(i.description)}</td>
+            <td class="num">${UI.esc(i.qty)}</td>
+            <td class="num">${UI.money(i.unit_price)}</td>
+            <td class="num">${UI.money(i.amount)}</td></tr>`).join('')}
+        </tbody></table>
+      </div>
 
-      <div class="totals" style="margin-left:auto;width:270px">
-        <div class="row-between"><span>Gross</span><span>${UI.money(inv.gross)}</span></div>
-        ${concession ? `<div class="row-between"><span>Concession</span>
+      <div class="rec-tot">
+        <div class="line"><span>Gross</span><span>${UI.money(inv.gross)}</span></div>
+        ${concession ? `<div class="line off"><span>Concession</span>
           <span>− ${UI.money(concession)}</span></div>` : ''}
-        ${covered ? `<div class="row-between"><span>Assistance / insurer</span>
+        ${covered ? `<div class="line off"><span>Assistance / insurer</span>
           <span>− ${UI.money(covered)}</span></div>` : ''}
-        ${inv.tax ? `<div class="row-between"><span>Tax</span><span>${UI.money(inv.tax)}</span></div>` : ''}
-        <div class="row-between" style="border-top:1px solid #999;margin-top:5px;padding-top:5px">
-          <b>Bill total</b><b>${UI.money(inv.net)}</b></div>
+        ${inv.tax ? `<div class="line"><span>Tax</span><span>${UI.money(inv.tax)}</span></div>` : ''}
+        <div class="line grand"><span>Bill total</span><span>${UI.money(inv.net)}</span></div>
         ${part ? `
-          ${(r.paid_before || 0) > 0.009 ? `<div class="row-between"><span>Already paid</span>
+          ${(r.paid_before || 0) > 0.009 ? `<div class="line"><span>Already paid</span>
             <span>${UI.money(r.paid_before)}</span></div>` : ''}
-          <div class="row-between"><b>Paid on this receipt</b><b>${UI.money(r.amount)}</b></div>
-          <div class="row-between"><span>${r.balance > 0.009 ? 'Still to pay' : 'Balance'}</span>
+          <div class="line paid"><span>Paid on this receipt</span><span>${UI.money(r.amount)}</span></div>
+          <div class="line ${r.balance > 0.009 ? 'due' : ''}"><span>${r.balance > 0.009 ? 'Still to pay' : 'Balance'}</span>
             <span>${UI.money(r.balance)}</span></div>` : ''}
       </div>
       ${r.balance > 0.009
-        ? `<div class="foot-note"><b>${UI.money(r.balance)} is still outstanding on
+        ? `<div class="note" style="margin-top:8px"><b>${UI.money(r.balance)} is still outstanding on
              ${UI.esc(r.invoice_no)}.</b> This receipt is for the amount shown above, not the whole bill.</div>`
         : ''}`;
   }
@@ -1474,24 +1484,49 @@
     let r;
     try { r = await API.get(`/api/billing/receipts/${receiptNo}`); }
     catch (err) { UI.err(err.message); if (win) win.close(); return; }
-    const html = `<div class="doc">
-      ${UI.docHeader('Payment Receipt', [`Receipt: ${r.receipt_no}`, `Date: ${UI.dateTime(r.paid_at)}`])}
-      <table><tbody>
-        <tr><th>Received from</th><td>${UI.esc(r.first_name)} ${UI.esc(r.last_name || '')} (${UI.esc(r.uhid)})</td></tr>
-        <tr><th>Against invoice</th><td>${UI.esc(r.invoice_no)}${
-          r.visit_no || r.ip_no ? ` · ${UI.esc(r.visit_no || r.ip_no)}` : ''}</td></tr>
-        ${r.doctor_code ? `<tr><th>Treating doctor</th><td>${UI.esc(r.doctor_code)}</td></tr>` : ''}
-        <tr><th>Mode</th><td>${UI.esc(UI.titleise(r.mode))} ${r.reference ? '· ' + UI.esc(r.reference) : ''}</td></tr>
-        <tr><th>Amount received</th><td style="font-size:19px"><b>${UI.money(r.amount)}</b></td></tr>
-        <tr><th>Invoice balance</th><td>${UI.money(r.balance)}</td></tr>
-      </tbody></table>
+    const html = `${UI.sheetStyles()}
+      <style>
+        .rec-tot { margin-top: 8px; margin-left: auto; width: 62mm; }
+        .rec-tot .line { display: flex; justify-content: space-between; padding: 2px 0; }
+        .rec-tot .line.off { color: #B06A00; }
+        .rec-tot .line.grand {
+          border-top: 1px solid #16232B; margin-top: 4px; padding-top: 5px;
+          font-size: 13px; font-weight: 700;
+        }
+        .rec-tot .line.paid { font-weight: 700; color: #1B7A4B; }
+        .rec-tot .line.due { font-weight: 700; color: #9E1B34; }
+      </style>
+      <div class="sheet">
+        ${UI.sheetHead('Payment Receipt')}
 
-      ${receiptBreakdown(r)}
+        <div class="who">
+          <div style="grid-column:span 2">
+            <div class="k">Received from</div>
+            <div class="v lead">${UI.esc(r.first_name)} ${UI.esc(r.last_name || '')}</div>
+          </div>
+          <div><div class="k">UHID</div><div class="v">${UI.esc(r.uhid || '—')}</div></div>
+          <div><div class="k">Receipt No</div><div class="v">${UI.esc(r.receipt_no)}</div></div>
+          <div><div class="k">Date &amp; Time</div><div class="v">${UI.esc(UI.dateTime(r.paid_at))}</div></div>
+          <div><div class="k">Against invoice</div><div class="v">${UI.esc(r.invoice_no)}${
+            r.visit_no || r.ip_no ? ` · ${UI.esc(r.visit_no || r.ip_no)}` : ''}</div></div>
+          <div><div class="k">Payment Mode</div><div class="v">${UI.esc(payMode(r.mode))}${r.reference ? ' · ' + UI.esc(r.reference) : ''}</div></div>
+          ${r.doctor_code ? `<div><div class="k">Treating doctor</div><div class="v">${UI.esc(r.doctor_code)}</div></div>` : ''}
+          <div><div class="k">Amount Received</div><div class="v" style="font-size:13px;font-weight:700;color:#1B7A4B">${UI.money(r.amount)}</div></div>
+          <div><div class="k">Invoice Balance</div><div class="v">${UI.money(r.balance)}</div></div>
+        </div>
 
-      <div class="sign"><div></div><div>${UI.esc(r.received_by_name || '')}<br>Received by</div></div>
-      <div class="foot-note">Thank you. Cheques are subject to realisation.</div>
-    </div>`;
-    UI.print(html, 'Receipt ' + receiptNo, { windowRef: win });
+        ${receiptBreakdown(r)}
+
+        <div class="stamp-row" style="margin-top:14px">
+          <div class="stamp">
+            <div class="box"></div>
+            <div class="cap">${UI.esc(r.received_by_name || 'Cashier')}<br>Received by</div>
+          </div>
+        </div>
+
+        <div class="note">Thank you. Cheques are subject to realisation. Computer-generated receipt — valid without a signature.</div>
+      </div>`;
+    UI.printSheet(html, 'Receipt ' + receiptNo, win);
   }
 
   function printAgreement(r) {
