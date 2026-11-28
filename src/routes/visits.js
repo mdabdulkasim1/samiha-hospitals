@@ -497,14 +497,24 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
       db.prepare("DELETE FROM prescriptions WHERE consultation_id = ? AND (status = 'pending' OR status IS NULL)").run(consultationId);
       for (const rx of req.body.prescriptions) {
         if (!rx || !rx.drugName) continue;
+        const morning = (rx.doseMorning !== undefined && rx.doseMorning !== null && rx.doseMorning !== '') ? Number(rx.doseMorning) : null;
+        const noon = (rx.doseAfternoon !== undefined && rx.doseAfternoon !== null && rx.doseAfternoon !== '') ? Number(rx.doseAfternoon) : null;
+        const night = (rx.doseNight !== undefined && rx.doseNight !== null && rx.doseNight !== '') ? Number(rx.doseNight) : null;
+        const unit = str(rx.doseUnit || rx.unit || 'tablet');
+        const food = str(rx.foodRelation || 'after_food');
+        const patternStr = rx.pattern || (morning !== null && noon !== null && night !== null ? `${morning} - ${noon} - ${night}` : null);
+        const doseStr = patternStr ? `${patternStr} ${unit}` : str(rx.dose);
+
         db.prepare(
           `INSERT INTO prescriptions (consultation_id, visit_id, patient_id, drug_id, drug_name, dose,
-                                      frequency, route, duration_days, quantity, instructions, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'))`
+                                      frequency, route, duration_days, quantity, instructions, status, created_at,
+                                      dose_morning, dose_afternoon, dose_night, dose_unit, food_relation)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', datetime('now'), ?, ?, ?, ?, ?)`
         ).run(consultationId, id, visit.patient_id, int(rx.drugId) || null, str(rx.drugName),
-              str(rx.dose), str(rx.frequency), str(rx.route, 'oral'),
+              doseStr, str(rx.frequency || 'BD'), str(rx.route, 'oral'),
               rx.durationDays === undefined ? null : int(rx.durationDays),
-              num(rx.quantity, 0), str(rx.instructions));
+              num(rx.quantity, 0), str(rx.instructions),
+              morning, noon, night, unit, food);
       }
     }
 
@@ -583,10 +593,16 @@ router.get('/:id/results-page', clinicalRoles, wrap((req, res) => {
   ).get(id);
   if (!visit) throw notFound('Visit not found');
 
-  const consultation = db.prepare('SELECT * FROM consultations WHERE visit_id = ?').get(id);
+  let vt = db.prepare('SELECT * FROM vitals WHERE visit_id = ? ORDER BY id DESC LIMIT 1').get(id);
+  if (!vt && visit.patient_id) {
+    vt = db.prepare(
+      `SELECT * FROM vitals WHERE patient_id = ? 
+       ORDER BY (date(recorded_at) = date(COALESCE(?, datetime('now')))) DESC, id DESC LIMIT 1`
+    ).get(visit.patient_id, visit.arrived_at);
+  }
   const payload = {
     visit,
-    vitals: db.prepare('SELECT * FROM vitals WHERE visit_id = ? ORDER BY id DESC LIMIT 1').get(id) || null,
+    vitals: vt || null,
     consultation: consultation ? consultationPayload(consultation.id) : null,
     labOrders: db.prepare(
       `SELECT o.*, (SELECT GROUP_CONCAT(test_name, ', ') FROM lab_order_items
@@ -624,7 +640,22 @@ router.get('/:id', clinicalRoles, wrap((req, res) => {
   if (!visit) throw notFound('Visit not found');
 
   const consultation = db.prepare('SELECT * FROM consultations WHERE visit_id = ?').get(id);
-  visit.vitals = db.prepare('SELECT * FROM vitals WHERE visit_id = ? ORDER BY id DESC').all(id);
+  let vitals = db.prepare('SELECT * FROM vitals WHERE visit_id = ? ORDER BY id DESC').all(id);
+  if (!vitals.length && visit.patient_id) {
+    vitals = db.prepare(
+      `SELECT * FROM vitals 
+       WHERE patient_id = ? 
+         AND (visit_id = ? OR visit_id IS NULL OR date(recorded_at) = date(COALESCE(?, datetime('now'))))
+       ORDER BY (visit_id = ?) DESC, (date(recorded_at) = date(COALESCE(?, datetime('now')))) DESC, id DESC`
+    ).all(visit.patient_id, id, visit.arrived_at, id, visit.arrived_at);
+
+    // If unlinked vitals were found for this patient on visit date, link them
+    if (vitals.length && !vitals[0].visit_id) {
+      db.prepare('UPDATE vitals SET visit_id = ? WHERE id = ?').run(id, vitals[0].id);
+      vitals[0].visit_id = id;
+    }
+  }
+  visit.vitals = vitals;
   visit.consultation = consultation ? consultationPayload(consultation.id) : null;
   visit.labOrders = db.prepare(
     `SELECT o.*, (SELECT GROUP_CONCAT(test_name, ', ') FROM lab_order_items

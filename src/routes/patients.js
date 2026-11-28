@@ -737,12 +737,30 @@ router.post('/:id/vitals', requireRole('reception', 'nurse', 'doctor'), wrap((re
   ).get(id);
   const effectiveHeight = height > 0 ? height : (lastHeight ? lastHeight.height_cm : 0);
 
+  let visitId = int(req.body.visitId) || null;
+  if (!visitId) {
+    const activeVisit = db.prepare(
+      `SELECT id, status FROM visits 
+       WHERE patient_id = ? 
+         AND date(arrived_at) = date('now')
+         AND status NOT IN ('cancelled', 'checked_out')
+       ORDER BY id DESC LIMIT 1`
+    ).get(id);
+    if (activeVisit) {
+      visitId = activeVisit.id;
+      db.prepare("UPDATE visits SET vitals_at = datetime('now') WHERE id = ?").run(visitId);
+      if (activeVisit.status === 'checked_in') {
+        db.prepare("UPDATE visits SET status = 'vitals_done', updated_at = datetime('now') WHERE id = ?").run(visitId);
+      }
+    }
+  }
+
   const info = db.prepare(
     `INSERT INTO vitals (patient_id, visit_id, height_cm, weight_kg, bmi, temp_c, pulse, resp_rate,
                          bp_systolic, bp_diastolic, spo2, blood_sugar, pain_score, purpose, notes,
                          recorded_by, recorded_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))`
-  ).run(id, int(req.body.visitId) || null,
+  ).run(id, visitId,
         height > 0 ? height : null, weight > 0 ? weight : null,
         effectiveHeight > 0 && weight > 0
           ? Math.round((weight / ((effectiveHeight / 100) ** 2)) * 10) / 10 : null,
@@ -826,16 +844,28 @@ router.patch('/:id/vitals/:vitalsId', requireRole('reception', 'nurse', 'doctor'
   next.bmi = height > 0 && next.weight_kg > 0
     ? Math.round((next.weight_kg / ((height / 100) ** 2)) * 10) / 10 : null;
 
+  let visitId = reading.visit_id;
+  if (!visitId) {
+    const activeVisit = db.prepare(
+      `SELECT id FROM visits 
+       WHERE patient_id = ? 
+         AND date(arrived_at) = date(COALESCE(?, datetime('now')))
+         AND status NOT IN ('cancelled', 'checked_out')
+       ORDER BY id DESC LIMIT 1`
+    ).get(id, reading.recorded_at);
+    if (activeVisit) visitId = activeVisit.id;
+  }
+
   db.prepare(
     `UPDATE vitals
         SET height_cm = ?, weight_kg = ?, bmi = ?, temp_c = ?, pulse = ?, resp_rate = ?,
             bp_systolic = ?, bp_diastolic = ?, spo2 = ?, blood_sugar = ?, pain_score = ?,
-            purpose = ?, notes = ?,
+            purpose = ?, notes = ?, visit_id = COALESCE(visit_id, ?),
             amended_at = datetime('now'), amended_by = ?
       WHERE id = ?`
   ).run(next.height_cm, next.weight_kg, next.bmi, next.temp_c, next.pulse, next.resp_rate,
         next.bp_systolic, next.bp_diastolic, next.spo2, next.blood_sugar, next.pain_score,
-        next.purpose, next.notes, req.user.id, reading.id);
+        next.purpose, next.notes, visitId || null, req.user.id, reading.id);
 
   audit.log(req, 'amend_vitals', 'patient', id, { vitalsId: reading.id, changed });
   const saved = db.prepare('SELECT * FROM vitals WHERE id = ?').get(reading.id);

@@ -1192,6 +1192,8 @@
           await API.patch(`/api/patients/${patient.id}/vitals/${existing.id}`, values);
           UI.ok('Reading updated on the chart.');
         } else {
+          const activeVisit = (patient.visits || []).find((v) => !['checked_out', 'cancelled'].includes(v.status));
+          if (activeVisit) values.visitId = activeVisit.id;
           await API.post(`/api/patients/${patient.id}/vitals`, values);
           UI.ok('Reading saved to the chart.');
         }

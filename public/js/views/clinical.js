@@ -24,6 +24,95 @@
     UI.bindRows(host, rows, (r) => onPick(r.id));
   };
 
+  // -------------------------------------------------------- 1-0-1 dosage builder helpers
+  const RX_SLOTS = [
+    { key: 'doseMorning', label: 'Morning', hint: 'காலை' },
+    { key: 'doseAfternoon', label: 'Noon', hint: 'மதியம்' },
+    { key: 'doseNight', label: 'Night', hint: 'இரவு' },
+  ];
+
+  const RX_FOOD = [
+    { value: 'after_food', label: 'After food', plain: 'after food' },
+    { value: 'before_food', label: 'Before food', plain: 'before food' },
+    { value: 'with_food', label: 'With food', plain: 'with food' },
+    { value: 'empty_stomach', label: 'Empty stomach', plain: 'on an empty stomach' },
+    { value: 'bedtime', label: 'At bedtime', plain: 'at bedtime' },
+    { value: 'anytime', label: 'Any time', plain: 'at any time' },
+  ];
+
+  const RX_ROUTES = ['oral', 'topical', 'inhalation', 'eye', 'ear', 'nasal', 'iv', 'im', 'sc', 'rectal'];
+
+  const RX_UNIT_BY_FORM = {
+    tablet: 'tablet', capsule: 'capsule', syrup: 'ml', suspension: 'ml', solution: 'ml',
+    drops: 'drop', injection: 'vial', ointment: 'application', cream: 'application',
+    gel: 'application', sachet: 'sachet', inhaler: 'puff', spray: 'spray',
+    lotion: 'application', suppository: 'suppository',
+  };
+  const rxUnitFor = (form) => RX_UNIT_BY_FORM[String(form || '').toLowerCase()] || 'dose';
+
+  const rxUnitLabel = (n, unit) =>
+    (['ml', 'puff', 'spray', 'application'].includes(unit) || Number(n) === 1) ? (unit || 'dose') : `${unit || 'dose'}s`;
+
+  const rxPattern = (l) => [l.doseMorning, l.doseAfternoon, l.doseNight]
+    .map((n) => (Number(n) === 0 ? '0' : String(Number(n)))).join(' - ');
+
+  const rxPerDayOf = (l) => Number(l.doseMorning || 0) + Number(l.doseAfternoon || 0) + Number(l.doseNight || 0);
+
+  function rxPlainDirection(l) {
+    const food = (RX_FOOD.find((f) => f.value === l.foodRelation) || {}).plain;
+    if (rxPerDayOf(l) <= 0) {
+      const when = l.frequency === 'STAT' ? 'Take one dose now' : 'Take only when needed';
+      return `${when}${food && food !== 'at any time' ? ', ' + food : ''}`;
+    }
+    const parts = RX_SLOTS
+      .filter((sl) => Number(l[sl.key]) > 0)
+      .map((sl) => `${Number(l[sl.key])} ${rxUnitLabel(l[sl.key], l.unit || 'tablet')} in the ${sl.label.toLowerCase()}`);
+    const joined = parts.length > 1
+      ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+      : parts[0];
+    return `${joined}${food ? ', ' + food : ''}`;
+  }
+
+  function rxMapItem(p) {
+    const morning = (p.dose_morning !== undefined && p.dose_morning !== null) ? Number(p.dose_morning)
+      : (p.doseMorning !== undefined && p.doseMorning !== null ? Number(p.doseMorning)
+      : (p.dose && /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?/.test(p.dose)
+          ? Number(p.dose.split('-')[0].trim()) : 1));
+    const noon = (p.dose_afternoon !== undefined && p.dose_afternoon !== null) ? Number(p.dose_afternoon)
+      : (p.doseAfternoon !== undefined && p.doseAfternoon !== null ? Number(p.doseAfternoon)
+      : (p.dose && /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?/.test(p.dose)
+          ? Number(p.dose.split('-')[1].trim()) : 0));
+    const night = (p.dose_night !== undefined && p.dose_night !== null) ? Number(p.dose_night)
+      : (p.doseNight !== undefined && p.doseNight !== null ? Number(p.doseNight)
+      : (p.dose && /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?/.test(p.dose)
+          ? Number(p.dose.split('-')[2].trim().split(' ')[0]) : 1));
+    const unit = p.dose_unit || p.doseUnit || p.unit || 'tablet';
+    const foodRelation = p.food_relation || p.foodRelation || 'after_food';
+    const lineObj = {
+      doseMorning: morning, doseAfternoon: noon, doseNight: night,
+      unit, foodRelation, frequency: p.frequency || (rxPerDayOf({ doseMorning: morning, doseAfternoon: noon, doseNight: night }) === 2 ? 'BD' : 'SOS')
+    };
+    return {
+      id: p.id,
+      drugId: p.drug_id || p.drugId,
+      drugName: p.drug_name || p.drugName,
+      doseMorning: morning,
+      doseAfternoon: noon,
+      doseNight: night,
+      doseUnit: unit,
+      unit,
+      foodRelation,
+      pattern: rxPattern(lineObj),
+      dose: p.dose || `${rxPattern(lineObj)} ${unit}`,
+      frequency: lineObj.frequency,
+      route: p.route || 'oral',
+      durationDays: p.duration_days ?? p.durationDays ?? 5,
+      quantity: p.quantity ?? 10,
+      instructions: p.instructions || '',
+      plainDirection: rxPlainDirection(lineObj),
+    };
+  }
+
   // -------------------------------------------------------- nurse station
   APP.register('vitals', {
     title: 'Nurse Station',
@@ -557,7 +646,7 @@
       API.get('/api/masters/lab-tests'),
     ]);
     const c = visit.consultation;
-    const v = visit.vitals[0];
+    const v = visit.vitals && visit.vitals.length ? visit.vitals[0] : null;
 
     APP.setSubtitle(`${visit.patient_name} · ${visit.uhid} · ${visit.age_years || '—'}/${(visit.gender || '').charAt(0).toUpperCase()}`);
     APP.actions([
@@ -607,14 +696,19 @@
 
         <div>
           <div class="card"><div class="card-head"><h3>Vitals today</h3></div>
-            <div class="card-body">${v ? `<dl class="kv">
-              <dt>BP</dt><dd>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')} mmHg</dd>
-              <dt>Pulse</dt><dd>${UI.esc(v.pulse || '—')} bpm</dd>
-              <dt>Temp</dt><dd>${UI.esc(v.temp_c || '—')} °C</dd>
-              <dt>SpO₂</dt><dd>${UI.esc(v.spo2 || '—')}%</dd>
-              <dt>Wt / BMI</dt><dd>${UI.esc(v.weight_kg || '—')} kg / ${UI.esc(v.bmi || '—')}</dd>
-              <dt>Sugar</dt><dd>${UI.esc(v.blood_sugar || '—')}</dd>
-            </dl>` : '<div class="alert warn">No vitals recorded yet.</div>'}</div>
+            <div class="card-body">${v ? `
+              <div class="muted small mb" style="display:flex;justify-content:space-between">
+                <span>Taken ${UI.esc(UI.time(v.recorded_at))}</span>
+                ${v.purpose ? `<span class="badge ghost">${UI.esc(v.purpose)}</span>` : ''}
+              </div>
+              <dl class="kv">
+                <dt>BP</dt><dd><b>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')}</b> mmHg</dd>
+                <dt>Pulse</dt><dd>${UI.esc(v.pulse || '—')} bpm</dd>
+                <dt>Temp</dt><dd>${UI.esc(v.temp_c || '—')}${v.temp_c ? (Number(v.temp_c) > 45 ? ' °F' : ' °C') : ''}</dd>
+                <dt>SpO₂</dt><dd>${UI.esc(v.spo2 || '—')}%</dd>
+                <dt>Wt / BMI</dt><dd>${UI.esc(v.weight_kg || '—')} kg / ${UI.esc(v.bmi || '—')}</dd>
+                <dt>Sugar</dt><dd>${UI.esc(v.blood_sugar || '—')}${v.blood_sugar ? ' mg/dL' : ''}</dd>
+              </dl>` : '<div class="alert warn">No vitals recorded yet.</div>'}</div>
           </div>
 
           <div class="card"><div class="card-head"><h3>Diagnostic orders</h3>
@@ -688,24 +782,62 @@
     });
 
     // ---- prescriptions ---------------------------------------------------
-    let prescriptions = c ? c.prescriptions.map((p) => ({
-      drugId: p.drug_id, drugName: p.drug_name, dose: p.dose, frequency: p.frequency,
-      route: p.route, durationDays: p.duration_days, quantity: p.quantity, instructions: p.instructions,
-    })) : [];
+    let prescriptions = c ? c.prescriptions.map((p) => rxMapItem(p)) : [];
 
     const drawRx = () => {
       const host = el.querySelector('#rx-list');
-      host.innerHTML = prescriptions.length ? UI.table([
-        { label: 'Medicine', render: (r) => `<b>${UI.esc(r.drugName)}</b>` },
-        { label: 'Dose', render: (r) => UI.esc(r.dose || '—') },
-        { label: 'Freq', render: (r) => UI.esc(r.frequency || '—') },
-        { label: 'Days', num: true, render: (r) => UI.esc(r.durationDays || '—') },
-        { label: 'Qty', num: true, render: (r) => UI.esc(r.quantity || 0) },
-        { label: 'Instructions', render: (r) => UI.esc(r.instructions || '') },
-        { label: '', render: (r, i) => `<button class="btn ghost sm" data-rm-rx="${i}">×</button>` },
-      ], prescriptions) : '<div class="muted small">No medicines prescribed.</div>';
+      if (!prescriptions.length) {
+        host.innerHTML = '<div class="muted small" style="padding:10px 0">No medicines prescribed. Click "+ Add medicine" above.</div>';
+        return;
+      }
+      host.innerHTML = `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:28px">#</th>
+                <th>Medicine</th>
+                <th>Dosage (Morning - Noon - Night)</th>
+                <th>Directions & Food</th>
+                <th>Route</th>
+                <th class="num">Days</th>
+                <th class="num">Qty</th>
+                <th style="width:36px"></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${prescriptions.map((r, i) => `
+                <tr style="vertical-align:top">
+                  <td style="color:#888;padding-top:10px">${i + 1}</td>
+                  <td>
+                    <b style="font-size:13.5px">${UI.esc(r.drugName)}</b>
+                    ${r.instructions ? `<div class="muted small" style="color:#0284c7;margin-top:2px">📝 ${UI.esc(r.instructions)}</div>` : ''}
+                  </td>
+                  <td>
+                    <span class="badge" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;font-weight:800;font-size:12px;padding:3px 8px;border-radius:4px">
+                      ${UI.esc(r.pattern || r.dose || '1 - 0 - 1')}
+                    </span>
+                    <span class="muted small" style="margin-left:4px">${UI.esc(rxUnitLabel(2, r.unit || r.doseUnit || 'tablet'))}</span>
+                  </td>
+                  <td>
+                    <div style="font-size:12.5px;font-weight:500">${UI.esc(r.plainDirection || r.foodRelation || '')}</div>
+                  </td>
+                  <td>
+                    <span class="badge ghost" style="font-size:10.5px;font-weight:700">${UI.esc((r.route || 'oral').toUpperCase())}</span>
+                  </td>
+                  <td class="num" style="padding-top:10px">${UI.esc(r.durationDays || '—')}</td>
+                  <td class="num" style="padding-top:10px"><b>${UI.esc(r.quantity || 0)}</b> <span class="muted small">${UI.esc(rxUnitLabel(r.quantity, r.unit || r.doseUnit || 'tablet'))}</span></td>
+                  <td>
+                    <button type="button" class="btn ghost sm" data-rm-rx="${i}" style="color:var(--danger,#dc2626);font-size:16px;padding:2px 8px" title="Remove">×</button>
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>`;
       host.querySelectorAll('[data-rm-rx]').forEach((b) => b.addEventListener('click', () => {
-        prescriptions.splice(Number(b.dataset.rmRx), 1); drawRx();
+        prescriptions.splice(Number(b.dataset.rmRx), 1);
+        drawRx();
       }));
     };
     drawRx();
@@ -713,6 +845,7 @@
     el.querySelector('#add-rx').addEventListener('click', () => {
       UI.modal({
         title: 'Add a medicine',
+        size: 'wide',
         body: `<form id="rx-form">
           <div class="field mb">
             <label>Medicine <span class="req">*</span></label>
@@ -733,28 +866,111 @@
                 <input type="search" id="rx-search-input" placeholder="🔍 Type to search medicine name, generic formula, brand..." autocomplete="off" autofocus
                   style="width:100%;border:0;border-bottom:1px solid var(--line);padding:10px 12px;font-size:13.5px;border-radius:8px 8px 0 0;box-sizing:border-box">
               </div>
-              <div class="picker-list" id="rx-picker-list" style="max-height:220px;overflow-y:auto"></div>
+              <div class="picker-list" id="rx-picker-list" style="max-height:200px;overflow-y:auto"></div>
             </div>
           </div>
 
-          <div class="grid c3">
-            ${UI.field({ name: 'dose', label: 'Dose', placeholder: 'e.g. 1 tablet' })}
-            ${UI.field({ name: 'frequency', label: 'Frequency', value: 'BD',
-              options: [{ value: 'OD', label: 'OD — once a day' }, { value: 'BD', label: 'BD — twice a day' },
-                        { value: 'TDS', label: 'TDS — three times a day' }, { value: 'QID', label: 'QID — four times a day' },
-                        { value: 'HS', label: 'HS — at bedtime' }, { value: 'SOS', label: 'SOS — as needed' },
-                        { value: 'STAT', label: 'STAT — immediately' }] })}
-            ${UI.field({ name: 'route', label: 'Route', value: 'oral',
-              options: ['oral','iv','im','sc','topical','inhalation','eye','ear','rectal'].map((r) => ({ value: r, label: r.toUpperCase() })) })}
+          <div id="rx-warn"></div>
+
+          <div id="rx-builder" style="display:none;margin-top:10px">
+            <div style="background:var(--bg,#f8fafc);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px">
+              <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px">
+                How much, and when
+              </div>
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
+                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Morning</span>
+                    <input type="number" id="rx-slot-morning" name="doseMorning" min="0" step="0.5" value="1"
+                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
+                  </label>
+                  <span style="font-weight:700;color:var(--muted);font-size:16px;margin-top:14px">-</span>
+                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
+                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Noon</span>
+                    <input type="number" id="rx-slot-noon" name="doseAfternoon" min="0" step="0.5" value="0"
+                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
+                  </label>
+                  <span style="font-weight:700;color:var(--muted);font-size:16px;margin-top:14px">-</span>
+                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
+                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Night</span>
+                    <input type="number" id="rx-slot-night" name="doseNight" min="0" step="0.5" value="1"
+                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
+                  </label>
+                  <span id="rx-unit-text" class="badge" style="background:#e0f2fe;color:#0369a1;font-weight:700;padding:4px 8px;margin-top:14px;border-radius:4px;font-size:12px">tablets</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="grid c3 mb">
+              <label class="field">
+                <span>Food</span>
+                <select id="rx-food-relation" name="foodRelation">
+                  <option value="after_food" selected>After food</option>
+                  <option value="before_food">Before food</option>
+                  <option value="with_food">With food</option>
+                  <option value="empty_stomach">Empty stomach</option>
+                  <option value="bedtime">At bedtime</option>
+                  <option value="anytime">Any time</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>For how many days</span>
+                <input type="number" id="rx-duration-days" name="durationDays" min="1" value="5">
+              </label>
+              <label class="field">
+                <span>Total to dispense</span>
+                <input type="number" id="rx-quantity" name="quantity" min="0" step="0.5" value="10">
+              </label>
+            </div>
+
+            <div class="grid c2 mb">
+              <label class="field">
+                <span>Route</span>
+                <select id="rx-route" name="route">
+                  <option value="oral" selected>ORAL</option>
+                  <option value="topical">TOPICAL</option>
+                  <option value="inhalation">INHALATION</option>
+                  <option value="eye">EYE</option>
+                  <option value="ear">EAR</option>
+                  <option value="nasal">NASAL</option>
+                  <option value="iv">IV</option>
+                  <option value="im">IM</option>
+                  <option value="sc">SC</option>
+                  <option value="rectal">RECTAL</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Only when needed?</span>
+                <select id="rx-as-needed" name="frequency">
+                  <option value="regular" selected>Regular schedule (1-0-1)</option>
+                  <option value="SOS">SOS — only if needed</option>
+                  <option value="STAT">STAT — one dose, at once</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="field mb">
+              <label><span>Note for the patient</span></label>
+              <input type="text" id="rx-instructions" name="instructions" placeholder="Finish the full course · plenty of water · do not chew" value="">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Finish the full course">Finish full course</button>
+                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Plenty of water">Plenty of water</button>
+                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Do not chew">Do not chew</button>
+                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Take after meals">After meals</button>
+                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Apply thin layer locally">Apply thin layer</button>
+              </div>
+            </div>
+
+            <div id="rx-preview-box" style="margin-top:12px;padding:12px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:13px;color:#166534">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span id="rx-prev-pat" style="font-weight:800;background:#15803d;color:#fff;padding:2px 8px;border-radius:4px;font-size:12.5px">1 - 0 - 1</span>
+                <span id="rx-prev-text" style="font-weight:600">1 tablet in the morning and 1 tablet in the night, after food</span>
+                <span id="rx-prev-extra" style="color:#14532d">· for 5 day(s) · 10 tablets in all</span>
+              </div>
+            </div>
           </div>
-          <div class="grid c2">
-            ${UI.field({ name: 'durationDays', label: 'Duration (days)', type: 'number', min: 1, value: 5 })}
-            ${UI.field({ name: 'quantity', label: 'Quantity to dispense', type: 'number', min: 0, value: 10 })}
-          </div>
-          ${UI.field({ name: 'instructions', label: 'Instructions', placeholder: 'e.g. after food' })}
-        </form>
-        <div id="rx-warn"></div>`,
-        footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="add">Add to prescription</button>`,
+        </form>`,
+        footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="add" id="rx-submit-btn" disabled>Add to prescription</button>`,
         onMount(modal) {
           const drugIdInput = modal.querySelector('#rx-drug-id');
           const chosenBox = modal.querySelector('#rx-chosen');
@@ -765,23 +981,73 @@
           const searchInput = modal.querySelector('#rx-search-input');
           const pickerList = modal.querySelector('#rx-picker-list');
           const warn = modal.querySelector('#rx-warn');
-          const doseInput = modal.querySelector('[name=dose]');
-          const routeSelect = modal.querySelector('[name=route]');
+          const builder = modal.querySelector('#rx-builder');
+          const submitBtn = modal.querySelector('#rx-submit-btn');
 
-          // Auto-recalc quantity
-          const recalc = () => {
-            const perDay = { OD: 1, BD: 2, TDS: 3, QID: 4, HS: 1, SOS: 1, STAT: 1 }[modal.querySelector('[name=frequency]').value] || 1;
-            const days = Number(modal.querySelector('[name=durationDays]').value) || 0;
-            modal.querySelector('[name=quantity]').value = perDay * days;
+          const mInput = modal.querySelector('#rx-slot-morning');
+          const nInput = modal.querySelector('#rx-slot-noon');
+          const eInput = modal.querySelector('#rx-slot-night');
+          const unitBadge = modal.querySelector('#rx-unit-text');
+          const foodSelect = modal.querySelector('#rx-food-relation');
+          const daysInput = modal.querySelector('#rx-duration-days');
+          const qtyInput = modal.querySelector('#rx-quantity');
+          const routeSelect = modal.querySelector('#rx-route');
+          const asNeededSelect = modal.querySelector('#rx-as-needed');
+          const instInput = modal.querySelector('#rx-instructions');
+
+          const prevPat = modal.querySelector('#rx-prev-pat');
+          const prevText = modal.querySelector('#rx-prev-text');
+          const prevExtra = modal.querySelector('#rx-prev-extra');
+
+          let selectedDrug = null;
+          let qtyTouched = false;
+
+          const updatePreview = () => {
+            const m = Number(mInput.value) || 0;
+            const n = Number(nInput.value) || 0;
+            const e = Number(eInput.value) || 0;
+            const unit = selectedDrug ? rxUnitFor(selectedDrug.form) : 'tablet';
+            unitBadge.textContent = rxUnitLabel(2, unit);
+
+            const days = Math.max(Number(daysInput.value) || 1, 1);
+            if (!qtyTouched) {
+              const perDay = Math.max(m + n + e, (asNeededSelect.value === 'regular' ? 1 : 1));
+              qtyInput.value = Math.ceil(perDay * days);
+            }
+            const qty = Number(qtyInput.value) || 0;
+
+            const lineObj = {
+              doseMorning: m, doseAfternoon: n, doseNight: e,
+              unit, foodRelation: foodSelect.value,
+              frequency: asNeededSelect.value !== 'regular' ? asNeededSelect.value : (m + n + e === 2 ? 'BD' : (m + n + e === 3 ? 'TDS' : 'OD'))
+            };
+
+            prevPat.textContent = rxPattern(lineObj);
+            prevText.textContent = rxPlainDirection(lineObj);
+            prevExtra.textContent = `· for ${days} day(s) · ${qty} ${rxUnitLabel(qty, unit)} in all`;
           };
-          modal.querySelector('[name=frequency]').addEventListener('change', recalc);
-          modal.querySelector('[name=durationDays]').addEventListener('input', recalc);
+
+          qtyInput.addEventListener('input', () => { qtyTouched = true; updatePreview(); });
+          [mInput, nInput, eInput, foodSelect, daysInput, asNeededSelect].forEach((el) => {
+            el.addEventListener('input', updatePreview);
+            el.addEventListener('change', updatePreview);
+          });
+
+          // Quick note chips
+          modal.querySelectorAll('.rx-quick-chip').forEach((chip) => {
+            chip.addEventListener('click', () => {
+              const val = chip.dataset.val;
+              const cur = instInput.value.trim();
+              if (!cur) instInput.value = val;
+              else if (!cur.includes(val)) instInput.value = `${cur} · ${val}`;
+            });
+          });
 
           // Render filtered list of medicines
           const renderList = (filterText = '') => {
             const q = filterText.trim().toLowerCase();
             const hits = !q ? drugs : drugs.filter((d) => {
-              const str = `${d.name} ${d.generic_name || ''} ${d.strength || ''} ${d.form || ''} ${d.code || ''}`.toLowerCase();
+              const str = `${d.name} ${d.generic_name || ''} ${d.mfr || ''} ${d.strength || ''} ${d.form || ''} ${d.code || ''}`.toLowerCase();
               return str.includes(q);
             });
 
@@ -799,6 +1065,7 @@
                   style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:9px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;cursor:pointer">
                   <span class="picker-text" style="flex:1;min-width:0">
                     <b style="font-size:13.5px">${UI.esc(d.name)} ${UI.esc(d.strength || '')}</b>
+                    ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;margin-left:4px">${UI.esc(d.mfr)}</span>` : ''}
                     <span class="muted small" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
                       ${UI.esc(d.form || 'medicine')}${d.generic_name ? ' · ' + UI.esc(d.generic_name) : ''}
                     </span>
@@ -819,65 +1086,58 @@
 
           // Selection logic
           const selectDrug = (id) => {
-            const drug = drugs.find((d) => d.id === id);
-            if (!drug) return;
+            selectedDrug = drugs.find((d) => d.id === id);
+            if (!selectedDrug) return;
 
-            drugIdInput.value = drug.id;
-            chosenName.innerHTML = `💊 ${UI.esc(drug.name)} ${UI.esc(drug.strength || '')} <span class="badge teal">${UI.esc(drug.form || 'medicine')}</span>`;
-            chosenDesc.innerHTML = `${drug.generic_name ? UI.esc(drug.generic_name) + ' · ' : ''}<b>${drug.on_hand > 0 ? `${drug.on_hand} in stock` : '<span style="color:var(--danger)">Out of stock in clinic</span>'}</b>`;
+            drugIdInput.value = selectedDrug.id;
+            chosenName.innerHTML = `💊 ${UI.esc(selectedDrug.name)} ${UI.esc(selectedDrug.strength || '')} ` +
+              (selectedDrug.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-weight:700;font-size:10.5px">${UI.esc(selectedDrug.mfr)}</span> ` : '') +
+              `<span class="badge teal">${UI.esc(selectedDrug.form || 'medicine')}</span>`;
+            chosenDesc.innerHTML = `${selectedDrug.generic_name ? UI.esc(selectedDrug.generic_name) + ' · ' : ''}<b>${selectedDrug.on_hand > 0 ? `${selectedDrug.on_hand} in stock` : '<span style="color:var(--danger)">Out of stock in clinic</span>'}</b>`;
             
             chosenBox.style.display = 'block';
             pickerContainer.style.display = 'none';
+            builder.style.display = 'block';
+            submitBtn.disabled = false;
 
             // Allergy warning
             const allergies = (visit.allergies || '').toLowerCase();
-            const hit = drug && allergies && allergies.split(/[,;]/).some((a) =>
-              a.trim().length > 2 && `${drug.name} ${drug.generic_name || ''}`.toLowerCase().includes(a.trim()));
+            const hit = selectedDrug && allergies && allergies.split(/[,;]/).some((a) =>
+              a.trim().length > 2 && `${selectedDrug.name} ${selectedDrug.generic_name || ''}`.toLowerCase().includes(a.trim()));
             warn.innerHTML = hit
-              ? `<div class="alert danger">⚠ This may conflict with a recorded allergy: <b>${UI.esc(visit.allergies)}</b></div>`
-              : (drug.on_hand <= 0 ? '<div class="alert warn">Out of stock in the clinic pharmacy.</div>' : '');
+              ? `<div class="alert danger mb">⚠ This may conflict with a recorded allergy: <b>${UI.esc(visit.allergies)}</b></div>`
+              : (selectedDrug.on_hand <= 0 ? '<div class="alert warn mb">Out of stock in the clinic pharmacy.</div>' : '');
 
-            // Smart defaults for Dose and Route
-            const form = (drug.form || '').toLowerCase();
-            if (!doseInput.value || doseInput.value === 'e.g. 1 tablet') {
-              if (form.includes('tablet')) doseInput.value = '1 tablet';
-              else if (form.includes('capsule')) doseInput.value = '1 capsule';
-              else if (form.includes('syrup') || form.includes('suspension')) doseInput.value = '5 ml';
-              else if (form.includes('drop')) doseInput.value = '2 drops';
-              else if (form.includes('inj')) doseInput.value = '1 vial';
-              else if (form.includes('ointment') || form.includes('cream') || form.includes('gel')) doseInput.value = 'Apply locally';
-              else if (form.includes('inhal')) doseInput.value = '2 puffs';
-              else if (form.includes('spray')) doseInput.value = '1 spray';
-              else if (form.includes('sachet')) doseInput.value = '1 sachet';
-            }
-
+            // Form-specific route default
+            const form = (selectedDrug.form || '').toLowerCase();
             if (form.includes('inj')) routeSelect.value = 'iv';
             else if (form.includes('ointment') || form.includes('cream') || form.includes('gel') || form.includes('lotion')) routeSelect.value = 'topical';
             else if (form.includes('inhal') || form.includes('spray')) routeSelect.value = 'inhalation';
-            else if (form.includes('eye') || drug.name.toLowerCase().includes('eye')) routeSelect.value = 'eye';
-            else if (form.includes('ear') || drug.name.toLowerCase().includes('ear')) routeSelect.value = 'ear';
+            else if (form.includes('eye') || selectedDrug.name.toLowerCase().includes('eye')) routeSelect.value = 'eye';
+            else if (form.includes('ear') || selectedDrug.name.toLowerCase().includes('ear')) routeSelect.value = 'ear';
             else routeSelect.value = 'oral';
 
-            recalc();
+            qtyTouched = false;
+            updatePreview();
           };
 
-          // Change medicine button
           changeBtn.addEventListener('click', () => {
             drugIdInput.value = '';
+            selectedDrug = null;
             chosenBox.style.display = 'none';
+            builder.style.display = 'none';
             pickerContainer.style.display = 'block';
             warn.innerHTML = '';
             searchInput.value = '';
+            submitBtn.disabled = true;
             renderList('');
             searchInput.focus();
           });
 
-          // Search input handling
           searchInput.addEventListener('input', (e) => {
             renderList(e.target.value);
           });
 
-          // Enter key on search input selects the first visible result
           searchInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
@@ -886,7 +1146,6 @@
             }
           });
 
-          // Initial render of full formulary list
           renderList('');
         },
         onAction(act, modal) {
@@ -897,12 +1156,51 @@
             modal.querySelector('#rx-search-input').focus();
             return 'keep';
           }
-          const form = modal.querySelector('#rx-form');
-          if (!form.reportValidity()) return 'keep';
-          const values = UI.formValues(form);
           const drug = drugs.find((d) => d.id === Number(drugId));
           const fullName = drug ? `${drug.name} ${drug.strength || ''}`.trim() : 'Medicine';
-          prescriptions.push({ ...values, drugId: Number(drugId), drugName: fullName });
+          const morning = Number(modal.querySelector('#rx-slot-morning').value) || 0;
+          const noon = Number(modal.querySelector('#rx-slot-noon').value) || 0;
+          const night = Number(modal.querySelector('#rx-slot-night').value) || 0;
+          const foodRelation = modal.querySelector('#rx-food-relation').value;
+          const durationDays = Number(modal.querySelector('#rx-duration-days').value) || 1;
+          const quantity = Number(modal.querySelector('#rx-quantity').value) || 0;
+          const instructions = modal.querySelector('#rx-instructions').value.trim();
+          const route = modal.querySelector('#rx-route').value;
+          const asNeeded = modal.querySelector('#rx-as-needed').value;
+
+          const unit = drug ? rxUnitFor(drug.form) : 'tablet';
+          const lineObj = {
+            doseMorning: morning,
+            doseAfternoon: noon,
+            doseNight: night,
+            unit,
+            foodRelation,
+            frequency: asNeeded !== 'regular' ? asNeeded : (morning + noon + night === 2 ? 'BD' : (morning + noon + night === 3 ? 'TDS' : 'OD')),
+          };
+
+          const pat = rxPattern(lineObj);
+          const dir = rxPlainDirection(lineObj);
+
+          prescriptions.push({
+            drugId: Number(drugId),
+            drugName: fullName,
+            form: drug ? drug.form : null,
+            scheduleType: drug ? drug.schedule_type : null,
+            dose: `${pat} ${unit}`,
+            pattern: pat,
+            doseMorning: morning,
+            doseAfternoon: noon,
+            doseNight: night,
+            doseUnit: unit,
+            unit,
+            foodRelation,
+            frequency: lineObj.frequency,
+            route,
+            durationDays,
+            quantity,
+            instructions,
+            plainDirection: dir,
+          });
           drawRx();
         },
       });
@@ -993,10 +1291,7 @@
         const res = await API.post(`/api/visits/${visitId}/consultation`, collect());
         UI.ok('Clinical note saved.');
         if (res && Array.isArray(res.prescriptions)) {
-          prescriptions = res.prescriptions.map((p) => ({
-            drugId: p.drug_id, drugName: p.drug_name, dose: p.dose, frequency: p.frequency,
-            route: p.route, durationDays: p.duration_days, quantity: p.quantity, instructions: p.instructions,
-          }));
+          prescriptions = res.prescriptions.map((p) => rxMapItem(p));
           drawRx();
         }
       } catch (err) { UI.err(err.message); } finally { e.target.disabled = false; }
@@ -1013,7 +1308,10 @@
       } catch (err) { UI.err(err.message); e.target.disabled = false; }
     });
 
-    el.querySelector('#print-rx').addEventListener('click', () => printPrescription(visit, diagnoses, prescriptions));
+    el.querySelector('#print-rx').addEventListener('click', () => {
+      const formVals = UI.formValues(el.querySelector('#c-form'));
+      printPrescription(visit, diagnoses, prescriptions, formVals, c);
+    });
   }
 
   /**
@@ -1119,26 +1417,154 @@
     });
   }
 
-  function printPrescription(visit, diagnoses, prescriptions) {
-    const html = `<div class="doc">
-      ${UI.docHeader('Prescription', [`Visit: ${visit.visit_no}`, `Date: ${UI.date(visit.arrived_at)}`])}
-      <table><tbody>
-        <tr><th>Patient</th><td>${UI.esc(visit.patient_name)}</td><th>UHID</th><td>${UI.esc(visit.uhid)}</td></tr>
-        <tr><th>Age / Sex</th><td>${UI.esc(visit.age_years || '—')} / ${UI.esc(visit.gender || '—')}</td>
-            <th>Doctor</th><td>${UI.esc(visit.doctor_name || '—')}</td></tr>
-      </tbody></table>
-      ${visit.allergies ? `<p style="color:#C0392B"><b>Allergies:</b> ${UI.esc(visit.allergies)}</p>` : ''}
-      ${diagnoses.length ? `<p><b>Diagnosis:</b> ${diagnoses.map((d) => UI.esc(`${d.icdCode || ''} ${d.title}`.trim())).join('; ')}</p>` : ''}
-      <h4 class="mt" style="font-size:22px;font-family:Georgia,serif">℞</h4>
-      <table><thead><tr><th>#</th><th>Medicine</th><th>Dose</th><th>Frequency</th><th>Route</th><th>Days</th><th>Instructions</th></tr></thead><tbody>
-        ${prescriptions.map((p, i) => `<tr><td>${i + 1}</td><td><b>${UI.esc(p.drugName)}</b></td>
-          <td>${UI.esc(p.dose || '')}</td><td>${UI.esc(p.frequency || '')}</td><td>${UI.esc((p.route || '').toUpperCase())}</td>
-          <td>${UI.esc(p.durationDays || '')}</td><td>${UI.esc(p.instructions || '')}</td></tr>`).join('')}
-      </tbody></table>
-      <div class="sign"><div></div><div>${UI.esc(visit.doctor_name || '')}<br>Consulting doctor</div></div>
-      <div class="foot-note">This prescription is valid for the condition assessed today. Do not self-medicate or
-        repeat without review.</div>
-    </div>`;
-    UI.print(html, 'Prescription ' + visit.visit_no);
+  function printPrescription(visit, diagnoses, prescriptions, formVals = {}, consultation = null) {
+    const complaints = formVals.chiefComplaint || (consultation && consultation.chief_complaint) || visit.reason_for_visit || '';
+    const findings = formVals.objective || (consultation && consultation.objective) || '';
+    const advice = formVals.advice || (consultation && consultation.advice) || '';
+    const followUpDays = formVals.followUpDays || (consultation && consultation.follow_up_days) || '';
+
+    const html = `${UI.sheetStyles()}
+      <style>
+        .rx-symbol {
+          font-family: Georgia, "Times New Roman", serif; font-size: 26px; line-height: 1;
+          margin: 12px 0 2px; color: #9E1B34;
+        }
+        .rx-med { font-weight: 700; font-size: 12px; }
+        .rx-how { margin-top: 2px; font-size: 11.5px; }
+        .rx-pat {
+          display: inline-block; font-weight: 800; letter-spacing: 1px; color: #9E1B34;
+          border: 1px solid #9E1B34; border-radius: 3px; padding: 0 5px; margin-right: 6px;
+          font-size: 10.5px;
+        }
+        .rx-sig { color: #5A6B74; font-size: 10px; margin-top: 3px; }
+        .rx-key { margin-top: 6px; font-size: 9px; color: #8B9AA2; font-style: italic; }
+        .sheet table.dx { width: 100%; border-collapse: collapse; margin-top: 3px; }
+        .sheet table.dx td { border: 0; padding: 2px 0; vertical-align: top; }
+        .dx-rank { width: 68px; font-size: 8.5px; letter-spacing: .06em; text-transform: uppercase;
+                   color: #8B9AA2; font-weight: 600; padding-top: 3px !important; }
+        .dx-code { width: 62px; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; }
+        .dx-term { font-weight: 600; }
+        .rx-qty { font-weight: 700; white-space: nowrap; }
+      </style>
+      <div class="sheet">
+        ${UI.sheetHead('Prescription')}
+
+        <div class="who">
+          <div style="grid-column:span 2">
+            <div class="k">Patient</div>
+            <div class="v lead">${UI.esc(visit.patient_name)}</div>
+          </div>
+          <div>
+            <div class="k">Age / Sex</div>
+            <div class="v">${UI.esc(visit.age_years ? `${visit.age_years} yrs` : '—')} · ${UI.esc(UI.titleise(visit.gender || '—'))}</div>
+          </div>
+          <div>
+            <div class="k">UHID</div>
+            <div class="v">${UI.esc(visit.uhid || '—')}</div>
+          </div>
+          <div>
+            <div class="k">Visit</div>
+            <div class="v">${UI.esc(visit.visit_no || '—')}</div>
+          </div>
+          <div>
+            <div class="k">Date</div>
+            <div class="v">${UI.esc(UI.date(visit.arrived_at || new Date()))}</div>
+          </div>
+          <div>
+            <div class="k">Doctor</div>
+            <div class="v">${UI.esc(visit.doctor_name || 'Consulting doctor')}</div>
+          </div>
+          ${visit.vitals && visit.vitals.length ? (() => {
+            const vt = visit.vitals[0];
+            return `
+              <div><div class="k">BP</div><div class="v">${vt.bp_systolic && vt.bp_diastolic ? `${vt.bp_systolic}/${vt.bp_diastolic} mmHg` : '—'}</div></div>
+              <div><div class="k">Pulse / SpO₂</div><div class="v">${vt.pulse ? `${vt.pulse} bpm` : '—'}${vt.spo2 ? ` · ${vt.spo2}%` : ''}</div></div>
+              <div><div class="k">Weight</div><div class="v">${vt.weight_kg ? `${vt.weight_kg} kg` : '—'}</div></div>
+              <div><div class="k">Height / BMI</div><div class="v">${vt.height_cm ? `${vt.height_cm} cm` : '—'}${vt.bmi ? ` · ${vt.bmi}` : ''}</div></div>
+            `;
+          })() : ''}
+        </div>
+
+        ${visit.allergies ? `<div class="warn" style="margin-top:8px"><b>Allergies:</b> ${UI.esc(visit.allergies)}</div>` : ''}
+        ${complaints ? `<div class="block"><div class="k">Complaints</div><p style="margin:2px 0">${UI.esc(complaints)}</p></div>` : ''}
+        ${findings ? `<div class="block"><div class="k">On Examination</div><p style="margin:2px 0">${UI.esc(findings)}</p></div>` : ''}
+
+        ${diagnoses && diagnoses.length ? `
+          <div class="block">
+            <div class="k">Diagnosis</div>
+            <table class="dx">
+              <tbody>
+                ${diagnoses.map((d) => `<tr>
+                  <td class="dx-rank">${UI.esc(UI.titleise(d.kind || 'Primary'))}</td>
+                  <td class="dx-code">${UI.esc(d.icdCode || '—')}</td>
+                  <td class="dx-term">${UI.esc(d.title)}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>` : ''}
+
+        <div class="rx-symbol">℞</div>
+        <table>
+          <thead>
+            <tr>
+              <th style="width:20px">#</th>
+              <th>Medicine &amp; Instructions</th>
+              <th style="width:110px">Dosage</th>
+              <th class="num" style="width:70px">Duration</th>
+              <th class="num" style="width:80px">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${prescriptions.map((it, i) => {
+              const line = {
+                doseMorning: it.doseMorning ?? it.dose_morning,
+                doseAfternoon: it.doseAfternoon ?? it.dose_afternoon,
+                doseNight: it.doseNight ?? it.dose_night,
+                unit: it.unit || it.doseUnit || it.dose_unit || 'tablet',
+                foodRelation: it.foodRelation || it.food_relation,
+                frequency: it.frequency,
+              };
+              const pat = it.pattern || rxPattern(line);
+              const dir = it.plainDirection || rxPlainDirection(line);
+              const days = it.durationDays || it.duration_days;
+              const totalUnit = rxUnitLabel(it.quantity, line.unit);
+              return `
+                <tr>
+                  <td style="color:#8B9AA2;padding-top:8px">${i + 1}.</td>
+                  <td>
+                    <div class="rx-med">${UI.esc(it.drugName || it.drug_name)}</div>
+                    <div class="rx-how">${UI.esc(dir)}</div>
+                    <div class="rx-sig">${[
+                      it.route && it.route !== 'oral' ? UI.esc(it.route.toUpperCase()) : '',
+                      it.instructions ? UI.esc(it.instructions) : '',
+                    ].filter(Boolean).join(' · ')}</div>
+                  </td>
+                  <td>
+                    <span class="rx-pat">${UI.esc(pat)}</span>
+                    <span style="font-size:10px;color:#64748b;display:block;margin-top:2px">${UI.esc(rxUnitLabel(2, line.unit))}</span>
+                  </td>
+                  <td class="num" style="padding-top:8px">${days ? `${UI.esc(days)} days` : '—'}</td>
+                  <td class="num rx-qty" style="padding-top:8px">${it.quantity ? `<b>${UI.esc(it.quantity)}</b> <span style="font-size:10px;color:#64748b">${UI.esc(totalUnit)}</span>` : '—'}</td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+        <div class="rx-key">1 - 0 - 1 means morning – noon – night.</div>
+
+        ${advice ? `<div class="block"><div class="k">Advice</div><p style="margin:2px 0">${UI.esc(advice)}</p></div>` : ''}
+        ${followUpDays ? `<div class="block"><div class="k">Review In</div><p style="margin:2px 0;font-weight:600">${UI.esc(followUpDays)} days</p></div>` : ''}
+
+        <div class="stamp-row">
+          <div class="stamp">
+            <div class="box"></div>
+            <div class="cap">${UI.esc(visit.doctor_name || 'Doctor')}'s stamp &amp; signature</div>
+          </div>
+        </div>
+
+        <div class="note">
+          Not valid for medico-legal purposes. Take the medicines only as directed above and complete the full course.
+        </div>
+      </div>`;
+    UI.printSheet(html, 'Prescription ' + visit.visit_no);
   }
 })();
