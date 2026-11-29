@@ -17,10 +17,9 @@
 (function () {
   'use strict';
 
-  const BADGE = 'SAMIHA HEALTHCARE';
-  // Printable width of a 70 mm roll. Set here rather than inline because a
-  // clinic that later buys an 80 mm printer changes one number.
-  const WIDTH_MM = 66;
+  const BADGE = 'SAMIHA POLYCLINIC & DIAGNOSTICS';
+  // Printable width of an 80 mm thermal roll (Rongta RP80 and standard POS-80 printers).
+  const WIDTH_MM = 72;
 
   const esc = (s) => UI.esc(s === null || s === undefined ? '' : s);
 
@@ -48,10 +47,10 @@
   function slipHtml(slip) {
     const when = String(slip.printedAt || '').slice(11, 16);
     const day = String(slip.printedAt || '').slice(0, 10);
-    return `
-      <div class="tslip">
+    return `<div class="tslip">
         <div class="t-badge">${esc(slip.clinic || BADGE)}</div>
-        <div class="t-sub">Nethaji Road, Melapalayam</div>
+        <div class="t-motto">C A R E • C O M P A S S I O N • C O M M I T M E N T</div>
+        <div class="t-sub">Nethaji Road, Melapalayam – 627 005 · +91 72007 50420</div>
         <div class="t-rule"></div>
 
         <div class="t-cat">${esc(slip.category || '')}</div>
@@ -69,42 +68,149 @@
 
         <div class="t-rule"></div>
         ${slip.token && slip.token.patient_name
-          ? `<div class="t-line t-small">${esc(slip.token.patient_name)}${slip.token.uhid
-            ? ` · ${esc(slip.token.uhid)}` : ''}</div>` : ''}
-        <div class="t-line t-small">${esc(day)} ${esc(when)}</div>
-        <div class="t-foot">Please keep this slip and<br>watch for your number</div>
+          ? `<div class="t-patient">
+              <span class="t-pname">${esc(slip.token.patient_name)}</span>
+              ${slip.token.uhid ? `<span class="t-psep"> · </span><span class="t-pid">${esc(slip.token.uhid)}</span>` : ''}
+            </div>` : ''}
+        <div class="t-line t-time">${esc(day)} ${esc(when)}</div>
+        <div class="t-foot">Please keep this slip and watch for your number</div>
       </div>`;
   }
 
   function styles() {
     return `<style>
-      @page { size: 70mm auto; margin: 0; }
-      html, body { margin: 0; padding: 0; background: #fff; }
-      .tslip {
-        width: ${WIDTH_MM}mm; margin: 0 auto; padding: 3mm 2mm 7mm;
-        font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
-        color: #000; text-align: center;
-        -webkit-print-color-adjust: exact; print-color-adjust: exact;
+      @page {
+        margin: 0;
       }
-      .t-badge { font-size: 12px; font-weight: 700; letter-spacing: .06em; }
-      .t-sub { font-size: 9px; margin-top: 1px; }
-      .t-rule { border-top: 1px dashed #000; margin: 2.5mm 0; }
-      .t-cat { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+      @media print {
+        @page {
+          margin: 0;
+        }
+        html, body {
+          margin: 0 !important;
+          padding: 0 !important;
+          background: #fff !important;
+          -webkit-print-color-adjust: exact !important;
+          print-color-adjust: exact !important;
+        }
+        .tslip {
+          margin: 0 auto !important;
+          padding-top: 0 !important;
+          padding-left: 1mm !important;
+          padding-right: 1mm !important;
+          padding-bottom: 2mm !important;
+        }
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: #fff;
+      }
+      .tslip {
+        width: ${WIDTH_MM}mm;
+        margin: 0 auto;
+        padding: 0 1mm 2mm;
+        box-sizing: border-box;
+        font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+        color: #000;
+        text-align: center;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .t-badge {
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: .02em;
+        line-height: 1.2;
+        text-transform: uppercase;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      .t-motto {
+        font-size: 7.5px;
+        font-weight: 700;
+        letter-spacing: .12em;
+        text-transform: uppercase;
+        margin-top: 1.5px;
+        color: #222;
+      }
+      .t-sub {
+        font-size: 8.5px;
+        line-height: 1.25;
+        margin-top: 1.5px;
+      }
+      .t-rule {
+        border-top: 1px dashed #000;
+        margin: 2mm 0;
+      }
+      .t-cat {
+        font-size: 13px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: .04em;
+      }
       /*
        * The number itself. Big enough to read from across a waiting room at
        * arm's length, and tabular figures so 08-111 is as wide as 08-999.
        */
       .t-number {
-        font-size: 50px; line-height: 1.04; font-weight: 800; letter-spacing: .01em;
-        margin: 1mm 0 1.5mm; font-variant-numeric: tabular-nums;
+        font-size: 50px;
+        line-height: 1.04;
+        font-weight: 800;
+        letter-spacing: .01em;
+        margin: 1mm 0 1.5mm;
+        font-variant-numeric: tabular-nums;
       }
-      .t-room { font-size: 15px; font-weight: 700; }
-      .t-ask { font-size: 11px; font-weight: 400; }
-      .t-line { font-size: 11px; margin-top: 1mm; }
-      .t-doctor { font-size: 12.5px; font-weight: 700; }
-      .t-wait { font-weight: 700; }
-      .t-small { font-size: 9.5px; }
-      .t-foot { font-size: 9.5px; margin-top: 2mm; }
+      .t-room {
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .t-ask {
+        font-size: 11px;
+        font-weight: 400;
+      }
+      .t-line {
+        font-size: 11px;
+        margin-top: 1mm;
+      }
+      .t-doctor {
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .t-wait {
+        font-weight: 700;
+      }
+      .t-patient {
+        font-size: 14.5px;
+        font-weight: 800;
+        line-height: 1.3;
+        margin: 1.5mm 0 0.5mm;
+      }
+      .t-patient .t-pname {
+        font-size: 15.5px;
+        font-weight: 800;
+      }
+      .t-patient .t-pid {
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .t-patient .t-psep {
+        font-weight: 700;
+      }
+      .t-time {
+        font-size: 10px;
+        color: #333;
+        margin-top: 0.5mm;
+      }
+      .t-small {
+        font-size: 9.5px;
+      }
+      .t-foot {
+        font-size: 9.5px;
+        font-weight: 600;
+        margin-top: 2mm;
+        white-space: nowrap;
+      }
     </style>`;
   }
 

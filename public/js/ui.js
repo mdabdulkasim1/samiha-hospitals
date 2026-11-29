@@ -475,10 +475,15 @@
           }
         })();
       </script>`;
+      const styleMatch = html.match(/^\s*(<style[\s\S]*?<\/style>)([\s\S]*)$/i);
+      const headStyles = styleMatch ? styleMatch[1] : '';
+      const bodyContent = styleMatch ? styleMatch[2] : html;
+
       w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title>` +
         (standalone ? '' : '<link rel="stylesheet" href="/css/app.css">') +
         autoCloseScript +
-        `</head><body>${watermark ? UI.watermark() : ''}${html}</body></html>`);
+        headStyles +
+        `</head><body>${watermark ? UI.watermark() : ''}${bodyContent}</body></html>`);
       w.document.close();
       /*
        * Print once the document is ready. A re-opened document may finish

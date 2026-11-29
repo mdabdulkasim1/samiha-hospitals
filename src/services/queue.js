@@ -924,7 +924,7 @@ function slip(tokenId, at = now()) {
   const ahead = place ? place.position - 1 : null;
 
   return {
-    clinic: 'SAMIHA HEALTHCARE',
+    clinic: 'SAMIHA POLYCLINIC & DIAGNOSTICS',
     token,
     label: token.label,
     category: token.category_name,
@@ -1045,7 +1045,7 @@ function display(floor, date = dateKey(now()), at = now(), { branchId = null } =
   }).filter(Boolean);
 
   return {
-    clinic: 'SAMIHA HEALTHCARE',
+    clinic: 'SAMIHA POLYCLINIC & DIAGNOSTICS',
     floor: floor || null,
     floors,
     date,
