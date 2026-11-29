@@ -693,9 +693,20 @@ router.post('/:id/prepare-bill', requireRole('cashier'), wrap((req, res) => {
   for (const s of (req.body.services || [])) {
     const svc = db.prepare('SELECT * FROM services WHERE id = ?').get(int(s.serviceId));
     if (!svc) continue;
+    const unitPrice = num(s.unitPrice, svc.price);
+    /*
+     * A service off the clinic's directory that nobody has priced yet. Put
+     * on a bill at zero it would be invisible: the patient pays nothing and
+     * the bill looks finished. See the same guard on the counter's own
+     * add-item route in src/routes/billing.js.
+     */
+    if (!unitPrice && !(svc.price > 0) && !svc.rate_set_at) {
+      throw badRequest(`No rate is set for ${svc.name}. `
+        + 'Set it under Services & Rates before billing it.');
+    }
     billing.addItem(invoice.id, {
       refType: 'service', refId: svc.id, description: svc.name,
-      qty: num(s.qty, 1) || 1, unitPrice: num(s.unitPrice, svc.price), taxPct: svc.tax_pct,
+      qty: num(s.qty, 1) || 1, unitPrice, taxPct: svc.tax_pct,
     });
   }
 

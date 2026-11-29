@@ -1257,3 +1257,8 @@ tbody tr.panel-head.panel-sub td { background: transparent; border-top: 1px soli
   background: var(--surface); font: inherit; text-align: left; cursor: pointer; }
 .branch-opt:hover { border-color: var(--teal); background: var(--teal-soft); }
 .branch-opt.on { border-color: var(--teal); background: var(--teal-soft); }
+
+/* A charge the clinic has not priced yet: on the board so a cashier can see
+   it exists, greyed so nobody reaches for it, and not pressable. */
+.item-btn.unpriced { opacity: .55; border-style: dashed; cursor: not-allowed; }
+.item-btn.unpriced .item-rate { color: var(--warn); font-style: italic; }

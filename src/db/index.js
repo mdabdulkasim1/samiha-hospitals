@@ -557,6 +557,64 @@ function migrate() {
     }
   }
 
+  /*
+   * The clinic's own service directory, on the rows it prices.
+   *
+   * Everything a patient can be charged for now carries the line it came
+   * from on the board the clinic drew up: its code, the department it
+   * belongs to, the section and sub-group it is filed under, the unit it
+   * is charged by, and who performs it. That is what makes the bill and
+   * the board say the same thing.
+   */
+  for (const table of ['services', 'lab_tests']) {
+    ensureColumn(table, 'directory_code', 'TEXT');
+    ensureColumn(table, 'department_code', 'TEXT');
+    ensureColumn(table, 'department_name', 'TEXT');
+    ensureColumn(table, 'section', 'TEXT');
+    ensureColumn(table, 'sub_group', 'TEXT');
+    ensureColumn(table, 'uom', 'TEXT');
+    ensureColumn(table, 'performed_by', 'TEXT');
+    ensureColumn(table, 'directory_note', 'TEXT');
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_dircode ON ${table}(directory_code)`);
+    /*
+     * When somebody last said what this costs — and therefore whether
+     * anybody ever has.
+     *
+     * `price` cannot be null (bills, reports and twenty queries read it as
+     * a number), so an unpriced item has always looked exactly like a free
+     * one: zero. That was tolerable while every item shipped with a
+     * starting figure. It is not tolerable now that the clinic has handed
+     * over four hundred lines to price itself — a line nobody has reached
+     * yet would go on a bill as nothing at all, silently, and the clinic
+     * would find out at the month end.
+     *
+     * So the fact is recorded separately: null here means no rate has been
+     * set, whatever `price` says, and the counter refuses the line rather
+     * than charging zero for it.
+     */
+    ensureColumn(table, 'rate_set_at', 'TEXT');
+    ensureColumn(table, 'rate_set_by', 'INTEGER REFERENCES users(id)');
+  }
+
+  /*
+   * Everything already priced counts as priced.
+   *
+   * Run once. The items that were here before this column existed were
+   * shipped with starting figures and some have been corrected by the
+   * clinic since; either way a rate above zero is a rate somebody is
+   * charging today, and refusing it at the counter tomorrow morning
+   * because of a new column would be this change breaking the clinic.
+   */
+  const RATED = 'services.rates_backfilled';
+  if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(RATED)) {
+    for (const table of ['services', 'lab_tests']) {
+      db.prepare(`UPDATE ${table} SET rate_set_at = datetime('now')
+                   WHERE rate_set_at IS NULL AND price > 0`).run();
+    }
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+      .run(RATED, new Date().toISOString());
+  }
+
   ensureColumn('users', 'password_set_at', 'TEXT');
   ensureColumn('users', 'password_set_by', 'INTEGER REFERENCES users(id)');
   ensureColumn('lab_tests', 'component_of', 'TEXT');

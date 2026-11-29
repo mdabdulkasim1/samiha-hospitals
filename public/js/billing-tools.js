@@ -53,11 +53,21 @@
             <span class="chip-n">${UI.num(g.items.length)}</span></button>`).join('')}
         </div>
         <div class="item-grid">
-          ${group.items.map((i) => `<button type="button" class="item-btn"
-              data-kind="${i.kind}" data-id="${i.id}"
+          ${/*
+              Priced first. The clinic's directory put four hundred services
+              on this board and most of them have no rate yet; leaving them
+              scattered among the ones a desk presses all day would make the
+              board slower to use than the dropdown it replaced. The unpriced
+              ones stay visible — a cashier needs to see that the thing they
+              were asked for exists and why they cannot charge for it — but
+              they sit at the end, greyed, and say so.
+            */''}
+          ${[...group.items].sort((a, b) => Number(Boolean(b.priced)) - Number(Boolean(a.priced)))
+    .map((i) => `<button type="button" class="item-btn${i.priced ? '' : ' unpriced'}"
+              data-kind="${i.kind}" data-id="${i.id}" data-priced="${i.priced ? 1 : 0}"
               data-name="${UI.esc(i.name)}" data-price="${i.price || 0}" data-tax="${i.tax_pct || 0}">
             <span class="item-name">${UI.esc(i.name)}</span>
-            <span class="item-rate">${i.price ? UI.money(i.price) : 'no rate set'}</span>
+            <span class="item-rate">${i.priced ? UI.money(i.price) : 'no rate set'}</span>
           </button>`).join('')}
         </div>`;
 
@@ -74,9 +84,14 @@
           price: Number(b.dataset.price),
           taxPct: Number(b.dataset.tax),
         };
-        // An item nobody has priced would go on the bill as nothing at all,
-        // which is worse than refusing: it looks charged and is not.
-        if (!item.price) {
+        /*
+         * An item nobody has priced would go on the bill as nothing at all,
+         * which is worse than refusing: it looks charged and is not. What
+         * the clinic has deliberately made free is a different thing and
+         * goes on at zero — so this asks whether a rate was set, not
+         * whether it happens to be more than nothing.
+         */
+        if (b.dataset.priced !== '1') {
           return UI.warn(`${item.name} has no rate set. Set one under Services & Rates first.`);
         }
         /*

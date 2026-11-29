@@ -590,6 +590,13 @@ function sync({ quiet = false } = {}) {
     }
   }
 
+  /*
+   * The clinic's own directory board, last: it reads what everything else
+   * has just put on the catalogue so that it can match against it rather
+   * than adding a second way to bill the same thing.
+   */
+  require('./serviceDirectory').sync(db, { quiet });
+
   if (!quiet && (added.departments || added.services || added.tests
       || tariff.updated || tariff.kept.length || fees)) {
     const bits = [];

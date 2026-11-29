@@ -16,8 +16,15 @@
       const mayEdit = APP.can(['admin']);
 
       const count = groups.reduce((a, g) => a + g.items.length, 0);
+      /*
+       * Unpriced means nobody has said what it costs — which is not the
+       * same as costing nothing. A review inside seven days is zero on
+       * purpose and is priced; a line off the clinic's own directory is
+       * zero because nobody has reached it yet, and the counter refuses
+       * it rather than billing nothing for it.
+       */
       const unpriced = groups.reduce((a, g) =>
-        a + g.items.filter((i) => i.active && !i.price).length, 0);
+        a + g.items.filter((i) => i.active && !i.priced).length, 0);
       const offered = groups.reduce((a, g) => a + g.items.filter((i) => i.active).length, 0);
 
       el.innerHTML = `
@@ -28,7 +35,8 @@
               across ${UI.num(groups.length)} groups</div></div>
           <div class="stat orange"><div class="label">No rate set</div>
             <div class="value">${UI.num(unpriced)}</div>
-            <div class="foot">${unpriced ? 'These bill nothing until a rate is set' : 'Everything is priced'}</div></div>
+            <div class="foot">${unpriced ? 'The counter refuses these until you price them'
+    : 'Everything is priced'}</div></div>
           <div class="stat ok"><div class="label">Consultation — new</div>
             <div class="value">${UI.money(rateOf(groups, 'CONS-NEW'))}</div></div>
           <div class="stat crimson"><div class="label">Consultation — follow-up</div>
@@ -46,10 +54,16 @@
             test the clinic offers, on the order form and on the charge board.</div></div>`
         : '<div class="alert info mb">Rates are set by management. This is the current tariff.</div>'}
 
+        <div class="tabs" id="rt-tabs">
+          <button data-tab="groups" class="active">By bill group</button>
+          <button data-tab="directory">The clinic's directory</button>
+        </div>
+
         <div class="search-row">
           <input type="search" id="rt-q" placeholder="Search by name or code — X-ray, CBC, dressing…">
         </div>
-        <div id="rt-groups"></div>`;
+        <div id="rt-groups"></div>
+        <div id="rt-directory" hidden></div>`;
 
       const host = el.querySelector('#rt-groups');
 
@@ -115,6 +129,27 @@
       el.querySelector('#rt-q').addEventListener('input', (e) => draw(e.target.value));
       draw('');
       if (mayEdit) drawReprice(el.querySelector('#rt-reprice'));
+
+      /*
+       * Two ways into the same rows, because they are two different jobs.
+       * The bill groups are how a cashier looks one up at the counter. The
+       * directory is how the clinic reads its own board — department by
+       * department, the order the printed list is in — which is the only
+       * sane way to go through four hundred lines putting rates on them.
+       */
+      const dirHost = el.querySelector('#rt-directory');
+      const groupHost = el.querySelector('#rt-groups');
+      let dirLoaded = false;
+      el.querySelectorAll('#rt-tabs button').forEach((b) => b.addEventListener('click', async () => {
+        el.querySelectorAll('#rt-tabs button').forEach((x) => x.classList.toggle('active', x === b));
+        const dir = b.dataset.tab === 'directory';
+        groupHost.hidden = dir;
+        dirHost.hidden = !dir;
+        el.querySelector('.search-row').hidden = dir;
+        const reprice = el.querySelector('#rt-reprice');
+        if (reprice) reprice.hidden = dir;
+        if (dir && !dirLoaded) { dirLoaded = true; await drawDirectory(dirHost, mayEdit); }
+      }));
     },
   });
 
@@ -417,6 +452,117 @@
    * rate typed as 1200 would otherwise be saved as 1, then 12, then 120 on the
    * way. Nothing is sent if the number has not actually changed.
    */
+  /**
+   * The clinic's own directory board, department by department.
+   *
+   * This is the list that goes on the wall: 399 lines the clinic wrote
+   * itself, in its own order, with its own codes. It is here because
+   * pricing a board is a different job from looking one item up at the
+   * counter — somebody sits down with the printed sheet and works through
+   * Laboratory, then X-ray, then the dental list, and the screen has to be
+   * in that order or the job cannot be done.
+   *
+   * Every line shows what it is charged by (per visit, per test, per
+   * tooth) and who performs it, because both change what the rate should
+   * be, and the clinic's own note where it left one.
+   */
+  async function drawDirectory(host, mayEdit) {
+    host.innerHTML = UI.loading();
+    let d;
+    try { d = await API.get('/api/masters/directory'); }
+    catch (err) { host.innerHTML = `<div class="alert danger">${UI.esc(err.message)}</div>`; return; }
+
+    const left = d.totals.lines - d.totals.priced;
+    const dept = (x) => `
+      <details class="card mb" ${x.items.some((i) => !i.priced) ? 'open' : ''}>
+        <summary class="card-head" style="cursor:pointer">
+          <h3 style="display:inline">${UI.esc(x.name)}</h3>
+          <span class="muted small">${UI.esc(x.name_ta || '')}</span>
+          <span class="muted small" style="margin-left:auto">
+            ${UI.num(x.items.filter((i) => i.priced).length)} of ${UI.num(x.items.length)} priced
+          </span>
+        </summary>
+        <div class="card-body tight">${UI.table([
+    { label: 'Code', render: (i) => `<code>${UI.esc(i.directory_code)}</code>` },
+    { label: 'Service', render: (i) => `<b>${UI.esc(i.name)}</b>`
+      + (i.directory_note ? `<div class="muted small">${UI.esc(i.directory_note)}</div>` : '') },
+    { label: 'Sub-group', render: (i) => UI.esc(i.sub_group || '—') },
+    { label: 'Charged by', render: (i) => UI.esc(i.uom || '—') },
+    { label: 'Done by', render: (i) => UI.esc(i.performed_by || '—') },
+    { label: 'Rate', num: true, render: (i) => (mayEdit
+      ? `<input class="rate-input" type="number" min="0" step="1"
+           value="${i.price != null && i.priced ? i.price : ''}" placeholder="not set"
+           data-kind="${i.kind}" data-id="${i.id}" data-was="${i.priced ? i.price : ''}">`
+      : (i.priced ? UI.money(i.price) : '<span class="muted">not set</span>')) },
+    { label: '', render: (i) => (i.priced ? '' : UI.badge('No rate', 'warn')) },
+  ], x.items, { emptyText: 'Nothing on the board for this department.' })}</div>
+      </details>`;
+
+    host.innerHTML = `
+      <div class="grid c3 mb">
+        <div class="stat teal"><div class="label">On the board</div>
+          <div class="value">${UI.num(d.totals.lines)}</div>
+          <div class="foot">across ${UI.num(d.departments.filter((x) => x.items.length).length)} departments</div></div>
+        <div class="stat ${left ? 'orange' : 'ok'}"><div class="label">Still to price</div>
+          <div class="value">${UI.num(left)}</div>
+          <div class="foot">${left ? 'the counter will not bill these yet' : 'the whole board is priced'}</div></div>
+        <div class="stat ${d.unmatched.length || d.duplicates.length ? 'crimson' : 'ok'}">
+          <div class="label">To check</div>
+          <div class="value">${UI.num(d.unmatched.length + d.duplicates.length)}</div>
+          <div class="foot">${UI.num(d.unmatched.length)} to match${
+  d.duplicates.length ? `, ${UI.num(d.duplicates.length)} on the board twice` : ''}</div></div>
+      </div>
+
+      ${mayEdit ? `<div class="alert info mb">
+        Type a rate against a line and it saves itself. Until a line has one the counter
+        refuses to bill it — which is deliberate: a rate of zero would put the service on
+        the bill and charge nothing for it, and nobody would notice until the month end.
+        A line that really is free gets a rate of <b>0</b>, typed in, and that counts as priced.
+      </div>` : ''}
+
+      ${d.unmatched.length ? `<details class="card mb">
+        <summary class="card-head" style="cursor:pointer">
+          <h3 style="display:inline">${UI.num(d.unmatched.length)} line(s) to check against the
+            diagnostics catalogue</h3></summary>
+        <div class="card-body">
+          <p class="muted" style="margin-top:0">These are laboratory, X-ray, ultrasound and
+            cardiac lines from your board whose wording does not match anything already on the
+            catalogue. Most of them are almost certainly there under a different name —
+            "HbA1c" is on the catalogue as "Glycated Haemoglobin (HbA1c)" — so nothing has been
+            added for them. Adding a second CBC at a second price is how a counter ends up
+            charging two different patients two different amounts for the same blood. Search
+            the catalogue on the other tab; where a line genuinely is missing, add it from
+            Diagnostics.</p>
+          <div class="card-body tight">${UI.table([
+    { label: 'Code', render: (i) => `<code>${UI.esc(i.code)}</code>` },
+    { label: 'On your board', render: (i) => UI.esc(i.name) },
+    { label: 'Department', render: (i) => UI.esc(i.department) },
+    { label: 'Sub-group', render: (i) => UI.esc(i.subGroup || '—') },
+  ], d.unmatched)}</div>
+        </div></details>` : ''}
+
+      ${d.duplicates.length ? `<details class="card mb">
+        <summary class="card-head" style="cursor:pointer">
+          <h3 style="display:inline">${UI.num(d.duplicates.length)} item(s) the counter can
+            charge for twice</h3></summary>
+        <div class="card-body">
+          <p class="muted" style="margin-top:0">These are on the charge board under the same
+            name more than once, at different rates — so which one a patient pays depends on
+            which line the cashier happens to click. Decide which is right and switch the
+            other off on the <b>By bill group</b> tab. Nothing is deleted: a bill already
+            raised still names what it charged for.</p>
+          <div class="card-body tight">${UI.table([
+    { label: 'Item', render: (x) => `<b>${UI.esc(x.rows[0].name)}</b>` },
+    { label: 'On the board as', render: (x) => x.rows.map((r) =>
+      `<code>${UI.esc(r.code)}</code> ${r.price != null ? UI.money(r.price) : ''}`).join('<br>') },
+  ], d.duplicates)}</div>
+        </div></details>` : ''}
+
+      ${d.departments.filter((x) => x.items.length).map(dept).join('')}`;
+
+    if (mayEdit) wireRates(host, []);
+  }
+
   function wireRates(host, groups) {
     host.querySelectorAll('.rate-input').forEach((input) => {
       input.addEventListener('change', async () => {
@@ -437,10 +583,10 @@
           setTimeout(() => input.classList.remove('saved'), 1200);
           // Keep the copy we are holding in step, so a search redraw does not
           // put the old rate back on screen.
-          for (const g of groups) {
+          for (const g of (groups || [])) {
             const hit = g.items.find((i) => i.kind === input.dataset.kind
               && String(i.id) === input.dataset.id);
-            if (hit) hit.price = saved.price;
+            if (hit) { hit.price = saved.price; hit.priced = 1; }
           }
           UI.ok(`${saved.name} — ${UI.money(saved.price)}.`);
         } catch (err) {

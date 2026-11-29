@@ -347,8 +347,17 @@ function apply(db, { revalue = true } = {}) {
      UNION ALL
      SELECT 'lab_tests', id, price FROM lab_tests WHERE code = ?`
   );
-  const setService = db.prepare('UPDATE services SET price = ? WHERE id = ?');
-  const setTest = db.prepare('UPDATE lab_tests SET price = ? WHERE id = ?');
+  /*
+   * A rate off the tariff is a rate the clinic has decided, including the
+   * ones it has decided are free — a review inside seven days is zero on
+   * purpose. So the decision is stamped as well as the figure: see
+   * rate_set_at in src/db/index.js, which is what tells the counter apart
+   * "this costs nothing" from "nobody has priced this yet".
+   */
+  const setService = db.prepare(
+    "UPDATE services SET price = ?, rate_set_at = COALESCE(rate_set_at, datetime('now')) WHERE id = ?");
+  const setTest = db.prepare(
+    "UPDATE lab_tests SET price = ?, rate_set_at = COALESCE(rate_set_at, datetime('now')) WHERE id = ?");
 
   const report = { updated: 0, already: 0, kept: [], missing: [], superseded: [] };
   const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
@@ -539,8 +548,17 @@ function applyRevisions(db) {
      UNION ALL
      SELECT 'lab_tests', id, price FROM lab_tests WHERE code = ?`
   );
-  const setService = db.prepare('UPDATE services SET price = ? WHERE id = ?');
-  const setTest = db.prepare('UPDATE lab_tests SET price = ? WHERE id = ?');
+  /*
+   * A rate off the tariff is a rate the clinic has decided, including the
+   * ones it has decided are free — a review inside seven days is zero on
+   * purpose. So the decision is stamped as well as the figure: see
+   * rate_set_at in src/db/index.js, which is what tells the counter apart
+   * "this costs nothing" from "nobody has priced this yet".
+   */
+  const setService = db.prepare(
+    "UPDATE services SET price = ?, rate_set_at = COALESCE(rate_set_at, datetime('now')) WHERE id = ?");
+  const setTest = db.prepare(
+    "UPDATE lab_tests SET price = ?, rate_set_at = COALESCE(rate_set_at, datetime('now')) WHERE id = ?");
   const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
 
   const done = [];

@@ -432,8 +432,32 @@ router.post('/invoices/:id/items', cashRoles, wrap((req, res) => {
   if (!inv) throw notFound('Invoice not found');
   if (['paid', 'cancelled'].includes(inv.status)) throw conflict(`Cannot add items to a ${inv.status} invoice.`);
   required(req.body, ['description', 'unitPrice']);
+
+  /*
+   * A line off the clinic's own directory that nobody has priced yet.
+   *
+   * The board arrived with four hundred services and no rates, to be filled
+   * in by the owner. Until one is, charging zero for it would be the worst
+   * of the three possible behaviours: the patient pays nothing, the bill
+   * looks complete, and the clinic finds out at the month end. So the line
+   * is refused and the reason says exactly what to do. A cashier who types
+   * a real amount is quoting a price, which is a different thing and is
+   * allowed.
+   */
+  const refType = str(req.body.refType, 'service');
+  const refId = int(req.body.refId) || null;
+  if (refId && ['service', 'lab'].includes(refType) && !money(req.body.unitPrice)) {
+    const table = refType === 'service' ? 'services' : 'lab_tests';
+    const item = db.prepare(
+      `SELECT name, price, rate_set_at FROM ${table} WHERE id = ?`).get(refId);
+    if (item && !(item.price > 0) && !item.rate_set_at) {
+      throw badRequest(`No rate is set for ${item.name}. `
+        + 'Set it under Services & Rates — or type the amount here if this one is a quote.');
+    }
+  }
+
   billing.addItem(id, {
-    refType: str(req.body.refType, 'service'), refId: int(req.body.refId) || null,
+    refType, refId,
     description: str(req.body.description), qty: num(req.body.qty, 1) || 1,
     unitPrice: money(req.body.unitPrice), discount: money(req.body.discount, 0), taxPct: num(req.body.taxPct, 0),
   });
