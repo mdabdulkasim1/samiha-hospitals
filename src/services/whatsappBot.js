@@ -684,7 +684,7 @@ function confirmationCard(ctx) {
   return { reply, interactive, state: 'book_confirm', context: ctx };
 }
 
-/** Creates the enquiry, the patient record if needed, and the appointment. */
+/** Creates the registered patient record if needed, and books the actual confirmed appointment. */
 function commitBooking(waNumber, ctx) {
   const scheduledAt = `${ctx.date} ${ctx.time}:00`;
   if (!scheduling.isSlotFree(ctx.doctorId, scheduledAt)) {
@@ -701,18 +701,65 @@ function commitBooking(waNumber, ctx) {
   }
 
   let patient = ctx.patientId ? db.prepare('SELECT * FROM patients WHERE id = ?').get(ctx.patientId) : null;
-  const wasKnown = Boolean(patient);
+  const wasKnown = Boolean(patient && patient.stage === 'registered');
+  const now = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' });
+  const parts = String(ctx.patientName || '').trim().split(/\s+/);
+  const firstName = parts[0] || 'Unknown';
+  const lastName = parts.slice(1).join(' ') || null;
 
-  // An unknown caller becomes an enquiry-stage record now, so the front desk
-  // has a file to open when they walk in rather than a loose name on a booking.
+  // If patientId was not explicitly set, check if patient with matching phone and name already exists
   if (!patient) {
-    const parts = String(ctx.patientName || '').trim().split(/\s+/);
+    const digits = String(waNumber || '').replace(/[^\d]/g, '');
+    const last10 = digits.slice(-10);
+    const existing = db.prepare(
+      `SELECT * FROM patients
+        WHERE (whatsapp = ? OR phone = ? OR whatsapp LIKE ? OR phone LIKE ?)
+          AND LOWER(first_name) = LOWER(?)
+        ORDER BY id DESC LIMIT 1`
+    ).get(digits, digits, `%${last10}`, `%${last10}`, firstName);
+
+    if (existing) {
+      patient = existing;
+    }
+  }
+
+  // Create an actual registered patient record if new
+  if (!patient) {
+    const uhid = generate('uhid');
     const info = db.prepare(
-      `INSERT INTO patients (active, stage, enquiry_at, uhid, first_name, last_name, age_years, gender, phone, whatsapp)
-       VALUES (1, 'enquiry', datetime('now'), ?, ?, ?, ?, ?, ?, ?)`
-    ).run(generate('uhid'), parts[0] || 'Unknown', parts.slice(1).join(' ') || null,
-          ctx.age || null, ctx.gender || null, ctx.mobile || waNumber, waNumber);
+      `INSERT INTO patients
+         (uhid, first_name, last_name, phone, whatsapp, age_years, gender, stage, active,
+          is_uninsured, consent_treatment, consent_privacy, consent_contact, consent_signed_at,
+          consent_signed_by, registered_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'registered', 1, 1, 1, 1, 1, ?, ?, ?)`
+    ).run(
+      uhid,
+      firstName,
+      lastName,
+      ctx.mobile || waNumber,
+      waNumber,
+      ctx.age || null,
+      ctx.gender || null,
+      now,
+      ctx.patientName || firstName,
+      now
+    );
     patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(info.lastInsertRowid);
+  } else if (patient.stage === 'enquiry') {
+    // If patient already existed in enquiry stage, promote to registered patient
+    db.prepare(
+      `UPDATE patients
+          SET stage = 'registered',
+              registered_at = COALESCE(registered_at, ?),
+              consent_treatment = 1,
+              consent_privacy = 1,
+              consent_contact = 1,
+              consent_signed_at = COALESCE(consent_signed_at, ?),
+              consent_signed_by = COALESCE(consent_signed_by, ?),
+              active = 1
+        WHERE id = ?`
+    ).run(now, now, ctx.patientName || patient.first_name, patient.id);
+    patient.stage = 'registered';
   }
 
   // Ensure this patient and any previous records for this phone number are active
@@ -733,26 +780,44 @@ function commitBooking(waNumber, ctx) {
 
   const token = scheduling.nextToken(ctx.doctorId, ctx.date);
   const apptNo = generate('appointment');
+  const svcCode = wasKnown ? 'CONS-FU' : 'CONS-NEW';
+  let serviceId = null;
+  try {
+    const svc = db.prepare('SELECT id FROM services WHERE code = ? LIMIT 1').get(svcCode);
+    if (svc) serviceId = svc.id;
+  } catch (_) {}
 
   const result = db.transaction(() => {
-    const enquiryNo = generate('enquiry');
-    const enq = db.prepare(
-      `INSERT INTO enquiries (ref_no, source, name, phone, patient_id, department_id, doctor_id, subject, notes, status)
-       VALUES (?, 'whatsapp', ?, ?, ?, ?, ?, ?, ?, 'converted')`
-    ).run(enquiryNo, ctx.patientName, ctx.mobile || waNumber, patient.id, ctx.departmentId, ctx.doctorId,
-          'Appointment booked on WhatsApp', ctx.reason || null);
+    // Close/convert any prior open enquiries for this phone/patient without creating a new enquiry
+    try {
+      db.prepare(
+        `UPDATE enquiries
+            SET status = 'converted',
+                closed_at = ?
+          WHERE (patient_id = ? OR phone = ? OR phone LIKE ?)
+            AND status = 'new'`
+      ).run(now, patient.id, waNumber, `%${waNumber.replace(/[^\d]/g, '').slice(-10)}`);
+    } catch (_) {}
 
     const appt = db.prepare(
       `INSERT INTO appointments
-         (appt_no, patient_id, guest_name, guest_phone, doctor_id, department_id, scheduled_at,
+         (appt_no, patient_id, guest_name, guest_phone, doctor_id, department_id, service_id, scheduled_at,
           slot_minutes, token_no, visit_kind, source, status, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'whatsapp', 'confirmed', ?)`
-    ).run(apptNo, patient.id, wasKnown ? null : ctx.patientName, ctx.mobile || waNumber, ctx.doctorId,
-          ctx.departmentId, scheduledAt, ctx.slotMinutes || 15, token,
-          wasKnown ? 'follow_up' : 'new', ctx.reason || null);
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'whatsapp', 'confirmed', ?)`
+    ).run(apptNo, patient.id, ctx.patientName || `${patient.first_name} ${patient.last_name || ''}`.trim(),
+          ctx.mobile || waNumber, ctx.doctorId, ctx.departmentId, serviceId, scheduledAt,
+          ctx.slotMinutes || 15, token, wasKnown ? 'follow_up' : 'new', ctx.reason || 'Consultation');
 
-    db.prepare("UPDATE enquiries SET appointment_id = ?, closed_at = datetime('now') WHERE id = ?")
-      .run(appt.lastInsertRowid, enq.lastInsertRowid);
+    // Link any converted enquiry to this appointment
+    try {
+      db.prepare(
+        `UPDATE enquiries
+            SET appointment_id = ?
+          WHERE (patient_id = ? OR phone = ? OR phone LIKE ?)
+            AND status = 'converted' AND appointment_id IS NULL`
+      ).run(appt.lastInsertRowid, patient.id, waNumber, `%${waNumber.replace(/[^\d]/g, '').slice(-10)}`);
+    } catch (_) {}
+
     return { appointmentId: appt.lastInsertRowid };
   })();
 
@@ -777,8 +842,9 @@ function commitBooking(waNumber, ctx) {
   });
 
   const reply =
-    `✅ *Your appointment is booked.*\n\n` +
-    `Reference: *${apptNo}*\nToken: *${token}*\n` +
+    `✅ *Your appointment is confirmed.*\n\n` +
+    `Reference: *${apptNo}*\nToken: *#${token}*\n` +
+    `UHID: *${patient.uhid}*\n` +
     `Department: ${ctx.departmentName}\n` +
     `Doctor: ${ctx.doctorName}\n` +
     `Date: ${scheduling.humanDate(ctx.date)}\n` +
@@ -786,22 +852,22 @@ function commitBooking(waNumber, ctx) {
     `Patient: ${ctx.patientName}\n` +
     (ctx.reason ? `Reason: ${ctx.reason}\n` : '') + `\n` +
     `📍 ${config.clinic.address}\n☎️ ${config.clinic.whatsappNumber}\n\n` +
-    `Please report *15 minutes before* your appointment time to avoid rescheduling.\n` +
-    `Kindly carry a photo ID and your insurance card on every visit.\n` +
-    (wasKnown ? '' : `As this is your first visit, our front desk will complete your registration when you arrive.\n`) +
-    `\nReply *CANCEL ${apptNo}* to cancel, or *MENU* for anything else.`;
+    `Please report *15 minutes before* your appointment time at the reception counter.\n` +
+    `Kindly carry a photo ID and any previous medical records.\n\n` +
+    `Reply *CANCEL ${apptNo}* to cancel, or *MENU* for main menu.`;
 
   const interactive = {
     type: 'button',
-    header: { type: 'text', text: '✅ Booking Confirmed' },
+    header: { type: 'text', text: '✅ Appointment Confirmed' },
     body: {
       text:
         `*Reference:* ${apptNo}\n` +
-        `*Token:* ${token}\n` +
+        `*Token:* #${token}\n` +
+        `*UHID:* ${patient.uhid}\n` +
         `*Doctor:* ${ctx.doctorName}\n` +
         `*Time:* ${scheduling.humanDate(ctx.date)} at ${scheduling.to12h(ctx.time)}\n` +
         `*Patient:* ${ctx.patientName}\n\n` +
-        `Your appointment has been booked in the ERP system.`,
+        `Your actual appointment is booked and confirmed in the hospital ERP system.`,
     },
     footer: { text: config.clinic.name },
     action: {
