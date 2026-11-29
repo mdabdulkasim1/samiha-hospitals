@@ -245,7 +245,7 @@ function prune() {
 function store({ kind, refId, doc, waNumber, channel, userId }) {
   prune();
   const token = newToken();
-  const expires = new Date(Date.now() + LINK_DAYS * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+  const expires = new Date(Date.now() + LINK_DAYS * 86400000).toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' });
   const info = db.prepare(
     `INSERT INTO document_shares
        (token, kind, ref_id, doc_no, filename, content, bytes, wa_number, channel, sent_by, expires_at)

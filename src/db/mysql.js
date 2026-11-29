@@ -24,11 +24,14 @@ function getPool() {
     namedPlaceholders: false,
     dateStrings: true,
     decimalNumbers: true,
+    timezone: '+05:30',
   });
 
   // Enable PIPES_AS_CONCAT so SQLite-style string concatenations ('a' || ' ' || 'b') work seamlessly in MySQL
+  // And set session time_zone to India Standard Time (+05:30)
   pool.on('connection', (connection) => {
     connection.query("SET sql_mode = CONCAT(@@sql_mode, ',PIPES_AS_CONCAT')");
+    connection.query("SET time_zone = '+05:30'");
   });
 
   return pool;

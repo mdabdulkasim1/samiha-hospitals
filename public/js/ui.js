@@ -22,12 +22,15 @@
     }
 
     // Datetime with space: 'YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DD HH:MM'
-    // Stored as local clinic wall-clock time in MariaDB/MySQL. Parse as local time.
+    // Stored as India Standard Time (IST, +05:30) in MariaDB/MySQL.
     if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?$/.test(str)) {
       const [datePart, timePart] = str.split(/\s+/);
-      const [y, m, d] = datePart.split('-').map(Number);
+      const isoTime = timePart.length === 5 ? `${timePart}:00` : timePart;
+      const d = new Date(`${datePart}T${isoTime}+05:30`);
+      if (!isNaN(d.getTime())) return d;
+      const [y, m, dNum] = datePart.split('-').map(Number);
       const [hh, mm, ss] = timePart.split(':').map(Number);
-      return new Date(y, m - 1, d, hh, mm, ss || 0);
+      return new Date(y, m - 1, dNum, hh, mm, ss || 0);
     }
 
     // Datetime with T: if it already has Z or explicit timezone offset (e.g. +05:30), parse directly
@@ -36,11 +39,13 @@
         const d = new Date(str);
         return isNaN(d.getTime()) ? null : d;
       }
-      // 'YYYY-MM-DDTHH:MM:SS' without timezone -> parse as local time
+      // 'YYYY-MM-DDTHH:MM:SS' without timezone -> parse as IST (+05:30)
+      const d = new Date(`${str}+05:30`);
+      if (!isNaN(d.getTime())) return d;
       const [datePart, timePart] = str.split('T');
-      const [y, m, d] = datePart.split('-').map(Number);
+      const [y, m, dNum] = datePart.split('-').map(Number);
       const [hh, mm, ss] = timePart.split(':').map(Number);
-      return new Date(y, m - 1, d, hh, mm, ss || 0);
+      return new Date(y, m - 1, dNum, hh, mm, ss || 0);
     }
 
     const d = new Date(str);
@@ -67,11 +72,29 @@
     date(value) {
       const d = parse(value);
       if (!d) return '—';
-      return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+      try {
+        return new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Kolkata',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        }).format(d);
+      } catch (e) {
+        return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+      }
     },
     dateShort(value) {
       const d = parse(value);
-      return d ? `${d.getDate()} ${MONTHS[d.getMonth()]}` : '—';
+      if (!d) return '—';
+      try {
+        return new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Kolkata',
+          day: 'numeric',
+          month: 'short',
+        }).format(d);
+      } catch (e) {
+        return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+      }
     },
     time(value) {
       if (!value) return '—';
@@ -85,14 +108,31 @@
       }
       const d = parse(value);
       if (!d) return '—';
-      let h = d.getHours();
-      const ampm = h >= 12 ? 'PM' : 'AM';
-      h = h % 12 || 12;
-      return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${ampm}`;
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        }).format(d);
+      } catch (e) {
+        let h = d.getHours();
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        h = h % 12 || 12;
+        return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${ampm}`;
+      }
     },
     dateTime(value) {
       const d = parse(value);
-      return d ? `${DAYS[d.getDay()]}, ${UI.date(value)} · ${UI.time(value)}` : '—';
+      if (!d) return '—';
+      try {
+        const weekday = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short' }).format(d);
+        const datePart = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'short', year: 'numeric' }).format(d);
+        const timePart = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).format(d);
+        return `${weekday}, ${datePart} · ${timePart}`;
+      } catch (e) {
+        return `${DAYS[d.getDay()]}, ${UI.date(value)} · ${UI.time(value)}`;
+      }
     },
     ago(value) {
       const d = parse(value);
@@ -104,10 +144,14 @@
       if (hrs < 24) return `${hrs} hr ago`;
       return UI.date(value);
     },
-    /** 'YYYY-MM-DD' for today, in local time. */
+    /** 'YYYY-MM-DD' for today, in clinic time (IST). */
     today() {
-      const d = new Date();
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+      } catch (e) {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      }
     },
     /** '14:30' → '2:30 PM'. */
     to12h(hhmm) {

@@ -65,7 +65,7 @@ router.get('/upcoming', deskRoles, wrap((req, res) => {
   ).all();
 
   // Date constraints: from today onwards or specific diary window
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
   const conditions = [];
   const params = [];
 
@@ -170,8 +170,8 @@ router.get('/upcoming', deskRoles, wrap((req, res) => {
        AND a.status NOT IN ('cancelled', 'no_show')
   `).all(today);
 
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  const next7Days = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.now() + 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const next7Days = new Date(Date.now() + 7 * 86400000).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
   const summary = {
     total: allUpcoming.length,
@@ -367,7 +367,7 @@ router.post('/', deskRoles, wrap((req, res) => {
     const lastName = str(req.body.lastName) || (parts.length > 1 ? parts.slice(1).join(' ') : null);
 
     const uhid = generate('uhid');
-    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const now = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' });
 
     const newPatient = db.prepare(
       `INSERT INTO patients

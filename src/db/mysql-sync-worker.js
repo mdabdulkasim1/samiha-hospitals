@@ -17,9 +17,11 @@ async function getPool() {
     charset: 'utf8mb4',
     dateStrings: true,
     decimalNumbers: true,
+    timezone: '+05:30',
   });
   pool.on('connection', (c) => {
     c.query("SET sql_mode = CONCAT(@@sql_mode, ',PIPES_AS_CONCAT,ANSI_QUOTES')");
+    c.query("SET time_zone = '+05:30'");
   });
   return pool;
 }

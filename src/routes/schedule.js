@@ -26,7 +26,7 @@ const readRoles = requireRole('reception', 'nurse', 'doctor', 'counselor', 'cash
 /** Owner and administrator only — requireRole() with no arguments. */
 const editRoles = requireRole();
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 router.get('/', readRoles, wrap((req, res) => res.json(chart.chart())));
 

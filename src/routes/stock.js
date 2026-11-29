@@ -23,7 +23,7 @@ const readRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', '
 const stockRoles = requireRole('pharmacy');
 
 const round2 = pharmacy.round2;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 // ---------------------------------------------------------------- suppliers
 router.get('/suppliers', readRoles, wrap((req, res) => {
@@ -675,7 +675,7 @@ router.get('/register', readRoles, wrap((req, res) => {
 router.get('/register.xlsx', requireRole('pharmacy'), wrap((req, res) => {
   const { from, to, rows, totals } = registerFor(req);
   const prices = seesPrices(req.user);
-  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+  const stamp = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 16);
 
   const register = xlsx.fromRows('Stock register', rows.map((r) => ({
     Code: r.code,

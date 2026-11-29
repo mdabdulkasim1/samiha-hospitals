@@ -34,7 +34,7 @@
 const { db } = require('../db');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 /**
  * Stock on hand, by batch, as it stood at the end of a given day.

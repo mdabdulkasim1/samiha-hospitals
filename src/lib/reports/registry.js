@@ -27,7 +27,7 @@ const { db } = require('../../db');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const pct = (part, whole) => (whole > 0 ? Math.round((part / whole) * 1000) / 10 : null);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const has = (table) => Boolean(
   db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?").get(table)
 );

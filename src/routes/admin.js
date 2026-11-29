@@ -98,7 +98,7 @@ router.post('/system/test-email', adminOnly, wrap(async (req, res) => {
     to,
     subject: `${config.clinic.name} — test email`,
     text: `This is a test from the ${config.clinic.name} ERP, sent by ${req.user.name} ` +
-      `at ${new Date().toISOString().replace('T', ' ').slice(0, 19)}.\n\n` +
+      `at ${new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' })}.\n\n` +
       `If you received it, password-reset links and backup notices will arrive too.`,
     copyRecovery: false,
   });

@@ -28,7 +28,7 @@ async function create({ kind = 'manual', userId = null, notify = true } = {}) {
   ensureDir();
   const filename = `samiha-${stamp()}.db`;
   const target = path.join(config.backup.dir, filename);
-  const when = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const when = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' });
 
   try {
     // better-sqlite3 exposes SQLite's online backup; it is safe under WAL.

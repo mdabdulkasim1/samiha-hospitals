@@ -26,7 +26,7 @@ const { badRequest, notFound, conflict } = require('../lib/http');
 const book = require('../db/expenseBook');
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const MODES = ['cash', 'card', 'upi', 'netbanking', 'cheque', 'other'];
 

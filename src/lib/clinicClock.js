@@ -28,11 +28,20 @@
  */
 const TZ = process.env.CLINIC_TZ || 'Asia/Kolkata';
 
-/** A Date, or a database stamp, as a Date. A bare stamp is UTC. */
+/** A Date, or a database stamp, as a Date in the clinic's timezone (+05:30). */
 function asDate(value) {
   if (value instanceof Date) return value;
-  const s = String(value);
-  return new Date(s.includes('T') || s.endsWith('Z') ? s : `${s.replace(' ', 'T')}Z`);
+  const s = String(value || '').trim();
+  if (!s) return new Date();
+  if (s.includes('T') && (s.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(s))) {
+    return new Date(s);
+  }
+  // Bare datetime string from MySQL/app (e.g. 'YYYY-MM-DD HH:MM:SS' or 'YYYY-MM-DD')
+  if (/^\d{4}-\d{2}-\d{2}(\s+\d{2}:\d{2}(:\d{2})?)?$/.test(s)) {
+    const iso = s.includes(' ') ? s.replace(' ', 'T') : `${s}T00:00:00`;
+    return new Date(`${iso}+05:30`);
+  }
+  return new Date(s);
 }
 
 /** What the clinic's wall clock reads at that moment: 'YYYY-MM-DD HH:MM:SS'. */
@@ -52,23 +61,15 @@ function minutesOfDay(value = new Date()) {
   return (h * 60) + m;
 }
 
-/** A stamp the database wrote (UTC), as milliseconds. */
+/** A stamp the database wrote (in IST), as milliseconds. */
 const fromStamp = (value) => (value ? asDate(value).getTime() : null);
 
 /**
- * A wall-clock string somebody typed, as milliseconds.
- *
- * '2026-03-10 10:15:00' means a quarter past ten in Melapalayam, so the
- * instant it names is that reading less the clinic's offset from UTC. The
- * offset is measured at that date rather than assumed, so a zone that
- * shifts for summer still lands on the right instant.
+ * A wall-clock string somebody typed (e.g. '2026-03-10 10:15:00'), as milliseconds.
  */
 function fromWall(value) {
   if (!value) return null;
-  const naive = Date.parse(`${String(value).replace(' ', 'T')}Z`);
-  if (Number.isNaN(naive)) return null;
-  const shown = Date.parse(`${wallAt(new Date(naive)).replace(' ', 'T')}Z`);
-  return naive - (shown - naive);
+  return asDate(value).getTime();
 }
 
 module.exports = { TZ, asDate, wallAt, dateKey, clockHHMM, minutesOfDay, fromStamp, fromWall };

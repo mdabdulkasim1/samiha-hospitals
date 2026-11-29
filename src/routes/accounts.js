@@ -35,7 +35,7 @@ const entryRoles = requireRole('cashier', 'counselor');
 /** Who may read it as a whole. */
 const overviewRoles = requireRole('counselor');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 /*

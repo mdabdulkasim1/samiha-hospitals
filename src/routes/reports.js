@@ -8,7 +8,7 @@ const { str, int } = require('../lib/validate');
 const branches = require('../services/branches');
 
 const router = express.Router();
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 /** Role-aware landing dashboard. */
 router.get('/dashboard', requireAuth, wrap((req, res) => {

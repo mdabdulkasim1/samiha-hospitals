@@ -193,7 +193,7 @@ router.post('/orders', requireRole('doctor', 'lab', 'nurse'), wrap((req, res) =>
           // An in-patient's tests are charged to the stay and settled at
           // discharge; an out-patient's wait for the cashier.
           admissionId ? 'billed' : 'pending',
-          admissionId ? new Date().toISOString().slice(0, 19).replace('T', ' ') : null,
+          admissionId ? new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }) : null,
           admissionId ? 'In-patient — charged to the running bill and settled at discharge' : null);
     const orderId = info.lastInsertRowid;
 

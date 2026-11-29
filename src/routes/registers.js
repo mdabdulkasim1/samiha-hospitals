@@ -26,7 +26,7 @@ const { generate } = require('../lib/ids');
 const audit = require('../lib/audit');
 
 const router = express.Router();
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 /*
  * Anybody on the floor may raise a complaint or an incident. That is the

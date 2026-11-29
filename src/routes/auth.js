@@ -140,7 +140,7 @@ router.post('/change-password', auth.requireAuth, wrap(async (req, res) => {
   db.prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(req.user.id, req.sessionToken || '');
 
   const msg = mailer.templates.passwordChanged({
-    name: row.name, when: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    name: row.name, when: new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }),
   });
   // To the clinic's mailbox, like everything else about access: most staff
   // have no address, and the administrator should see that this happened.
@@ -249,7 +249,7 @@ router.post('/reset-password', wrap(async (req, res) => {
   db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
 
   const msg = mailer.templates.passwordChanged({
-    name: user.name, when: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    name: user.name, when: new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }),
   });
   mailer.send({ to: config.mail.recoveryEmail, subject: msg.subject, text: msg.text })
     .catch((err) => console.error('[mail]', err.message));

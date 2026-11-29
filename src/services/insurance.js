@@ -3,7 +3,7 @@ const { db } = require('../db');
 const { conflict, badRequest } = require('../lib/http');
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
 /**
  * Insurance / TPA rules.
