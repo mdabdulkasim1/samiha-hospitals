@@ -468,7 +468,8 @@ router.get('/catalogue', wrap((req, res) => {
       // The range travels with the test: the rate card is where the clinic
       // reviews and corrects it.
       `SELECT id, code, name, bill_group, price, 0 AS tax_pct, 'test' AS kind, category,
-              component_of, active, unit, ref_low, ref_high, ref_text, ${DIRECTORY}
+              component_of, active, unit, ref_low, ref_high, ref_text,
+              result_kind, discipline, method, sample_type, ref_verified_at, ${DIRECTORY}
          FROM lab_tests ${all ? '' : `WHERE active = 1 AND ${SELLABLE}`}`
     ).all(),
   ];

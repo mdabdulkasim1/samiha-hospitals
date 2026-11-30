@@ -334,11 +334,24 @@
   }
 
   /** The range as it reads on a report, or an invitation to set one. */
+  /**
+   * What the rate card says about a test's reference interval.
+   *
+   * "Not set" used to appear against four hundred tests, which is how a
+   * real gap gets lost: a chest X-ray, a culture and a biopsy have no
+   * lower and upper limit and never will, so asking the clinic to fill one
+   * in was asking for something that does not exist. A test that reports
+   * in words says so; one that reports an answer shows the answer it
+   * expects; and "not set" is kept for what it was always supposed to
+   * mean — a number with nothing to measure it against.
+   */
   function rangeLabel(i) {
     if (i.ref_text) return i.ref_text.length > 38 ? `${i.ref_text.slice(0, 36)}…` : i.ref_text;
     if (i.ref_low != null && i.ref_high != null) return `${i.ref_low} – ${i.ref_high} ${i.unit || ''}`.trim();
     if (i.ref_low != null) return `> ${i.ref_low} ${i.unit || ''}`.trim();
     if (i.ref_high != null) return `< ${i.ref_high} ${i.unit || ''}`.trim();
+    if (i.result_kind === 'descriptive') return 'reported in words';
+    if (i.result_kind === 'qualitative') return 'reported as an answer';
     return 'not set';
   }
 
@@ -369,6 +382,14 @@
             intervals. Your laboratory verifies them against its own analysers and methods, and
             the pathologist in charge authorises them — a range you set here is never overwritten
             by an update.</div>
+          ${item.result_kind && item.result_kind !== 'numeric' ? `<div class="alert warn">
+            <b>This test is reported ${item.result_kind === 'descriptive'
+    ? 'in words' : 'as an answer, not a number'}.</b>
+            ${item.result_kind === 'descriptive'
+    ? 'Findings, a description or an opinion — a scan, a culture, a biopsy, a smear. '
+      + 'There is no lower and upper limit to set, and nothing is flagged against one.'
+    : 'Negative or positive, reactive or non-reactive. Put the expected answer in '
+      + '"Printed on the report"; leave the two boxes above empty.'}</div>` : ''}
           ${UI.field({ name: 'unit', label: 'Unit', value: item.unit || '',
             placeholder: 'g/dL, mg/dL, %…' })}
           <div class="grid c2">

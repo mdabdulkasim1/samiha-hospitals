@@ -597,6 +597,13 @@ function sync({ quiet = false } = {}) {
    */
   require('./serviceDirectory').sync(db, { quiet });
 
+  /*
+   * Units, reference intervals and what kind of result each test gives.
+   * After the catalogue, because it fills in what the catalogue has just
+   * put there, and never over anything the clinic has set itself.
+   */
+  require('./labIntervals').sync(db, { quiet });
+
   if (!quiet && (added.departments || added.services || added.tests
       || tariff.updated || tariff.kept.length || fees)) {
     const bits = [];

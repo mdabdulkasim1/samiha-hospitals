@@ -447,23 +447,122 @@
     const line = (i, indent) => {
       const flag = String(i.abnormal_flag || '').toLowerCase();
       const cls = flag === 'high' || flag === 'critical' ? 'lr-high' : (flag === 'low' ? 'lr-low' : '');
+      /*
+       * How it was measured, under the name of the test.
+       *
+       * A result means something different depending on the method — an
+       * HbA1c by HPLC and one by immunoassay are not interchangeable, and
+       * an estimated figure is not a measured one. Every laboratory report
+       * worth reading prints it, in small grey type where it does not
+       * compete with the figure.
+       */
       return `<tr>
-        <td class="lr-test"${indent ? ' style="padding-left:14px;font-weight:400"' : ''}>${UI.esc(i.test_name)}</td>
+        <td class="lr-test"${indent ? ' style="padding-left:14px;font-weight:400"' : ''}>${
+  UI.esc(i.test_name)}${i.method ? `<div class="lr-method">${UI.esc(i.method)}</div>` : ''}</td>
         <td class="num lr-val ${cls}">${UI.esc(i.result_value || '—')}</td>
         <td>${UI.esc(i.unit || '')}</td>
         <td>${UI.esc(i.ref_range || '')}</td>
         <td class="num ${cls}" style="font-weight:700">${
-          flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
+  flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
       </tr>`;
     };
 
     return measured.filter((i) => !i.parent_item_id).map((i) => {
       const under = kids.get(i.id) || [];
       if (!under.length) return line(i, false);
-      return `<tr><td class="lr-test" colspan="5"
-          style="padding-top:7px;border-bottom:1px solid #E4EAED">${UI.esc(i.test_name)}</td></tr>`
+      /*
+       * A panel that was measured itself keeps its figure.
+       *
+       * Most panels are only containers — a liver function test is the
+       * eight results underneath it — and those print as a heading. An
+       * HbA1c is not: it is a percentage in its own right that happens to
+       * carry a derived average glucose beneath it, and rendering it as a
+       * bare heading dropped the one number the test was ordered for.
+       */
+      if (i.result_value) return line(i, false) + under.map((k) => line(k, true)).join('');
+      return `<tr><td class="lr-panel" colspan="5">${UI.esc(i.test_name)}</td></tr>`
         + under.map((k) => line(k, true)).join('');
     }).join('');
+  }
+
+  /**
+   * The report, discipline by discipline.
+   *
+   * A laboratory report is read in sections — the biochemistry together,
+   * the serology together — because that is how the bench works and how a
+   * doctor scans it. One undivided table of thirty rows from four
+   * different departments is the hardest version of this page to read, and
+   * it is what the clinic was printing.
+   */
+  const DISCIPLINE_ORDER = ['Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+    'Clinical Pathology', 'Microbiology', 'Molecular Biology', 'Histopathology & Cytology',
+    'Cardiology', 'Radiology'];
+
+  function printSections(measured) {
+    const parentOf = new Map(measured.map((i) => [i.id, i]));
+    const head = (i) => (i.parent_item_id ? parentOf.get(i.parent_item_id) || i : i);
+
+    const groups = new Map();
+    for (const i of measured) {
+      const key = head(i).discipline || 'Laboratory';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+    }
+    const order = [...groups.keys()].sort((a, b) => {
+      const ia = DISCIPLINE_ORDER.indexOf(a);
+      const ib = DISCIPLINE_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+
+    return order.map((name) => {
+      const rows = groups.get(name);
+      // What was drawn, said once per section rather than against every line.
+      const samples = [...new Set(rows.map((i) => i.sample_type).filter(Boolean))];
+      return `
+        <div class="lr-sec">
+          <h3>${UI.esc(name)}</h3>
+          <table class="lr-tbl">
+            <colgroup><col class="c-test"><col class="c-val"><col class="c-unit">
+              <col class="c-ref"><col class="c-flag"></colgroup>
+            <thead><tr><th>Test description</th><th class="num">Observed value</th>
+              <th>Unit</th><th>Biological reference interval</th><th class="num">Flag</th></tr></thead>
+            <tbody>${printRows(rows)}</tbody>
+          </table>
+          ${samples.length ? `<div class="lr-sample"><b>Sample type:</b> ${
+  UI.esc(samples.join(', '))}</div>` : ''}
+        </div>`;
+    }).join('');
+  }
+
+  /**
+   * What the result means, for the tests that carry it.
+   *
+   * Printed only where something was actually reported against that test,
+   * and only once per test however many lines it put on the sheet — a
+   * paragraph on every analyte would bury the figures it is there to
+   * explain. The low and high notes print whichever way the result went,
+   * because a patient reading their own report wants to know what the
+   * flag beside their number means.
+   */
+  function printNotes(measured) {
+    const seen = new Set();
+    const blocks = [];
+    for (const i of measured) {
+      if (!i.result_value || seen.has(i.test_id)) continue;
+      if (!i.interpretation && !i.low_note && !i.high_note) continue;
+      seen.add(i.test_id);
+      const flag = String(i.abnormal_flag || '').toLowerCase();
+      blocks.push(`
+        <div class="lr-note">
+          <div class="lr-note-h">${UI.esc(i.test_name)} — interpretation</div>
+          ${i.interpretation ? `<p>${UI.esc(i.interpretation)}</p>` : ''}
+          ${i.low_note ? `<p${flag === 'low' ? ' class="strong"' : ''}><b>Low values:</b> ${
+  UI.esc(i.low_note)}</p>` : ''}
+          ${i.high_note ? `<p${flag === 'high' || flag === 'critical' ? ' class="strong"' : ''}>
+            <b>High values:</b> ${UI.esc(i.high_note)}</p>` : ''}
+        </div>`);
+    }
+    return blocks.join('');
   }
 
   /*
@@ -815,6 +914,32 @@
           margin: 0 0 3px; font-size: 10px; letter-spacing: 1.4px; text-transform: uppercase;
           color: #176B7C; border-bottom: 1px solid #E4EAED; padding-bottom: 2px; font-weight: 700;
         }
+        /* One section per discipline, the way a laboratory report is read. */
+        .lr-sec { margin-top: 10px; page-break-inside: avoid; }
+        .lr-sec h3 {
+          margin: 0 0 2px; font-size: 9.6px; letter-spacing: 1.2px; text-transform: uppercase;
+          color: #9E1B34; font-weight: 700; text-align: center;
+          border-bottom: 1px solid #C9D4D9; padding-bottom: 2px;
+        }
+        /* A panel's own line, with its parameters indented beneath it. */
+        .lr-panel {
+          font-weight: 700; padding-top: 6px; text-decoration: underline;
+          border-bottom: 1px solid #E4EAED;
+        }
+        /* How it was measured: present, but never competing with the figure. */
+        .lr-method { font-size: 7.2px; color: #8A979E; font-weight: 400; letter-spacing: .2px; }
+        .lr-sample { font-size: 7.6px; color: #4A5A62; margin-top: 2px; }
+        .lr-note { margin-top: 9px; page-break-inside: avoid; }
+        .lr-note-h {
+          font-size: 8px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+          color: #176B7C; margin-bottom: 2px;
+        }
+        .lr-note p { margin: 0 0 2px; font-size: 7.8px; line-height: 1.4; color: #3A4A52; }
+        .lr-note p.strong { color: #111; font-weight: 600; }
+        .lr-end {
+          text-align: center; font-size: 8px; letter-spacing: 1.2px; color: #8A979E;
+          margin: 12px 0 2px;
+        }
       </style>
       <div class="sheet">
         ${UI.sheetHead(title)}
@@ -834,16 +959,12 @@
             <div class="v">${UI.esc(UI.dateTime(o.reported_at || o.ordered_at))}</div></div>
           <div><div class="k">Order</div><div class="v">${UI.esc(o.order_no)}</div></div>
           <div><div class="k">Referred by</div><div class="v">${
-            UI.esc(o.doctor_name || o.doctor_code || '—')}</div></div>
+  UI.esc(o.doctor_name || o.doctor_code
+    || (o.referred_by === 'external' ? o.referrer_name || 'Outside referral'
+      : o.referred_by === 'self' ? 'Self' : '—'))}</div></div>
         </div>
 
-        ${measured.length ? `<table class="lr-tbl">
-          <colgroup><col class="c-test"><col class="c-val"><col class="c-unit">
-            <col class="c-ref"><col class="c-flag"></colgroup>
-          <thead><tr><th>Investigation</th><th class="num">Result</th>
-            <th>Unit</th><th>Reference range</th><th class="num">Flag</th></tr></thead>
-          <tbody>${printRows(measured)}</tbody>
-        </table>` : ''}
+        ${measured.length ? printSections(measured) : ''}
 
         ${scans.map((i) => `<div class="lr-scan">
           <h3>${UI.esc(i.test_name)}</h3>
@@ -860,6 +981,10 @@
         </div>` : ''}
         ${o.clinical_notes ? `<div class="block"><div class="k">Clinical notes</div>
           <p>${UI.esc(o.clinical_notes)}</p></div>` : ''}
+
+        ${printNotes(measured)}
+
+        <div class="lr-end">— End of report —</div>
 
         <div class="stamp-row">
           <div class="stamp"><div class="box"></div>

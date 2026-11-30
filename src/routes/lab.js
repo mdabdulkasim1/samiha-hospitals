@@ -466,7 +466,7 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
    */
   const order = db.prepare(
     `SELECT o.*, p.uhid, p.first_name, p.last_name, p.age_years, p.gender, p.phone,
-            p.aadhaar_number,
+            p.aadhaar_number, o.referred_by, o.referrer_name,
             u.name AS doctor_name, dp.doctor_code
        FROM lab_orders o
        JOIN patients p ON p.id = o.patient_id
@@ -483,7 +483,8 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
   // An X-ray or a scan is a narrative, not a number, and the printed report has
   // to know which it is holding.
   order.items = db.prepare(
-    `SELECT i.*, t.category, t.sample_type,
+    `SELECT i.*, t.category, t.sample_type, t.discipline, t.method, t.result_kind,
+            t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
             ru.name AS result_by_name, vu.name AS verified_by_name
        FROM lab_order_items i
        LEFT JOIN lab_tests t ON t.id = i.test_id

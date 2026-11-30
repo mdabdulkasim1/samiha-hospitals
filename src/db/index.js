@@ -629,6 +629,42 @@ function migrate() {
   ensureColumn('lab_orders', 'referred_by', "TEXT");
   ensureColumn('lab_orders', 'referrer_name', 'TEXT');
 
+  /*
+   * What a result looks like, and what the report has to say about it.
+   *
+   * Until now every test was treated as a number with a range, and the rate
+   * card showed "not set" against the four hundred that are not: a chest
+   * X-ray, a culture, a biopsy and a dengue card have no lower and upper
+   * limit and never will. Reading all of those as gaps buried the ones that
+   * really were gaps — the hundred-odd hormones and enzymes with no
+   * interval against them, which is where a wrong result goes unflagged.
+   *
+   *   numeric      a figure, flagged against an interval
+   *   qualitative  reactive / non-reactive, positive / negative, a titre
+   *   descriptive  findings in words: imaging, histopathology, a smear
+   *
+   * The rest is what a laboratory report carries beyond the figure itself,
+   * and what the clinic's own reports were missing against the reports its
+   * patients bring in from elsewhere: which discipline the test belongs to,
+   * how it was measured, what the result means, and what a low or a high
+   * one suggests.
+   */
+  ensureColumn('lab_tests', 'result_kind', "TEXT NOT NULL DEFAULT 'numeric'");
+  ensureColumn('lab_tests', 'discipline', 'TEXT');
+  ensureColumn('lab_tests', 'method', 'TEXT');
+  ensureColumn('lab_tests', 'interpretation', 'TEXT');
+  ensureColumn('lab_tests', 'low_note', 'TEXT');
+  ensureColumn('lab_tests', 'high_note', 'TEXT');
+  /*
+   * Who last checked the interval and when — the record NABH asks for.
+   * A laboratory verifies the intervals it reports against its own
+   * analysers and methods and has the pathologist in charge authorise
+   * them; the figures this system ships are a starting point, and the
+   * difference between "shipped" and "ours" has to be visible.
+   */
+  ensureColumn('lab_tests', 'ref_verified_at', 'TEXT');
+  ensureColumn('lab_tests', 'ref_verified_by', 'INTEGER REFERENCES users(id)');
+
   ensureColumn('users', 'password_set_at', 'TEXT');
   ensureColumn('users', 'password_set_by', 'INTEGER REFERENCES users(id)');
   ensureColumn('lab_tests', 'component_of', 'TEXT');
