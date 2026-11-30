@@ -205,7 +205,7 @@
          * no file, no clinic invoice — just a bill settled at the counter.
          */
         async counter() {
-          const drugs = await API.get('/api/pharmacy/drugs?limit=400');
+          const drugs = await API.get('/api/pharmacy/drugs?limit=all');
           const cart = [];
           // The discount in rupees, however it was entered — the percentage is
           // a way of typing it, not a thing the bill records.
@@ -396,7 +396,7 @@
               const q = e.target.value.trim().toLowerCase();
               const host = body.querySelector('#cs-results');
               if (q.length < 2) return void (host.innerHTML = '');
-              const hits = drugs.filter((d) => `${d.name} ${d.generic_name || ''} ${d.mfr || ''} ${d.code}`.toLowerCase().includes(q))
+              const hits = drugs.filter((d) => `${d.name} ${d.combo || ''} ${d.generic_name || ''} ${d.mfr || ''} ${d.code}`.toLowerCase().includes(q))
                 .slice(0, 8);
               host.innerHTML = hits.length ? hits.map((d) => `
                 <button type="button" class="btn ghost sm block mb" data-add="${d.id}"
@@ -606,19 +606,23 @@
         async formulary() {
           if (isSalesRole) return tabs.queue();
           body.innerHTML = `<div class="card">
-            <div class="card-head"><h3>Drug formulary</h3>
+            <div class="card-head"><h3>Drug formulary <span id="formulary-count" class="muted small" style="font-weight:normal;font-size:13px;margin-left:6px"></span></h3>
               <input type="search" id="dq" placeholder="Search medicines…" style="max-width:260px">
               ${APP.can(['pharmacy']) ? '<button class="btn ghost sm" id="add-drug">+ Add medicine</button>' : ''}</div>
             <div class="card-body tight" id="d-list">${UI.loading()}</div></div>`;
           let _drugCache = [];
           const load = async () => {
-            const drugs = await API.get('/api/pharmacy/drugs' + API.qs({ q: body.querySelector('#dq').value.trim(), limit: 200 }));
+            const q = body.querySelector('#dq').value.trim();
+            const drugs = await API.get('/api/pharmacy/drugs' + API.qs({ q, limit: 'all' }));
             _drugCache = drugs;
+            const countEl = body.querySelector('#formulary-count');
+            if (countEl) countEl.textContent = `(${drugs.length} medicine${drugs.length === 1 ? '' : 's'})`;
             const canEdit = APP.can(['pharmacy']);
             body.querySelector('#d-list').innerHTML = UI.table([
               { label: 'Code', render: (d) => `<code>${UI.esc(d.code)}</code>` },
               { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
-                `<div class="muted small">${UI.esc(d.generic_name || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary, #008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
+                `<div class="muted small">${UI.esc(d.combo || d.generic_name || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary, #008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
+              { label: 'Combo', render: (d) => (d.combo || d.generic_name) ? `<span style="font-size:12px;font-weight:600;color:#1e293b">${UI.esc(d.combo || d.generic_name)}</span>` : '<span class="muted">—</span>' },
               { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
               { label: 'Form & Pack', render: (d) => {
                 const upp = Math.max(1, Number(d.units_per_pack) || 1);
@@ -1377,7 +1381,7 @@
   }
 
   function openReceive() {
-    API.get('/api/pharmacy/drugs?limit=300').then((drugs) => {
+    API.get('/api/pharmacy/drugs?limit=all').then((drugs) => {
       UI.modal({
         title: 'Receive stock',
         body: `<form id="rc-form">
@@ -1451,8 +1455,11 @@
           ${UI.field({ name: 'code', label: 'Code', required: true, value: drug.code || '' })}
           ${UI.field({ name: 'name', label: 'Brand name', required: true, value: drug.name || '' })}
         </div>
-        <div class="grid c3">
-          ${UI.field({ name: 'genericName', label: 'Generic name', value: drug.generic_name || '' })}
+        <div class="grid c2">
+          ${UI.field({ name: 'combo', label: 'Combo / Combination', value: drug.combo || drug.generic_name || '', placeholder: 'e.g. AMOXICILLIN + CLAVULANATE' })}
+          ${UI.field({ name: 'genericName', label: 'Generic name', value: drug.generic_name || drug.combo || '' })}
+        </div>
+        <div class="grid c2">
           ${UI.field({ name: 'form', label: 'Form', value: drug.form || '', options: ['','tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','solution','suspension','spray','patch','suppository','lotion','other'] })}
           ${UI.field({ name: 'strength', label: 'Strength', value: drug.strength || '' })}
         </div>
@@ -1521,8 +1528,11 @@
           ${UI.field({ name: 'code', label: 'Code', required: true })}
           ${UI.field({ name: 'name', label: 'Brand name', required: true })}
         </div>
-        <div class="grid c3">
+        <div class="grid c2">
+          ${UI.field({ name: 'combo', label: 'Combo / Combination', placeholder: 'e.g. AMOXICILLIN + CLAVULANATE' })}
           ${UI.field({ name: 'genericName', label: 'Generic name' })}
+        </div>
+        <div class="grid c2">
           ${UI.field({ name: 'form', label: 'Form', options: ['tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','suspension','other'] })}
           ${UI.field({ name: 'strength', label: 'Strength' })}
         </div>

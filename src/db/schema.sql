@@ -494,8 +494,10 @@ CREATE TABLE IF NOT EXISTS drugs (
   code           TEXT NOT NULL UNIQUE,
   name           TEXT NOT NULL,
   generic_name   TEXT,
+  combo          TEXT,
   form           TEXT,          -- tablet / syrup / injection ...
   strength       TEXT,
+  mfr            TEXT,
   manufacturer   TEXT,
   hsn            TEXT,
   tax_pct        REAL NOT NULL DEFAULT 12,

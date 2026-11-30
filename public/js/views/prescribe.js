@@ -139,7 +139,7 @@
    * medicines into the pharmacy queue) and an appointmentId.
    */
   async function open(patient, context = {}) {
-    const drugs = await API.get('/api/pharmacy/drugs?limit=500');
+    const drugs = await API.get('/api/pharmacy/drugs?limit=all');
 
     /*
      * Correcting a prescription already written.

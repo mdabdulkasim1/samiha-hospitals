@@ -553,7 +553,7 @@
   async function openGrn(onDone) {
     const [suppliers, drugs] = await Promise.all([
       API.get('/api/stock/suppliers'),
-      API.get('/api/pharmacy/drugs?limit=400'),
+      API.get('/api/pharmacy/drugs?limit=all'),
     ]);
     if (!suppliers.filter((s) => s.active).length) {
       UI.warn('Add a supplier first — every delivery is booked against one.');

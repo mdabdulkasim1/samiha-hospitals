@@ -642,7 +642,7 @@
   async function renderConsult(el, visitId) {
     const [visit, drugs, tests] = await Promise.all([
       API.get(`/api/visits/${visitId}`),
-      API.get('/api/pharmacy/drugs?limit=300'),
+      API.get('/api/pharmacy/drugs?limit=all'),
       API.get('/api/masters/lab-tests'),
     ]);
     const c = visit.consultation;

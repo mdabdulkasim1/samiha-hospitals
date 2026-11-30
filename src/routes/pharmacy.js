@@ -20,7 +20,10 @@ const rxRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', 're
 // -------------------------------------------------------------- drug master
 router.get('/drugs', rxRoles, wrap((req, res) => {
   const q = str(req.query.q, '');
-  const { limit, offset } = paging(req.query, 50);
+  const wantAll = req.query.limit === 'all' || req.query.all === '1' || req.query.all === 'true';
+  const { limit, offset } = wantAll
+    ? { limit: 10000, offset: 0 }
+    : paging(req.query, 1000, 10000);
   const like = `%${q}%`;
   const rows = db.prepare(
     `SELECT d.*,
@@ -29,9 +32,9 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
             (SELECT MIN(b.expiry_date) FROM drug_batches b
               WHERE b.drug_id = d.id AND b.qty_available > 0 AND date(b.expiry_date) >= date('now')) AS next_expiry
        FROM drugs d
-      WHERE d.active = 1 AND (d.name LIKE ? OR d.generic_name LIKE ? OR d.code LIKE ? OR COALESCE(d.mfr,'') LIKE ? OR COALESCE(d.manufacturer,'') LIKE ? OR COALESCE(d.hsn,'') LIKE ?)
+      WHERE d.active = 1 AND (d.name LIKE ? OR d.generic_name LIKE ? OR COALESCE(d.combo,'') LIKE ? OR d.code LIKE ? OR COALESCE(d.mfr,'') LIKE ? OR COALESCE(d.manufacturer,'') LIKE ? OR COALESCE(d.hsn,'') LIKE ?)
       ORDER BY d.name LIMIT ? OFFSET ?`
-  ).all(like, like, like, like, like, like, limit, offset);
+  ).all(like, like, like, like, like, like, like, limit, offset);
 
   /*
    * What each medicine will actually be charged at, and out of which batches.
@@ -88,11 +91,13 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
 router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
   const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form, req.body.packSize);
+  const combo = str(req.body.combo, '');
+  const genericName = str(req.body.genericName, '') || combo;
   const info = db.prepare(
-    `INSERT INTO drugs (code, name, generic_name, form, strength, mfr, manufacturer, hsn, tax_pct, mrp,
+    `INSERT INTO drugs (code, name, generic_name, combo, form, strength, mfr, manufacturer, hsn, tax_pct, mrp,
                         purchase_price, reorder_level, schedule_type, pack_size, units_per_pack)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(str(req.body.code).toUpperCase(), str(req.body.name), str(req.body.genericName), str(req.body.form),
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(str(req.body.code).toUpperCase(), str(req.body.name), genericName, combo, str(req.body.form),
         str(req.body.strength), str(req.body.mfr), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
         num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType),
         str(req.body.packSize), upp);
@@ -106,10 +111,15 @@ router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
   if (!drug) throw notFound('Drug not found');
 
   const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form || drug.form, req.body.packSize || drug.pack_size);
+  const combo = req.body.combo !== undefined ? str(req.body.combo, '') : (drug.combo || '');
+  let genericName = req.body.genericName !== undefined ? str(req.body.genericName, '') : (drug.generic_name || '');
+  if (!genericName && combo) genericName = combo;
+
   const fields = {
     code: str(req.body.code, drug.code).toUpperCase(),
     name: str(req.body.name, drug.name),
-    generic_name: str(req.body.genericName, drug.generic_name),
+    generic_name: genericName,
+    combo: combo || genericName,
     form: str(req.body.form, drug.form),
     strength: str(req.body.strength, drug.strength),
     mfr: str(req.body.mfr, drug.mfr),
@@ -127,12 +137,12 @@ router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
   };
 
   db.prepare(
-    `UPDATE drugs SET code = ?, name = ?, generic_name = ?, form = ?, strength = ?,
+    `UPDATE drugs SET code = ?, name = ?, generic_name = ?, combo = ?, form = ?, strength = ?,
             mfr = ?, manufacturer = ?, hsn = ?, tax_pct = ?, mrp = ?,
             purchase_price = ?, reorder_level = ?, schedule_type = ?,
             pack_size = ?, units_per_pack = ?, category = ?, barcode = ?
       WHERE id = ?`
-  ).run(fields.code, fields.name, fields.generic_name, fields.form, fields.strength,
+  ).run(fields.code, fields.name, fields.generic_name, fields.combo, fields.form, fields.strength,
         fields.mfr, fields.manufacturer, fields.hsn, fields.tax_pct, fields.mrp,
         fields.purchase_price, fields.reorder_level, fields.schedule_type,
         fields.pack_size, fields.units_per_pack, fields.category, fields.barcode, id);

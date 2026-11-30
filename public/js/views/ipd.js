@@ -505,7 +505,7 @@
     async (v) => { await API.post(`/api/ipd/admissions/${id}/vitals`, v); UI.ok('Vitals recorded.'); });
 
   async function openMedOrder(id) {
-    const drugs = await API.get('/api/pharmacy/drugs?limit=300');
+    const drugs = await API.get('/api/pharmacy/drugs?limit=all');
     simpleForm('Order a medicine',
       UI.field({ name: 'drugId', label: 'Medicine',
         options: [{ value: '', label: '— free text —' }].concat(drugs.map((d) => ({ value: d.id, label: `${d.name} ${d.strength || ''}` }))) }) +

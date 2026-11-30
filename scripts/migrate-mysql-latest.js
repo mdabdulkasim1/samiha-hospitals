@@ -384,6 +384,7 @@ async function run() {
       ['drugs', 'pack_size', 'VARCHAR(100) NULL'],
       ['drugs', 'units_per_pack', 'INT NOT NULL DEFAULT 1'],
       ['drugs', 'unit_rate', 'DECIMAL(12,2) NOT NULL DEFAULT 0.00'],
+      ['drugs', 'combo', 'TEXT NULL'],
 
       ['drug_batches', 'barcode', 'VARCHAR(100) NULL'],
 
