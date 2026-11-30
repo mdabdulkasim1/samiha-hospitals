@@ -64,9 +64,16 @@
         { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b><div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
         { label: 'Source', render: (o) => UI.esc(o.ip_no || o.visit_no || '—') },
         { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-        { label: 'Ordered by', render: (o) => o.doctor_code
+        /*
+          * Who sent the patient. Usually one of our doctors; for somebody who
+          * walked in for a health package it is themselves, and printing the
+          * member of staff who keyed it in instead would read as though
+          * reception had ordered the tests.
+          */
+        { label: 'Ordered by', render: (o) => (o.doctor_code
           ? `<code>${UI.esc(o.doctor_code)}</code><div class="muted small">${UI.esc(o.doctor_name || '')}</div>`
-          : UI.esc(o.doctor_name || '—') },
+          : (o.doctor_name ? UI.esc(o.doctor_name)
+            : `<span class="muted">${UI.esc(o.referral || '—')}</span>`)) },
         { label: 'Status', render: (o) => UI.statusBadge(o.status) },
         { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
         ...(APP.seesPrices() ? [{ label: 'Amount', num: true, render: (o) => UI.money(o.total_price) }] : []),
@@ -88,7 +95,8 @@
             { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>` +
               `<div class="muted small">${UI.esc(o.uhid)}</div>` },
             { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-            { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || '—') },
+            { label: 'Ordered by', render: (o) =>
+              UI.esc(o.doctor_code || o.doctor_name || o.referral || '—') },
             { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
             { label: '', render: () => UI.badge('Awaiting payment', 'warn') },
           ], waiting, {})}</div></div>`;
@@ -156,7 +164,7 @@
           `<div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${
             UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>` },
         { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-        { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || '—') },
+        { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || o.referral || '—') },
         { label: 'Reported', render: (o) => UI.esc(UI.dateTime(o.reported_at || o.ordered_at)) },
         { label: '', render: (o) =>
           `<button class="btn ghost sm" data-print="${o.id}">Print report</button>` },

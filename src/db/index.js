@@ -615,6 +615,20 @@ function migrate() {
       .run(RATED, new Date().toISOString());
   }
 
+  /*
+   * Who sent the patient for the test.
+   *
+   * Until now every diagnostic order came from a doctor in this building,
+   * so the ordering doctor was the whole answer. A patient can now walk in
+   * off the street and ask for a health package without seeing anybody —
+   * reception registers them, the counter bills it, the bench runs it — and
+   * that order has no doctor at all. "Self" is then the honest answer, and
+   * an outside doctor's name is worth keeping because the report goes back
+   * to them and because the clinic wants to know who refers to it.
+   */
+  ensureColumn('lab_orders', 'referred_by', "TEXT");
+  ensureColumn('lab_orders', 'referrer_name', 'TEXT');
+
   ensureColumn('users', 'password_set_at', 'TEXT');
   ensureColumn('users', 'password_set_by', 'INTEGER REFERENCES users(id)');
   ensureColumn('lab_tests', 'component_of', 'TEXT');

@@ -75,6 +75,19 @@ function recalc(invoiceId) {
     ).run(invoiceId).changes;
 
     /*
+     * And the walk-in, who came the other way round.
+     *
+     * A patient who asks the counter for a health package has no doctor
+     * and no order — the cashier bills the package and that is the whole
+     * of their paperwork so far. Without this the money would be taken
+     * and the bench would never hear of them. Raising it here, off the
+     * settled bill, means every road to a paid diagnostic ends at the
+     * same place: an order the laboratory can see.
+     */
+    try { require('./labOrders').fromPaidInvoice(invoiceId); }
+    catch (err) { console.error('[billing] could not raise the lab order:', err.message); }
+
+    /*
      * And the patient walks from the counter to the bench. Only forward, and
      * only from the two lanes that sit before the lab — settling a bill weeks
      * later must not drag a finished visit back onto the board.

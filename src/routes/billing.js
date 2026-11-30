@@ -156,7 +156,7 @@ router.get('/pending', deskRoles, wrap((req, res) => {
 router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
   const rows = db.prepare(
     `SELECT o.id, o.order_no, o.priority, o.ordered_at, o.clinical_notes, o.billing_status,
-            o.invoice_id, o.visit_id, o.patient_id,
+            o.invoice_id, o.visit_id, o.patient_id, o.referred_by, o.referrer_name,
             p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
             p.age_years, p.gender, p.phone,
             u.name AS doctor_name, dp.doctor_code, v.visit_no,
@@ -193,6 +193,10 @@ router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
     r.items = itemsOf.all(r.id);
     r.unpriced = r.items.filter((it) => !(it.price > 0) && !(it.suggested_price > 0)).length;
     r.total = billing.round2(r.items.reduce((t, it) => t + Number(it.price || it.suggested_price || 0), 0));
+    // Who sent them, for an order that has no ordering doctor at all.
+    r.referral = r.doctor_name
+      || (r.referred_by === 'external' ? r.referrer_name || 'Outside referral'
+        : r.referred_by === 'self' ? 'Self — walked in' : null);
   }
   res.json({ rows, count: rows.length });
 }));
@@ -446,7 +450,7 @@ router.post('/invoices/:id/items', cashRoles, wrap((req, res) => {
    */
   const refType = str(req.body.refType, 'service');
   const refId = int(req.body.refId) || null;
-  if (refId && ['service', 'lab'].includes(refType) && !money(req.body.unitPrice)) {
+  if (refId && ['service', 'test'].includes(refType) && !money(req.body.unitPrice)) {
     const table = refType === 'service' ? 'services' : 'lab_tests';
     const item = db.prepare(
       `SELECT name, price, rate_set_at FROM ${table} WHERE id = ?`).get(refId);

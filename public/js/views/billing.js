@@ -143,7 +143,9 @@
             { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
               `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}${
                 UI.esc((r.gender || '').charAt(0).toUpperCase())}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
-            { label: 'Ordered by', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
+            // A walk-in has no ordering doctor; "Self" is the honest answer.
+            { label: 'Ordered by', render: (r) =>
+              UI.esc(r.doctor_code || r.doctor_name || r.referral || '—') },
             { label: 'Tests', render: (r) => `<div class="small">${
               UI.esc(r.items.map((i) => i.test_name).join(', '))}</div>` },
             { label: 'Ordered', render: (r) => UI.esc(UI.ago(r.ordered_at)) },
@@ -623,7 +625,7 @@
         const inv = await API.post('/api/billing/invoices', { patientId: patient.id, kind: 'opd' });
         for (const l of draft) {
           await API.post(`/api/billing/invoices/${inv.id}/items`, {
-            refType: l.kind === 'test' ? 'lab' : 'service', refId: l.id,
+            refType: l.kind === 'test' ? 'test' : 'service', refId: l.id,
             description: l.name, qty: l.qty, unitPrice: l.price, taxPct: l.taxPct,
           });
         }
@@ -774,7 +776,7 @@
           note: 'Rates are the ones set under Services &amp; Rates. To change one, change it there.',
           async onAdd(item) {
             await API.post(`/api/billing/invoices/${inv.id}/items`, {
-              refType: item.kind === 'test' ? 'lab' : 'service',
+              refType: item.kind === 'test' ? 'test' : 'service',
               refId: item.id, description: item.name, qty: 1,
               unitPrice: item.price, taxPct: item.taxPct,
             });
@@ -855,7 +857,7 @@
     return BillingTools.quickAdd(host, {
       async onAdd(item) {
         await API.post(`/api/billing/invoices/${inv.id}/items`, {
-          refType: item.kind === 'test' ? 'lab' : 'service',
+          refType: item.kind === 'test' ? 'test' : 'service',
           refId: item.id, description: item.name, qty: 1,
           unitPrice: item.price, taxPct: item.taxPct,
         });
