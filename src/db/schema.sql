@@ -501,6 +501,8 @@ CREATE TABLE IF NOT EXISTS drugs (
   tax_pct        REAL NOT NULL DEFAULT 12,
   mrp            REAL NOT NULL DEFAULT 0,
   purchase_price REAL NOT NULL DEFAULT 0,
+  pack_size      TEXT,
+  units_per_pack INTEGER NOT NULL DEFAULT 1,
   -- What one unit is worth on the shelf: a strip, a bottle, a pack, whatever
   -- this medicine is counted in. Only an administrator sets it, and the stock
   -- register values the shelf by it. Zero means nobody has set one yet.

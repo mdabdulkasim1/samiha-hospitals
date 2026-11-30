@@ -439,6 +439,7 @@ function migrate() {
 
   ensureColumn('drugs', 'category', 'TEXT');
   ensureColumn('drugs', 'pack_size', 'TEXT');
+  ensureColumn('drugs', 'units_per_pack', 'INTEGER NOT NULL DEFAULT 1');
 
   ensureColumn('invoices', 'bill_discount', 'REAL NOT NULL DEFAULT 0');
   ensureColumn('invoices', 'bill_discount_reason', 'TEXT');

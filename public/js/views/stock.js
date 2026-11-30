@@ -581,16 +581,22 @@
               <div class="grid c4">
                 ${UI.field({ name: 'drugId', label: 'Medicine', required: true,
                   options: [{ value: '', label: '— select —' }].concat(
-                    drugs.map((d) => ({ value: d.id, label: `${d.name} ${d.strength || ''}`.trim() }))) })}
+                    drugs.map((d) => {
+                      const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                      return { value: d.id, label: `${d.name} ${d.strength || ''}${upp > 1 ? ` (${upp} tabs/strip)` : ''}`.trim() };
+                    })) })}
                 ${UI.field({ name: 'batchNo', label: 'Batch number', required: true })}
                 ${UI.field({ name: 'expiryDate', label: 'Expiry', type: 'date', required: true })}
-                ${UI.field({ name: 'qty', label: 'Quantity', type: 'number', min: 1, required: true })}
+                ${UI.field({ name: 'qty', label: 'Quantity (Strips)', type: 'number', min: 1, required: true })}
               </div>
               <div class="grid c4">
-                ${UI.field({ name: 'freeQty', label: 'Free quantity', type: 'number', min: 0, value: 0 })}
-                ${UI.field({ name: 'purchasePrice', label: 'Cost per unit', type: 'number', step: '0.01' })}
-                ${UI.field({ name: 'mrp', label: 'MRP per unit', type: 'number', step: '0.01' })}
+                ${UI.field({ name: 'freeQty', label: 'Free quantity (Strips)', type: 'number', min: 0, value: 0 })}
+                ${UI.field({ name: 'purchasePrice', label: 'Cost per strip (₹)', type: 'number', step: '0.01' })}
+                ${UI.field({ name: 'mrp', label: 'MRP per strip (₹)', type: 'number', step: '0.01' })}
                 ${UI.field({ name: 'discountPct', label: 'Discount %', type: 'number', step: '0.01', value: 0 })}
+              </div>
+              <div id="gr-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:6px 12px;border-radius:6px;margin:8px 0;color:#166534;font-size:12px">
+                Select a medicine to view unit breakdown.
               </div>
               <div class="grid c3">
                 ${UI.field({ name: 'taxPct', label: 'GST %', type: 'number', step: '0.01', value: 12 })}
@@ -631,6 +637,36 @@
             lines.splice(Number(b.dataset.rm), 1); draw();
           }));
         };
+
+        const updateGrHelper = () => {
+          const drugId = Number(lineForm.querySelector('[name=drugId]').value);
+          const drug = drugs.find((d) => d.id === drugId);
+          const upp = drug ? Math.max(1, Number(drug.units_per_pack) || 1) : 10;
+          const qty = Number(lineForm.querySelector('[name=qty]').value) || 0;
+          const free = Number(lineForm.querySelector('[name=freeQty]').value) || 0;
+          const totalStrips = qty + free;
+          const mrp = Number(lineForm.querySelector('[name=mrp]').value) || (drug ? (drug.strip_mrp || drug.mrp || 0) : 0);
+          const cost = Number(lineForm.querySelector('[name=purchasePrice]').value) || (drug ? (drug.strip_purchase_price || drug.purchase_price || 0) : 0);
+          const uMrp = upp > 0 ? (mrp / upp).toFixed(2) : '0.00';
+          const uCost = upp > 0 ? (cost / upp).toFixed(2) : '0.00';
+          const helper = modal.querySelector('#gr-pricing-helper');
+          if (helper) {
+            helper.innerHTML = `💡 <b>Total Received:</b> ${totalStrips} strips = <b>${Math.round(totalStrips * upp)} tablets</b> (${upp} tabs/strip).<br>` +
+              `• Strip Cost: <b>₹${cost.toFixed(2)}</b> (₹${uCost} / tablet) · Strip MRP: <b>₹${mrp.toFixed(2)}</b> (₹${uMrp} / tablet)`;
+          }
+        };
+
+        lineForm.querySelector('[name=drugId]').addEventListener('change', (e) => {
+          const drug = drugs.find((d) => d.id === Number(e.target.value));
+          if (drug) {
+            if (drug.strip_mrp || drug.mrp) lineForm.querySelector('[name=mrp]').value = drug.strip_mrp || drug.mrp;
+            if (drug.strip_purchase_price || drug.purchase_price) lineForm.querySelector('[name=purchasePrice]').value = drug.strip_purchase_price || drug.purchase_price;
+          }
+          updateGrHelper();
+        });
+        lineForm.querySelectorAll('[name=qty], [name=freeQty], [name=mrp], [name=purchasePrice]').forEach((el) => {
+          el.addEventListener('input', updateGrHelper);
+        });
 
         lineForm.addEventListener('submit', (e) => {
           e.preventDefault();

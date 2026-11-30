@@ -57,11 +57,29 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
    */
   const prices = seesPrices(req.user);
   for (const r of rows) {
-    r.batches = batchesOf.all(r.id).map((b) => ({
-      id: b.id, batchNo: b.batch_no, qty: b.qty_available, expiry: b.expiry_date, mfr: b.mfr,
-      mrp: prices ? b.mrp || r.mrp : null,
-    }));
-    r.sale_mrp = prices ? (r.batches.length ? r.batches[0].mrp : r.mrp) : null;
+    const upp = Math.max(1, Number(r.units_per_pack) || 1);
+    r.units_per_pack = upp;
+    r.strip_mrp = prices ? r.mrp : null;
+    r.strip_purchase_price = prices ? r.purchase_price : null;
+    r.unit_mrp = prices && r.mrp != null ? pharmacy.round2(r.mrp / upp) : null;
+    r.unit_cost = prices && r.purchase_price != null ? pharmacy.round2(r.purchase_price / upp) : null;
+    r.on_hand_strips = r.on_hand;
+    r.on_hand_units = pharmacy.round2(r.on_hand * upp);
+
+    r.batches = batchesOf.all(r.id).map((b) => {
+      const bStripMrp = prices ? (b.mrp != null ? b.mrp : r.mrp) : null;
+      const bUnitMrp = bStripMrp != null ? pharmacy.round2(bStripMrp / upp) : null;
+      return {
+        id: b.id, batchNo: b.batch_no, qty: b.qty_available,
+        qtyUnits: pharmacy.round2(b.qty_available * upp),
+        expiry: b.expiry_date, mfr: b.mfr,
+        stripMrp: bStripMrp,
+        mrp: bUnitMrp, // Unit MRP for sales/dispensing calculation
+        unitMrp: bUnitMrp,
+        unitCost: prices && b.purchase_price != null ? pharmacy.round2(b.purchase_price / upp) : null,
+      };
+    });
+    r.sale_mrp = prices ? (r.batches.length ? r.batches[0].mrp : r.unit_mrp) : null;
     if (!prices) { r.mrp = null; r.purchase_price = null; }
   }
   res.json(rows);
@@ -69,15 +87,66 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
 
 router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
+  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form, req.body.packSize);
   const info = db.prepare(
     `INSERT INTO drugs (code, name, generic_name, form, strength, mfr, manufacturer, hsn, tax_pct, mrp,
-                        purchase_price, reorder_level, schedule_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                        purchase_price, reorder_level, schedule_type, pack_size, units_per_pack)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(str(req.body.code).toUpperCase(), str(req.body.name), str(req.body.genericName), str(req.body.form),
         str(req.body.strength), str(req.body.mfr), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
-        num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType));
+        num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType),
+        str(req.body.packSize), upp);
   audit.log(req, 'create', 'drug', info.lastInsertRowid);
   res.status(201).json(db.prepare('SELECT * FROM drugs WHERE id = ?').get(info.lastInsertRowid));
+}));
+
+router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
+  const id = int(req.params.id);
+  const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(id);
+  if (!drug) throw notFound('Drug not found');
+
+  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form || drug.form, req.body.packSize || drug.pack_size);
+  const fields = {
+    code: str(req.body.code, drug.code).toUpperCase(),
+    name: str(req.body.name, drug.name),
+    generic_name: str(req.body.genericName, drug.generic_name),
+    form: str(req.body.form, drug.form),
+    strength: str(req.body.strength, drug.strength),
+    mfr: str(req.body.mfr, drug.mfr),
+    manufacturer: str(req.body.manufacturer, drug.manufacturer),
+    hsn: str(req.body.hsn, drug.hsn),
+    tax_pct: num(req.body.taxPct, drug.tax_pct),
+    mrp: num(req.body.mrp, drug.mrp),
+    purchase_price: num(req.body.purchasePrice, drug.purchase_price),
+    reorder_level: num(req.body.reorderLevel, drug.reorder_level),
+    schedule_type: str(req.body.scheduleType, drug.schedule_type),
+    pack_size: str(req.body.packSize, drug.pack_size),
+    units_per_pack: Math.max(1, upp),
+    category: str(req.body.category, drug.category),
+    barcode: str(req.body.barcode, drug.barcode),
+  };
+
+  db.prepare(
+    `UPDATE drugs SET code = ?, name = ?, generic_name = ?, form = ?, strength = ?,
+            mfr = ?, manufacturer = ?, hsn = ?, tax_pct = ?, mrp = ?,
+            purchase_price = ?, reorder_level = ?, schedule_type = ?,
+            pack_size = ?, units_per_pack = ?, category = ?, barcode = ?
+      WHERE id = ?`
+  ).run(fields.code, fields.name, fields.generic_name, fields.form, fields.strength,
+        fields.mfr, fields.manufacturer, fields.hsn, fields.tax_pct, fields.mrp,
+        fields.purchase_price, fields.reorder_level, fields.schedule_type,
+        fields.pack_size, fields.units_per_pack, fields.category, fields.barcode, id);
+
+  // When updating prices or details on the drug master, keep active batches aligned
+  try {
+    if (fields.mrp > 0) {
+      db.prepare('UPDATE drug_batches SET mrp = ?, purchase_price = ? WHERE drug_id = ? AND qty_available > 0')
+        .run(fields.mrp, fields.purchase_price, id);
+    }
+  } catch (_) {}
+
+  audit.log(req, 'update', 'drug', id, fields);
+  res.json(db.prepare('SELECT * FROM drugs WHERE id = ?').get(id));
 }));
 
 router.get('/drugs/:id/batches', rxRoles, wrap((req, res) => {
@@ -319,17 +388,23 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
       pharmacy.assertPositive(qty, `Quantity for drug #${drugId}`);
       const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
       if (!drug) throw notFound(`Drug #${drugId} not found`);
-      for (const pick of pharmacy.allocate(drugId, qty)) {
-        const unitPrice = pick.batch.mrp || drug.mrp;
+      const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+      const stripQtyNeeded = pharmacy.round2(qty / upp);
+
+      for (const pick of pharmacy.allocate(drugId, stripQtyNeeded)) {
+        const stripPrice = pick.batch.mrp || drug.mrp;
         // Stock may be counted onto the shelf before anyone prices it. It must
         // not leave the counter that way: a line at nothing looks charged and
         // is not, and the money is gone by the time anybody notices.
-        if (!(unitPrice > 0)) {
+        if (!(stripPrice > 0)) {
           throw conflict(`${drug.name} has no rate set. Put the MRP printed on the pack `
             + 'against its batch in the stock register before selling it.');
         }
-        lines.push({ drugId, drug, pick, unitPrice, prescriptionId: int(it.prescriptionId) || null,
-          listTotal: pharmacy.round2(unitPrice * pick.qty) });
+        const unitPrice = pharmacy.round2(stripPrice / upp);
+        const tabletQty = Math.round(pick.qty * upp * 100) / 100;
+        lines.push({ drugId, drug, pick, unitPrice, stripPrice, tabletQty,
+          prescriptionId: int(it.prescriptionId) || null,
+          listTotal: pharmacy.round2(unitPrice * tabletQty) });
       }
 
       if (it.prescriptionId) {
@@ -355,7 +430,7 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
     let discount = 0;
     lines.forEach((l, idx) => {
       const g = pharmacy.gstOnLine({
-        mrp: l.unitPrice, qty: l.pick.qty, taxPct: l.drug.tax_pct, discount: shares[idx],
+        mrp: l.unitPrice, qty: l.tabletQty, taxPct: l.drug.tax_pct, discount: shares[idx],
       });
       gross += g.taxable;
       tax += g.tax;
@@ -367,14 +442,14 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
                                           hsn, taxable, cgst, sgst)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(saleId, l.prescriptionId, l.drugId, l.pick.batch.id, l.drug.name,
-            l.pick.batch.batch_no, l.pick.batch.expiry_date, l.pick.qty, l.unitPrice,
+            l.pick.batch.batch_no, l.pick.batch.expiry_date, l.tabletQty, l.unitPrice,
             l.drug.tax_pct, g.lineTotal, g.discount, l.drug.hsn, g.taxable, g.cgst, g.sgst);
 
       pharmacy.consume(l.pick.batch.id, l.pick.qty);
       pharmacy.writeLedger({
         drugId: l.drugId, batchId: l.pick.batch.id, txnType: admissionId ? 'ip_issue' : 'sale',
         qtyDelta: -l.pick.qty, refType: 'pharmacy_sale', refId: saleId, userId: req.user.id,
-        notes: `Bill ${billNo}`,
+        notes: `Bill ${billNo} — ${l.tabletQty} tablet(s) (${l.pick.qty} strip)`,
       });
     });
 
@@ -536,20 +611,31 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
     const lines = [];
     for (const it of items) {
       const drugId = int(it.drugId);
-      const qty = num(it.qty);
-      pharmacy.assertPositive(qty, `Quantity for medicine #${drugId}`);
+      const rawQty = num(it.qty);
+      pharmacy.assertPositive(rawQty, `Quantity for medicine #${drugId}`);
       const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
-      for (const pick of pharmacy.allocate(drugId, qty)) {
-        const unitPrice = pick.batch.mrp || drug.mrp;
+      if (!drug) throw notFound(`Medicine #${drugId} not found`);
+      const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+
+      // If unit is 'strip', the cashier typed number of strips; otherwise individual tablets.
+      const isStrip = str(it.unit, '').toLowerCase() === 'strip';
+      const tabletQty = isStrip ? pharmacy.round2(rawQty * upp) : rawQty;
+      const stripQtyNeeded = isStrip ? rawQty : pharmacy.round2(rawQty / upp);
+
+      for (const pick of pharmacy.allocate(drugId, stripQtyNeeded)) {
+        const stripPrice = pick.batch.mrp || drug.mrp;
         // Stock may be counted onto the shelf before anyone prices it. It must
         // not leave the counter that way: a line at nothing looks charged and
         // is not, and the money is gone by the time anybody notices.
-        if (!(unitPrice > 0)) {
+        if (!(stripPrice > 0)) {
           throw conflict(`${drug.name} has no rate set. Put the MRP printed on the pack `
             + 'against its batch in the stock register before selling it.');
         }
-        lines.push({ drugId, drug, pick, unitPrice,
-          listTotal: pharmacy.round2(unitPrice * pick.qty) });
+        const unitPrice = pharmacy.round2(stripPrice / upp);
+        const pickTabletQty = Math.round(pick.qty * upp * 100) / 100;
+        lines.push({ drugId, drug, pick, unitPrice, stripPrice,
+          tabletQty: pickTabletQty,
+          listTotal: pharmacy.round2(unitPrice * pickTabletQty) });
       }
     }
 
@@ -568,7 +654,7 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
       // MRP already contains the GST, so it is extracted, never added on top —
       // and it is extracted from what the customer actually pays for the line.
       const g = pharmacy.gstOnLine({
-        mrp: l.unitPrice, qty: l.pick.qty, taxPct: l.drug.tax_pct, discount: shares[idx],
+        mrp: l.unitPrice, qty: l.tabletQty, taxPct: l.drug.tax_pct, discount: shares[idx],
       });
       gross += g.taxable;
       tax += g.tax;
@@ -580,14 +666,14 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
                                           hsn, taxable, cgst, sgst)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(saleId, l.drugId, l.pick.batch.id, l.drug.name, l.pick.batch.batch_no,
-            l.pick.batch.expiry_date, l.pick.qty, l.unitPrice, l.drug.tax_pct, g.lineTotal,
+            l.pick.batch.expiry_date, l.tabletQty, l.unitPrice, l.drug.tax_pct, g.lineTotal,
             g.discount, l.drug.hsn, g.taxable, g.cgst, g.sgst);
 
       pharmacy.consume(l.pick.batch.id, l.pick.qty);
       pharmacy.writeLedger({
         drugId: l.drugId, batchId: l.pick.batch.id, txnType: 'sale', qtyDelta: -l.pick.qty,
         refType: 'counter_sale', refId: saleId, userId: req.user.id,
-        notes: `Counter bill ${billNo}`,
+        notes: `Counter bill ${billNo} — ${l.tabletQty} tablet(s) (${l.pick.qty} strip)`,
       });
     });
 

@@ -444,7 +444,8 @@ CREATE TABLE `drugs` (
   `barcode` VARCHAR(255) NULL,
   `active` TINYINT(1) NOT NULL DEFAULT 0,
   `category` VARCHAR(255) NULL,
-  `pack_size` VARCHAR(255) NULL
+  `pack_size` VARCHAR(255) NULL,
+  `units_per_pack` INT NOT NULL DEFAULT 1
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `enquiries`;

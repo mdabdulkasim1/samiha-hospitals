@@ -312,8 +312,36 @@ function assertPositive(qty, label) {
   if (!(Number(qty) > 0)) throw badRequest(`${label} must be greater than zero.`);
 }
 
+/**
+ * Determine the number of individual tablets/capsules/units in a strip or pack.
+ * For tablets/capsules, standard Indian packs are e.g. 10S, 15S, 10x6, 14S, etc.
+ * Liquids, ointments, injections, etc. are single units (1).
+ */
+function parseUnitsPerPack(form, packSize) {
+  const f = String(form || '').toLowerCase().trim();
+  const ps = String(packSize || '').toUpperCase().trim();
+  if (f !== 'tablet' && f !== 'capsule') {
+    return 1;
+  }
+  const mSingle = ps.match(/^(\d+)\s*S$/);
+  if (mSingle) return Math.max(1, parseInt(mSingle[1], 10));
+
+  const mBox = ps.match(/(\d+)\s*[*xX]\s*(\d+)/);
+  if (mBox) {
+    const n1 = parseInt(mBox[1], 10);
+    const n2 = parseInt(mBox[2], 10);
+    if (n2 > 0 && n2 <= 25) return n2;
+    if (n1 > 0 && n1 <= 25) return n1;
+  }
+
+  const mStrip = ps.match(/(?:STRIP|PACK|BOX)?\s*(?:OF\s*)?(\d+)/i);
+  if (mStrip) return Math.max(1, parseInt(mStrip[1], 10));
+
+  return 10;
+}
+
 module.exports = {
   round2, availableBatches, stockOnHand, writeLedger, receiveStock,
   allocate, consume, lowStock, expiringSoon, safetyCheck, assertPositive,
-  gstOnLine, gstSummary, apportion, amountInWords,
+  gstOnLine, gstSummary, apportion, amountInWords, parseUnitsPerPack,
 };

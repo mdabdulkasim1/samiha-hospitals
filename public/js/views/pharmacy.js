@@ -16,23 +16,28 @@
    * What a quantity of one medicine comes to, taken out of the batches in the
    * order the counter will actually take them — earliest expiry first.
    *
-   * A sale can straddle two packs bought at different prices, and the customer
-   * pays what is printed on each. Pricing from the drug's own MRP instead
-   * would quote one figure and print another.
+   * Supports both unit = 'tablet' (default) and unit = 'strip'.
+   * 1 strip price = 100 with 10 tablets/strip -> 100 / 10 = ₹10 / tablet.
    */
-  function priceLine(drug, qty) {
+  function priceLine(drug, qty, unit = 'tablet') {
+    const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+    const tabletQty = unit === 'strip' ? (Number(qty) || 0) * upp : (Number(qty) || 0);
     const batches = (drug.batches || []).slice();
-    let left = qty;
+    let leftTabs = tabletQty;
     let total = 0;
     for (const b of batches) {
-      if (left <= 0) break;
-      const take = Math.min(left, b.qty);
-      total += take * (b.mrp || drug.mrp || 0);
-      left -= take;
+      if (leftTabs <= 0) break;
+      const batchTabs = (Number(b.qty) || 0) * upp;
+      const takeTabs = Math.min(leftTabs, batchTabs);
+      const stripMrp = b.stripMrp != null ? b.stripMrp : (b.mrp ? (b.mrp * (b.stripMrp ? 1 : upp)) : (drug.strip_mrp || drug.mrp || 0));
+      const unitMrp = stripMrp / upp;
+      total += takeTabs * unitMrp;
+      leftTabs -= takeTabs;
     }
-    // Anything beyond what is in stock is priced at the list rate; the server
-    // will refuse the sale, and the till should not pretend it is free.
-    if (left > 0) total += left * (drug.sale_mrp || drug.mrp || 0);
+    if (leftTabs > 0) {
+      const fallbackStrip = drug.strip_mrp || drug.mrp || 0;
+      total += leftTabs * (fallbackStrip / upp);
+    }
     return UI.round2(total);
   }
 
@@ -265,22 +270,59 @@
               { label: 'Medicine', render: (c) => `<b>${UI.esc(c.name)}</b>` +
                 (c.mfr ? ` <span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(c.mfr)}</span>` : '') +
                 `<div class="muted small">${UI.esc(c.strength || '')} ${UI.esc(c.form || '')}` +
+                (c.units_per_pack > 1 ? ` · <span style="color:var(--primary, #008080);font-weight:600">${c.units_per_pack} tabs/strip</span>` : '') +
                 `${['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase())
                     ? ' · ' + UI.badge('Schedule ' + c.schedule_type + ' — prescription only', 'warn')
                     : ''}</div>` },
-              { label: 'MRP', num: true, render: (c) => UI.money(c.sale_mrp || c.mrp) },
-              { label: 'Qty', num: true, render: (c, i) =>
-                `<input type="number" min="1" max="${c.on_hand}" value="${c.qty}" data-qty="${i}" style="width:74px;text-align:right">` },
-              { label: 'Stock', num: true, render: (c) => UI.esc(c.on_hand) },
-              { label: 'Amount', num: true, render: (c) => UI.money(priceLine(c, c.qty)) },
+              { label: 'Rate', num: true, render: (c) => {
+                const upp = Math.max(1, Number(c.units_per_pack) || 1);
+                const stripMrp = c.strip_mrp != null ? c.strip_mrp : (c.mrp || 0);
+                const unitMrp = stripMrp / upp;
+                return upp > 1
+                  ? `<b>${UI.money(unitMrp)}</b> <span class="muted small">/ tab</span><div class="muted small">Strip: ${UI.money(stripMrp)}</div>`
+                  : `<b>${UI.money(stripMrp)}</b>`;
+              } },
+              { label: 'Unit', render: (c, i) => {
+                const upp = Math.max(1, Number(c.units_per_pack) || 1);
+                if (upp <= 1) return `<span class="muted small">unit</span>`;
+                return `<select data-unit="${i}" style="padding:4px 6px;font-size:12px;border-radius:4px">
+                  <option value="tablet"${c.unit !== 'strip' ? ' selected' : ''}>Tablet(s)</option>
+                  <option value="strip"${c.unit === 'strip' ? ' selected' : ''}>Strip(s)</option>
+                </select>`;
+              } },
+              { label: 'Qty', num: true, render: (c, i) => {
+                const upp = Math.max(1, Number(c.units_per_pack) || 1);
+                const maxVal = c.unit === 'strip' ? c.on_hand : Math.round(c.on_hand * upp);
+                return `<input type="number" min="1" max="${maxVal}" value="${c.qty}" data-qty="${i}" style="width:70px;text-align:right">`;
+              } },
+              { label: 'Stock', num: true, render: (c) => {
+                const upp = Math.max(1, Number(c.units_per_pack) || 1);
+                return upp > 1
+                  ? `<b>${Math.round(c.on_hand * upp)}</b> <span class="muted small">tabs</span><div class="muted small">(${UI.esc(c.on_hand)} strips)</div>`
+                  : UI.esc(c.on_hand);
+              } },
+              { label: 'Amount', num: true, render: (c) => UI.money(priceLine(c, c.qty, c.unit || 'tablet')) },
               { label: '', render: (c, i) => `<button class="btn ghost sm" data-rm="${i}">×</button>` },
             ], cart);
 
+            host.querySelectorAll('[data-unit]').forEach((sel) => sel.addEventListener('change', () => {
+              const i = Number(sel.dataset.unit);
+              const wasUnit = cart[i].unit || 'tablet';
+              cart[i].unit = sel.value;
+              const upp = Math.max(1, Number(cart[i].units_per_pack) || 1);
+              if (wasUnit === 'strip' && sel.value === 'tablet') {
+                cart[i].qty = Math.round(cart[i].qty * upp);
+              } else if (wasUnit === 'tablet' && sel.value === 'strip') {
+                cart[i].qty = Math.max(1, Math.round(cart[i].qty / upp));
+              }
+              drawCart();
+            }));
+
             host.querySelectorAll('[data-qty]').forEach((inp) => inp.addEventListener('change', () => {
               const i = Number(inp.dataset.qty);
-              cart[i].qty = Math.max(1, Math.min(Number(inp.value) || 1, cart[i].on_hand));
-              // Redraw after the blur that delivered this event has finished,
-              // or the browser is asked to remove the node it is blurring.
+              const upp = Math.max(1, Number(cart[i].units_per_pack) || 1);
+              const maxVal = cart[i].unit === 'strip' ? cart[i].on_hand : Math.round(cart[i].on_hand * upp);
+              cart[i].qty = Math.max(1, Math.min(Number(inp.value) || 1, maxVal));
               setTimeout(drawCart, 0);
             }));
             host.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
@@ -290,7 +332,7 @@
             // The same arithmetic the bill will use, so the figure on screen is
             // the figure that prints. A thermal cash bill settles to the rupee,
             // and the round-off is shown rather than quietly absorbed.
-            const lines = cart.map((c) => ({ total: priceLine(c, c.qty), taxPct: c.tax_pct }));
+            const lines = cart.map((c) => ({ total: priceLine(c, c.qty, c.unit || 'tablet'), taxPct: c.tax_pct }));
             const mrpTotal = UI.round2(lines.reduce((a, l) => a + l.total, 0));
             const t = billTotals(lines, discountAsked(body, mrpTotal), { roundToRupee: true });
             const scheduled = cart.filter((c) => ['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase()));
@@ -308,9 +350,15 @@
 
           /** Add a medicine to the bill, respecting what is actually in stock. */
           const addToCart = (drug) => {
+            const upp = Math.max(1, Number(drug.units_per_pack) || 1);
             const existing = cart.find((c) => c.id === drug.id);
-            if (existing) existing.qty = Math.min(existing.qty + 1, drug.on_hand);
-            else cart.push({ ...drug, qty: 1 });
+            const maxTabs = Math.round(drug.on_hand * upp);
+            if (existing) {
+              const cap = existing.unit === 'strip' ? drug.on_hand : maxTabs;
+              existing.qty = Math.min(existing.qty + (existing.unit === 'strip' ? 1 : (upp > 1 ? upp : 1)), cap);
+            } else {
+              cart.push({ ...drug, qty: upp > 1 ? upp : 1, unit: upp > 1 ? 'tablet' : 'tablet' });
+            }
             drawCart();
           };
 
@@ -378,7 +426,7 @@
               ...UI.formValues(body.querySelector('#cs-form')),
               ...UI.formValues(body.querySelector('#cs-pay')),
               discount: cartDiscount,
-              items: cart.map((c) => ({ drugId: c.id, qty: c.qty })),
+              items: cart.map((c) => ({ drugId: c.id, qty: c.qty, unit: c.unit || 'tablet' })),
             };
             delete payload.discountMode;
             delete payload.discountValue;
@@ -562,21 +610,58 @@
               <input type="search" id="dq" placeholder="Search medicines…" style="max-width:260px">
               ${APP.can(['pharmacy']) ? '<button class="btn ghost sm" id="add-drug">+ Add medicine</button>' : ''}</div>
             <div class="card-body tight" id="d-list">${UI.loading()}</div></div>`;
+          let _drugCache = [];
           const load = async () => {
             const drugs = await API.get('/api/pharmacy/drugs' + API.qs({ q: body.querySelector('#dq').value.trim(), limit: 200 }));
+            _drugCache = drugs;
+            const canEdit = APP.can(['pharmacy']);
             body.querySelector('#d-list').innerHTML = UI.table([
               { label: 'Code', render: (d) => `<code>${UI.esc(d.code)}</code>` },
               { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
                 `<div class="muted small">${UI.esc(d.generic_name || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary, #008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
               { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
-              { label: 'Form & Pack', render: (d) => `${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}${d.pack_size ? `<div class="muted small">Pack: ${UI.esc(d.pack_size)}</div>` : ''}` },
+              { label: 'Form & Pack', render: (d) => {
+                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                return `${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}` +
+                  (d.pack_size ? `<div class="muted small">Pack: ${UI.esc(d.pack_size)}${upp > 1 ? ` · <b>${upp} tabs/strip</b>` : ''}</div>` : (upp > 1 ? `<div class="muted small"><b>${upp} tabs/strip</b></div>` : ''));
+              } },
               { label: 'HSN', render: (d) => d.hsn ? `<code>${UI.esc(d.hsn)}</code>` : '—' },
               { label: 'Schedule', render: (d) => d.schedule_type ? UI.badge(d.schedule_type, (d.schedule_type === 'H' || d.schedule_type === 'H1' || d.schedule_type === 'X') ? 'warn' : '') : '—' },
-              { label: 'MRP / Rate', num: true, render: (d) => `<b>${UI.money(d.mrp)}</b>${d.purchase_price ? `<div class="muted small">Cost: ${UI.money(d.purchase_price)}</div>` : ''}` },
-              { label: 'On hand', num: true, render: (d) => d.on_hand <= d.reorder_level
-                ? `<b style="color:var(--danger)">${UI.esc(d.on_hand)}</b>` : UI.esc(d.on_hand) },
+              { label: 'MRP / Rate', num: true, render: (d) => {
+                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                const stripMrp = d.strip_mrp != null ? d.strip_mrp : d.mrp;
+                const stripCost = d.strip_purchase_price != null ? d.strip_purchase_price : d.purchase_price;
+                const unitMrp = stripMrp != null ? UI.round2(stripMrp / upp) : null;
+                const unitCost = stripCost != null ? UI.round2(stripCost / upp) : null;
+                if (upp > 1) {
+                  return `<b>${UI.money(unitMrp)}</b> <span class="muted small">/ tab</span>` +
+                    `<div class="muted small">Strip: ${UI.money(stripMrp)}${unitCost != null ? ` · Cost: ${UI.money(unitCost)}/tab (${UI.money(stripCost)}/strip)` : ''}</div>`;
+                }
+                return `<b>${UI.money(d.mrp)}</b>${d.purchase_price ? `<div class="muted small">Cost: ${UI.money(d.purchase_price)}</div>` : ''}`;
+              } },
+              { label: 'On hand', num: true, render: (d) => {
+                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                const isLow = d.on_hand <= d.reorder_level;
+                const color = isLow ? 'color:var(--danger)' : '';
+                if (upp > 1) {
+                  const tabs = Math.round(d.on_hand * upp);
+                  return `<b style="${color}">${UI.esc(d.on_hand)} strips</b><div class="muted small">${tabs} tabs</div>`;
+                }
+                return isLow ? `<b style="${color}">${UI.esc(d.on_hand)}</b>` : UI.esc(d.on_hand);
+              } },
               { label: 'Next expiry', render: (d) => d.next_expiry ? UI.esc(UI.date(d.next_expiry)) : '—' },
+              ...(canEdit ? [{ label: '', render: (d) => `<button class="btn ghost sm edit-drug" data-id="${d.id}" title="Edit medicine">✏️</button>` }] : []),
             ], drugs, { emptyText: 'No medicine matched.' });
+
+            if (canEdit) {
+              body.querySelectorAll('.edit-drug').forEach((btn) => {
+                btn.addEventListener('click', (e) => {
+                  e.stopPropagation();
+                  const drug = _drugCache.find((d) => String(d.id) === btn.dataset.id);
+                  if (drug) openEditDrug(drug, load);
+                });
+              });
+            }
           };
           let t;
           body.querySelector('#dq').addEventListener('input', () => { clearTimeout(t); t = setTimeout(load, 220); });
@@ -624,18 +709,20 @@
             <th class="num">Already given</th><th class="num">Dispense now</th><th class="num">Stock</th><th>Status</th>
           </tr></thead><tbody>
             ${data.prescriptions.map((p) => {
+              const upp = Math.max(1, Number(p.units_per_pack) || 1);
               const remaining = Math.max((p.quantity || 0) - (p.dispensed_qty || 0), 0);
-              const canGive = p.drug_id && remaining > 0 && p.on_hand > 0;
+              const onHandTabs = Math.round(p.on_hand * upp);
+              const canGive = p.drug_id && remaining > 0 && onHandTabs > 0;
               return `<tr>
                 <td><input type="checkbox" data-rx="${p.id}" data-drug="${p.drug_id || ''}"${canGive ? ' checked' : ' disabled'}></td>
-                <td><b>${UI.esc(p.drug_name)}</b><div class="muted small">${UI.esc(p.master_name ? p.strength || '' : 'not in formulary')}</div></td>
+                <td><b>${UI.esc(p.drug_name)}</b><div class="muted small">${UI.esc(p.master_name ? p.strength || '' : 'not in formulary')}${upp > 1 ? ` · <b>${upp} tabs/strip</b>` : ''}</div></td>
                 <td>${UI.esc(p.dose || '')} ${UI.esc(p.frequency || '')} · ${UI.esc(p.duration_days || '?')} days
                   ${p.instructions ? `<div class="muted small">${UI.esc(p.instructions)}</div>` : ''}</td>
-                <td class="num">${UI.esc(p.quantity || 0)}</td>
-                <td class="num">${UI.esc(p.dispensed_qty || 0)}</td>
-                <td class="num"><input type="number" data-qty="${p.id}" value="${canGive ? Math.min(remaining, p.on_hand) : 0}"
-                  min="0" max="${Math.min(remaining, p.on_hand)}" style="width:80px;text-align:right"${canGive ? '' : ' disabled'}></td>
-                <td class="num">${p.on_hand <= 0 ? '<b style="color:var(--danger)">0</b>' : UI.esc(p.on_hand)}</td>
+                <td class="num">${UI.esc(p.quantity || 0)} tabs</td>
+                <td class="num">${UI.esc(p.dispensed_qty || 0)} tabs</td>
+                <td class="num"><input type="number" data-qty="${p.id}" value="${canGive ? Math.min(remaining, onHandTabs) : 0}"
+                  min="0" max="${Math.min(remaining, onHandTabs)}" style="width:80px;text-align:right"${canGive ? '' : ' disabled'}> tabs</td>
+                <td class="num">${onHandTabs <= 0 ? '<b style="color:var(--danger)">0</b>' : (upp > 1 ? `<b>${onHandTabs}</b> tabs<div class="muted small">${p.on_hand} strips</div>` : UI.esc(p.on_hand))}</td>
                 <td>${UI.statusBadge(p.status)}</td>
               </tr>`;
             }).join('') || '<tr><td colspan="8">' + UI.empty('No prescription for this visit.', '💊') + '</td></tr>'}
@@ -1295,20 +1382,54 @@
         title: 'Receive stock',
         body: `<form id="rc-form">
           ${UI.field({ name: 'drugId', label: 'Medicine', required: true,
-            options: [{ value: '', label: '— select —' }].concat(drugs.map((d) =>
-              ({ value: d.id, label: `${d.name} ${d.strength || ''} — on hand ${d.on_hand}` }))) })}
+            options: [{ value: '', label: '— select —' }].concat(drugs.map((d) => {
+              const upp = Math.max(1, Number(d.units_per_pack) || 1);
+              return { value: d.id, label: `${d.name} ${d.strength || ''} — on hand ${d.on_hand} strips (${Math.round(d.on_hand * upp)} tabs)` };
+            })) })}
           <div class="grid c2">
             ${UI.field({ name: 'batchNo', label: 'Batch number', required: true })}
             ${UI.field({ name: 'expiryDate', label: 'Expiry date', type: 'date', required: true })}
           </div>
           <div class="grid c3">
-            ${UI.field({ name: 'qty', label: 'Quantity', type: 'number', min: 1, required: true })}
-            ${UI.field({ name: 'mrp', label: 'MRP per unit', type: 'number', step: '0.01' })}
-            ${UI.field({ name: 'purchasePrice', label: 'Cost per unit', type: 'number', step: '0.01' })}
+            ${UI.field({ name: 'qty', label: 'Quantity (Strips / Packs)', type: 'number', min: 1, required: true })}
+            ${UI.field({ name: 'mrp', label: 'Strip MRP (₹)', type: 'number', step: '0.01' })}
+            ${UI.field({ name: 'purchasePrice', label: 'Strip Cost (₹)', type: 'number', step: '0.01' })}
+          </div>
+          <div id="rc-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:8px 12px;border-radius:6px;margin:8px 0;color:#166534;font-size:12px;line-height:1.5">
+            Select a medicine to see unit conversion and prices.
           </div>
           ${UI.field({ name: 'supplier', label: 'Supplier' })}
         </form>`,
         footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Receive</button>`,
+        onMount(modal) {
+          const updateRcHelper = () => {
+            const drugId = Number(modal.querySelector('[name=drugId]').value);
+            const drug = drugs.find((d) => d.id === drugId);
+            const upp = drug ? Math.max(1, Number(drug.units_per_pack) || 1) : 10;
+            const qty = Number(modal.querySelector('[name=qty]').value) || 0;
+            const mrp = Number(modal.querySelector('[name=mrp]').value) || (drug ? (drug.strip_mrp || drug.mrp || 0) : 0);
+            const cost = Number(modal.querySelector('[name=purchasePrice]').value) || (drug ? (drug.strip_purchase_price || drug.purchase_price || 0) : 0);
+            const uMrp = upp > 0 ? (mrp / upp).toFixed(2) : '0.00';
+            const uCost = upp > 0 ? (cost / upp).toFixed(2) : '0.00';
+            const helper = modal.querySelector('#rc-pricing-helper');
+            if (helper) {
+              helper.innerHTML = `💡 <b>Total Received:</b> ${qty} strip(s) = <b>${Math.round(qty * upp)} tablet(s)</b> (${upp} tabs/strip).<br>` +
+                `• Unit Sale Rate: <b>₹${uMrp} / tablet</b> (Strip: ₹${mrp.toFixed(2)})<br>` +
+                `• Unit Purchase Cost: <b>₹${uCost} / tablet</b> (Strip: ₹${cost.toFixed(2)})`;
+            }
+          };
+          modal.querySelector('[name=drugId]').addEventListener('change', (e) => {
+            const drug = drugs.find((d) => d.id === Number(e.target.value));
+            if (drug) {
+              if (drug.strip_mrp || drug.mrp) modal.querySelector('[name=mrp]').value = drug.strip_mrp || drug.mrp;
+              if (drug.strip_purchase_price || drug.purchase_price) modal.querySelector('[name=purchasePrice]').value = drug.strip_purchase_price || drug.purchase_price;
+            }
+            updateRcHelper();
+          });
+          modal.querySelectorAll('[name=qty], [name=mrp], [name=purchasePrice]').forEach((el) => {
+            el.addEventListener('input', updateRcHelper);
+          });
+        },
         async onAction(act, modal) {
           if (act !== 'save') return;
           const form = modal.querySelector('#rc-form');
@@ -1318,6 +1439,77 @@
           APP.reload();
         },
       });
+    });
+  }
+
+  function openEditDrug(drug, reloadFn) {
+    const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+    UI.modal({
+      title: `Edit medicine — ${drug.name}`,
+      body: `<form id="ed-form">
+        <div class="grid c2">
+          ${UI.field({ name: 'code', label: 'Code', required: true, value: drug.code || '' })}
+          ${UI.field({ name: 'name', label: 'Brand name', required: true, value: drug.name || '' })}
+        </div>
+        <div class="grid c3">
+          ${UI.field({ name: 'genericName', label: 'Generic name', value: drug.generic_name || '' })}
+          ${UI.field({ name: 'form', label: 'Form', value: drug.form || '', options: ['','tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','solution','suspension','spray','patch','suppository','lotion','other'] })}
+          ${UI.field({ name: 'strength', label: 'Strength', value: drug.strength || '' })}
+        </div>
+        <div class="grid c2">
+          ${UI.field({ name: 'mfr', label: 'MFR code', value: drug.mfr || '' })}
+          ${UI.field({ name: 'manufacturer', label: 'Manufacturer', value: drug.manufacturer || '' })}
+        </div>
+        <div class="grid c3">
+          ${UI.field({ name: 'packSize', label: 'Pack size text', value: drug.pack_size || '', placeholder: 'e.g. 10S, 10x6' })}
+          ${UI.field({ name: 'unitsPerPack', label: 'Tablets / Units per Strip', type: 'number', min: 1, value: upp, required: true })}
+          ${UI.field({ name: 'scheduleType', label: 'Schedule', value: drug.schedule_type || '', options: ['', 'OTC', 'H', 'H1', 'X'] })}
+        </div>
+        <div class="grid c4">
+          ${UI.field({ name: 'mrp', label: 'Strip MRP (₹)', type: 'number', step: '0.01', value: drug.strip_mrp != null ? drug.strip_mrp : (drug.mrp || '') })}
+          ${UI.field({ name: 'purchasePrice', label: 'Strip Cost (₹)', type: 'number', step: '0.01', value: drug.strip_purchase_price != null ? drug.strip_purchase_price : (drug.purchase_price || '') })}
+          ${UI.field({ name: 'taxPct', label: 'GST %', type: 'number', value: drug.tax_pct != null ? drug.tax_pct : 12 })}
+          ${UI.field({ name: 'reorderLevel', label: 'Reorder (strips)', type: 'number', value: drug.reorder_level != null ? drug.reorder_level : 20 })}
+        </div>
+        <div id="ed-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 14px;border-radius:6px;margin:10px 0;color:#166534;font-size:13px;line-height:1.6">
+        </div>
+        <div class="grid c3">
+          ${UI.field({ name: 'hsn', label: 'HSN', value: drug.hsn || '' })}
+          ${UI.field({ name: 'category', label: 'Category', value: drug.category || '' })}
+          ${UI.field({ name: 'barcode', label: 'Barcode', value: drug.barcode || '' })}
+        </div>
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Save changes</button>`,
+      onMount(modal) {
+        const updateCalc = () => {
+          const packUnits = Math.max(1, Number(modal.querySelector('[name=unitsPerPack]').value) || 1);
+          const mrpVal = Number(modal.querySelector('[name=mrp]').value) || 0;
+          const costVal = Number(modal.querySelector('[name=purchasePrice]').value) || 0;
+          const uMrp = packUnits > 0 ? (mrpVal / packUnits).toFixed(2) : '0.00';
+          const uCost = packUnits > 0 ? (costVal / packUnits).toFixed(2) : '0.00';
+          const helper = modal.querySelector('#ed-pricing-helper');
+          if (helper) {
+            helper.innerHTML = `
+              <b>💡 Strip &amp; Unit Pricing Breakdown:</b><br>
+              • 1 Strip/Pack = <b>${packUnits}</b> individual tablet(s) / unit(s)<br>
+              • Sale Rate: <b>₹${uMrp} per tablet</b> (₹${mrpVal.toFixed(2)} ÷ ${packUnits} = ₹${uMrp})<br>
+              • Purchase Cost: <b>₹${uCost} per tablet</b> (₹${costVal.toFixed(2)} ÷ ${packUnits} = ₹${uCost})
+            `;
+          }
+        };
+        modal.querySelectorAll('[name=unitsPerPack], [name=mrp], [name=purchasePrice]').forEach((el) => {
+          el.addEventListener('input', updateCalc);
+        });
+        updateCalc();
+      },
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const form = modal.querySelector('#ed-form');
+        if (!form.reportValidity()) return 'keep';
+        await API.put('/api/pharmacy/drugs/' + drug.id, UI.formValues(form));
+        UI.ok('Medicine updated.');
+        if (reloadFn) await reloadFn();
+      },
     });
   }
 
@@ -1331,21 +1523,59 @@
         </div>
         <div class="grid c3">
           ${UI.field({ name: 'genericName', label: 'Generic name' })}
-          ${UI.field({ name: 'form', label: 'Form', options: ['tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler'] })}
+          ${UI.field({ name: 'form', label: 'Form', options: ['tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','suspension','other'] })}
           ${UI.field({ name: 'strength', label: 'Strength' })}
         </div>
+        <div class="grid c3">
+          ${UI.field({ name: 'packSize', label: 'Pack size text', placeholder: 'e.g. 10S, 10x6' })}
+          ${UI.field({ name: 'unitsPerPack', label: 'Tablets / Units per Strip', type: 'number', min: 1, value: 10, required: true })}
+          ${UI.field({ name: 'scheduleType', label: 'Schedule', options: ['', 'OTC', 'H', 'H1', 'X'] })}
+        </div>
         <div class="grid c4">
-          ${UI.field({ name: 'mrp', label: 'MRP', type: 'number', step: '0.01' })}
-          ${UI.field({ name: 'purchasePrice', label: 'Cost', type: 'number', step: '0.01' })}
+          ${UI.field({ name: 'mrp', label: 'Strip MRP (₹)', type: 'number', step: '0.01' })}
+          ${UI.field({ name: 'purchasePrice', label: 'Strip Cost (₹)', type: 'number', step: '0.01' })}
           ${UI.field({ name: 'taxPct', label: 'GST %', type: 'number', value: 12 })}
-          ${UI.field({ name: 'reorderLevel', label: 'Reorder level', type: 'number', value: 20 })}
+          ${UI.field({ name: 'reorderLevel', label: 'Reorder (strips)', type: 'number', value: 20 })}
+        </div>
+        <div id="ad-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 14px;border-radius:6px;margin:10px 0;color:#166534;font-size:13px;line-height:1.6">
         </div>
         <div class="grid c2">
           ${UI.field({ name: 'manufacturer', label: 'Manufacturer' })}
-          ${UI.field({ name: 'scheduleType', label: 'Schedule', options: ['', 'OTC', 'H', 'H1', 'X'] })}
+          ${UI.field({ name: 'hsn', label: 'HSN code', value: '3004' })}
         </div>
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Add</button>`,
+      onMount(modal) {
+        const updateAddCalc = () => {
+          const packUnits = Math.max(1, Number(modal.querySelector('[name=unitsPerPack]').value) || 1);
+          const mrpVal = Number(modal.querySelector('[name=mrp]').value) || 0;
+          const costVal = Number(modal.querySelector('[name=purchasePrice]').value) || 0;
+          const uMrp = packUnits > 0 ? (mrpVal / packUnits).toFixed(2) : '0.00';
+          const uCost = packUnits > 0 ? (costVal / packUnits).toFixed(2) : '0.00';
+          const helper = modal.querySelector('#ad-pricing-helper');
+          if (helper) {
+            helper.innerHTML = `
+              <b>💡 Strip &amp; Unit Pricing Breakdown:</b><br>
+              • 1 Strip/Pack = <b>${packUnits}</b> individual tablet(s) / unit(s)<br>
+              • Sale Rate: <b>₹${uMrp} per tablet</b> (₹${mrpVal.toFixed(2)} ÷ ${packUnits} = ₹${uMrp})<br>
+              • Purchase Cost: <b>₹${uCost} per tablet</b> (₹${costVal.toFixed(2)} ÷ ${packUnits} = ₹${uCost})
+            `;
+          }
+        };
+        modal.querySelectorAll('[name=unitsPerPack], [name=mrp], [name=purchasePrice]').forEach((el) => {
+          el.addEventListener('input', updateAddCalc);
+        });
+        modal.querySelector('[name=form]').addEventListener('change', (e) => {
+          const isTabletOrCap = e.target.value === 'tablet' || e.target.value === 'capsule';
+          if (!isTabletOrCap) {
+            modal.querySelector('[name=unitsPerPack]').value = 1;
+          } else {
+            modal.querySelector('[name=unitsPerPack]').value = 10;
+          }
+          updateAddCalc();
+        });
+        updateAddCalc();
+      },
       async onAction(act, modal) {
         if (act !== 'save') return;
         const form = modal.querySelector('#ad-form');
