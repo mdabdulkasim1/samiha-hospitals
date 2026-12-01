@@ -296,14 +296,19 @@ APP_URL=https://your-domain</pre>
                <a class="btn ghost sm" href="/api/admin/backups/${encodeURIComponent(r.filename)}/download">Download</a>
                <button class="btn ghost sm" data-del="${UI.esc(r.filename)}">Delete</button>
              </div>` : '' },
-      ], rows, { emptyText: 'No backups taken yet.' });
+      ], rows, { emptyText: 'No backups taken yet.', exportName: 'backups' });
 
-      body.querySelectorAll('[data-del]').forEach((btn) => btn.addEventListener('click', async () => {
-        if (!(await UI.confirm(`Delete ${btn.dataset.del}? This cannot be undone.`, { danger: true }))) return;
-        await API.del(`/api/admin/backups/${encodeURIComponent(btn.dataset.del)}`);
-        UI.ok('Backup deleted.');
-        backupTab(body);
-      }));
+      if (!body._bkDelBound) {
+        body._bkDelBound = true;
+        body.addEventListener('click', async (e) => {
+          const btn = e.target.closest('[data-del]');
+          if (!btn) return;
+          if (!(await UI.confirm(`Delete ${btn.dataset.del}? This cannot be undone.`, { danger: true }))) return;
+          await API.del(`/api/admin/backups/${encodeURIComponent(btn.dataset.del)}`);
+          UI.ok('Backup deleted.');
+          backupTab(body);
+        });
+      }
     };
     draw(b.rows);
 
@@ -361,20 +366,25 @@ APP_URL=https://your-domain</pre>
       // Staff & Doctors → Set password.
       { label: '', render: (u) => u.active
         ? `<button class="btn ghost sm" data-reset="${u.id}">Send reset link</button>` : '' },
-    ], staff, { emptyText: 'No staff accounts.' });
+    ], staff, { emptyText: 'No staff accounts.', exportName: 'staff-access' });
 
-    body.querySelectorAll('[data-reset]').forEach((btn) => btn.addEventListener('click', async () => {
-      btn.disabled = true;
-      const out = body.querySelector('#st-out');
-      try {
-        const r = await API.post(`/api/admin/users/${btn.dataset.reset}/send-reset`, {});
-        out.innerHTML = `<div class="alert ok mt">${UI.esc(r.message)}</div>` +
-          (r.devLink ? `<div class="alert warn">Offline mode — give them this link directly:
-            <div class="mono small mt" style="word-break:break-all">${UI.esc(r.devLink)}</div></div>` : '');
-        UI.ok('Reset link sent.');
-      } catch (err) {
-        out.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
-      } finally { btn.disabled = false; }
-    }));
+    if (!body._stResetBound) {
+      body._stResetBound = true;
+      body.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-reset]');
+        if (!btn) return;
+        btn.disabled = true;
+        const out = body.querySelector('#st-out');
+        try {
+          const r = await API.post(`/api/admin/users/${btn.dataset.reset}/send-reset`, {});
+          out.innerHTML = `<div class="alert ok mt">${UI.esc(r.message)}</div>` +
+            (r.devLink ? `<div class="alert warn">Offline mode — give them this link directly:
+              <div class="mono small mt" style="word-break:break-all">${UI.esc(r.devLink)}</div></div>` : '');
+          UI.ok('Reset link sent.');
+        } catch (err) {
+          out.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
+        } finally { btn.disabled = false; }
+      });
+    }
   }
 })();

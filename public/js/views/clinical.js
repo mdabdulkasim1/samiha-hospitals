@@ -19,8 +19,13 @@
       { label: 'Waiting', render: (r) => UI.esc(UI.ago(r.arrived_at)) },
       { label: '', render: (r) => `<button class="btn sm" data-open="${r.id}">Open</button>` },
     ], rows, { emptyText: 'Nobody is waiting at this station.' });
-    host.querySelectorAll('[data-open]').forEach((b) =>
-      b.addEventListener('click', () => onPick(Number(b.dataset.open))));
+    if (!host._clinOpenBound) {
+      host._clinOpenBound = true;
+      host.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-open]');
+        if (b) onPick(Number(b.dataset.open));
+      });
+    }
     UI.bindRows(host, rows, (r) => onPick(r.id));
   };
 
@@ -519,10 +524,15 @@
       appointmentId: Number(b.dataset.appt) || null,
       visitId: Number(b.dataset.visit) || null,
     });
-    list.querySelectorAll('[data-summary]').forEach((b) => b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      open(b);
-    }));
+    if (!list._clinSumBound) {
+      list._clinSumBound = true;
+      list.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-summary]');
+        if (!b) return;
+        e.stopPropagation();
+        open(b);
+      });
+    }
     UI.bindRows(list, live, (r) => {
       if (!r.patient_id) return;
       openPatientSummary({

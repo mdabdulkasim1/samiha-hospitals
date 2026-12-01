@@ -284,12 +284,17 @@
             { label: '', render: (r) => r.status === 'due' && canWrite && APP.can(['nurse', 'ward'])
               ? `<div class="btn-row"><button class="btn sm" data-mar="${r.id}" data-st="given">Given</button>
                  <button class="btn ghost sm" data-mar="${r.id}" data-st="held">Held</button></div>` : '' },
-          ], rows, { emptyText: 'Nothing scheduled for this day.' });
-          host.querySelectorAll('[data-mar]').forEach((b) => b.addEventListener('click', async () => {
-            await API.post(`/api/ipd/mar/${b.dataset.mar}`, { status: b.dataset.st });
-            UI.ok(`Marked ${b.dataset.st}.`);
-            loadMar();
-          }));
+          ], rows, { emptyText: 'Nothing scheduled for this day.', exportName: 'ipd-mar' });
+          if (!host._ipdMarBound) {
+            host._ipdMarBound = true;
+            host.addEventListener('click', async (e) => {
+              const b = e.target.closest('[data-mar]');
+              if (!b) return;
+              await API.post(`/api/ipd/mar/${b.dataset.mar}`, { status: b.dataset.st });
+              UI.ok(`Marked ${b.dataset.st}.`);
+              loadMar();
+            });
+          }
         };
         body.querySelector('#mar-date').addEventListener('change', loadMar);
         const am = body.querySelector('#add-med');

@@ -432,22 +432,359 @@
       return `<div class="empty"><div class="big">${icon}</div><div>${esc(text)}</div></div>`;
     },
     loading() { return '<div class="loading"><span class="spinner"></span></div>'; },
-    table(columns, rows, { onRow, emptyText = 'Nothing to show yet.' } = {}) {
-      if (!rows || !rows.length) return UI.empty(emptyText);
-      const head = columns.map((c) => `<th${c.num ? ' class="num"' : ''}>${esc(c.label)}</th>`).join('');
-      const body = rows.map((r, i) => {
-        const cells = columns.map((c) => `<td${c.num ? ' class="num"' : ''}>${c.render ? c.render(r, i) : esc(r[c.key])}</td>`).join('');
-        return `<tr class="${onRow ? 'clickable' : ''}" data-row="${i}">${cells}</tr>`;
-      }).join('');
-      return `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+    _tables: new Map(),
+    _dtStates: new Map(),
+    _dtSeq: 0,
+    _dtBound: false,
+    _dtTmp: null,
+    _dtBindDoc() {
+      if (UI._dtBound) return;
+      UI._dtBound = true;
+      const prune = () => {
+        for (const [k] of UI._tables) {
+          if (!document.getElementById(k)) UI._tables.delete(k);
+        }
+      };
+      document.addEventListener('click', (e) => {
+        const th = e.target.closest('.dt-wrap th.dt-sortable');
+        if (th) {
+          const wrap = th.closest('.dt-wrap');
+          const st = UI._tables.get(wrap?.id);
+          if (!st) return;
+          const idx = Number(th.dataset.col);
+          if (st.sortIdx === idx) st.sortDir = st.sortDir === 'asc' ? 'desc' : 'asc';
+          else { st.sortIdx = idx; st.sortDir = 'asc'; }
+          st.page = 1;
+          UI._dtRefresh(wrap, st);
+          prune();
+          return;
+        }
+        const pg = e.target.closest('.dt-wrap .dt-page[data-page]');
+        if (pg && !pg.disabled) {
+          const wrap = pg.closest('.dt-wrap');
+          const st = UI._tables.get(wrap?.id);
+          if (!st) return;
+          st.page = Number(pg.dataset.page) || 1;
+          UI._dtRefresh(wrap, st);
+          prune();
+          return;
+        }
+        const exp = e.target.closest('.dt-wrap .dt-export');
+        if (exp) {
+          const wrap = exp.closest('.dt-wrap');
+          const st = UI._tables.get(wrap?.id);
+          if (st) UI._dtExportCsv(st);
+          prune();
+        }
+      });
+      document.addEventListener('input', (e) => {
+        const inp = e.target.closest('.dt-wrap .dt-search');
+        if (!inp) return;
+        const wrap = inp.closest('.dt-wrap');
+        const st = UI._tables.get(wrap?.id);
+        if (!st) return;
+        st.query = inp.value;
+        st.page = 1;
+        UI._dtRefresh(wrap, st);
+        prune();
+      });
+      document.addEventListener('change', (e) => {
+        const sel = e.target.closest('.dt-wrap .dt-size');
+        if (!sel) return;
+        const wrap = sel.closest('.dt-wrap');
+        const st = UI._tables.get(wrap?.id);
+        if (!st) return;
+        st.pageSize = Number(sel.value) || 0;
+        st.page = 1;
+        UI._dtRefresh(wrap, st);
+        prune();
+      });
     },
-    /** Wire row clicks for a table rendered by UI.table. */
-    bindRows(scope, rows, handler) {
-      scope.querySelectorAll('tr[data-row]').forEach((tr) => {
-        tr.addEventListener('click', (e) => {
-          if (e.target.closest('button, a, input, select')) return;
-          handler(rows[Number(tr.dataset.row)], e);
+    _dtCellText(html) {
+      if (html == null) return '';
+      const s = String(html);
+      if (!/[<&]/.test(s)) return s.replace(/\s+/g, ' ').trim();
+      if (!UI._dtTmp) UI._dtTmp = document.createElement('div');
+      UI._dtTmp.innerHTML = s;
+      UI._dtTmp.querySelectorAll('input, select, textarea').forEach((ctrl) => {
+        let v = '';
+        if (ctrl.tagName === 'SELECT') v = ctrl.options[ctrl.selectedIndex]?.text || ctrl.value || '';
+        else if (ctrl.type === 'checkbox') v = ctrl.checked ? 'Yes' : 'No';
+        else v = ctrl.value || ctrl.getAttribute('value') || '';
+        ctrl.replaceWith(document.createTextNode(v));
+      });
+      return (UI._dtTmp.textContent || '').replace(/\s+/g, ' ').trim();
+    },
+    _dtSortKey(val, isNum) {
+      if (val == null || val === '') return { empty: true, num: 0, str: '' };
+      if (typeof val === 'number') return { empty: false, num: val, str: String(val), isNum: true };
+      const s = String(val).trim();
+      if (!s || s === '—' || s === '-') return { empty: true, num: 0, str: '' };
+      if (isNum || /^[₹+\-\s]*[\d,]+(?:\.\d+)?%?$/.test(s)) {
+        const n = Number(s.replace(/[₹,\s%]/g, ''));
+        if (Number.isFinite(n)) return { empty: false, num: n, str: s, isNum: true };
+      }
+      if (/^\d{4}-\d{2}-\d{2}/.test(s) || /^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}/.test(s)) {
+        const t = Date.parse(s);
+        if (Number.isFinite(t)) return { empty: false, num: t, str: s, isNum: true };
+      }
+      return { empty: false, num: 0, str: s, isNum: false };
+    },
+    _dtPrepareRow(st, i) {
+      if (st.cache[i]) return st.cache[i];
+      const r = st.rows[i];
+      const htmls = [];
+      const texts = [];
+      for (let c = 0; c < st.columns.length; c++) {
+        const col = st.columns[c];
+        const h = col.render ? col.render(r, i) : esc(r[col.key]);
+        htmls.push(h);
+        texts.push(UI._dtCellText(h));
+      }
+      const entry = {
+        idx: i,
+        htmls,
+        texts,
+        search: texts.filter((_, c) => st.colMeta[c].searchable).join(' ').toLowerCase(),
+      };
+      st.cache[i] = entry;
+      return entry;
+    },
+    _dtFilteredIndices(st) {
+      const q = (st.query || '').trim().toLowerCase();
+      const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+      const out = [];
+      for (let i = 0; i < st.rows.length; i++) {
+        const row = UI._dtPrepareRow(st, i);
+        if (!terms.length || terms.every((t) => row.search.includes(t))) out.push(i);
+      }
+      if (st.sortIdx >= 0 && st.columns[st.sortIdx]) {
+        const c = st.sortIdx;
+        const col = st.columns[c];
+        const dir = st.sortDir === 'desc' ? -1 : 1;
+        out.sort((ia, ib) => {
+          const ra = st.rows[ia];
+          const rb = st.rows[ib];
+          const va = col.sortValue ? col.sortValue(ra, ia) : st.cache[ia].texts[c];
+          const vb = col.sortValue ? col.sortValue(rb, ib) : st.cache[ib].texts[c];
+          const ka = UI._dtSortKey(va, col.num);
+          const kb = UI._dtSortKey(vb, col.num);
+          if (ka.empty && kb.empty) return ia - ib;
+          if (ka.empty) return 1;
+          if (kb.empty) return -1;
+          let cmp = 0;
+          if (ka.isNum && kb.isNum) cmp = ka.num - kb.num;
+          else cmp = ka.str.localeCompare(kb.str, undefined, { numeric: true, sensitivity: 'base' });
+          return cmp !== 0 ? cmp * dir : ia - ib;
         });
+      }
+      return out;
+    },
+    _dtRenderBody(st, indices) {
+      const { columns, opts } = st;
+      if (!indices.length) {
+        return `<tr class="dt-empty-row"><td colspan="${columns.length}">No matching rows for "${esc(st.query.trim())}".</td></tr>`;
+      }
+      const clickable = opts.onRow || st.rowBound ? 'clickable' : '';
+      return indices.map((origIdx) => {
+        const rowCache = UI._dtPrepareRow(st, origIdx);
+        const cells = columns.map((c, ci) => `<td${c.num ? ' class="num"' : ''}>${rowCache.htmls[ci]}</td>`).join('');
+        return `<tr class="${clickable}" data-row="${origIdx}">${cells}</tr>`;
+      }).join('');
+    },
+    _dtRenderFoot(st, totalMatched, start, end, totalPages) {
+      if (st.opts.paginate === false) {
+        return `<div class="dt-info">Showing <b>${totalMatched}</b> of <b>${st.rows.length}</b> entries</div>`;
+      }
+      const rangeText = totalMatched
+        ? `Showing <b>${start + 1}–${end}</b> of <b>${totalMatched}</b>${totalMatched < st.rows.length ? ` (filtered from ${st.rows.length})` : ''}`
+        : `Showing <b>0</b> of <b>${st.rows.length}</b>`;
+      if (totalPages <= 1) return `<div class="dt-info">${rangeText}</div>`;
+      const p = st.page;
+      const nums = new Set([1, totalPages, p - 1, p, p + 1].filter((n) => n >= 1 && n <= totalPages));
+      const sortedNums = [...nums].sort((a, b) => a - b);
+      let btns = `<button type="button" class="dt-page" data-page="1" ${p <= 1 ? 'disabled' : ''} title="First page">«</button>`
+               + `<button type="button" class="dt-page" data-page="${p - 1}" ${p <= 1 ? 'disabled' : ''} title="Previous page">‹</button>`;
+      let prev = 0;
+      for (const n of sortedNums) {
+        if (prev && n - prev > 1) btns += '<span class="dt-ellipsis">…</span>';
+        btns += `<button type="button" class="dt-page${n === p ? ' active' : ''}" data-page="${n}">${n}</button>`;
+        prev = n;
+      }
+      btns += `<button type="button" class="dt-page" data-page="${p + 1}" ${p >= totalPages ? 'disabled' : ''} title="Next page">›</button>`
+            + `<button type="button" class="dt-page" data-page="${totalPages}" ${p >= totalPages ? 'disabled' : ''} title="Last page">»</button>`;
+      return `<div class="dt-info">${rangeText}</div><div class="dt-pages">${btns}</div>`;
+    },
+    _dtPageSlice(st) {
+      const matched = UI._dtFilteredIndices(st);
+      const total = matched.length;
+      if (st.opts.paginate === false || !st.pageSize || st.pageSize <= 0) {
+        return { matched, slice: matched, start: 0, end: total, totalPages: 1 };
+      }
+      const totalPages = Math.max(1, Math.ceil(total / st.pageSize));
+      if (st.page > totalPages) st.page = totalPages;
+      if (st.page < 1) st.page = 1;
+      const start = (st.page - 1) * st.pageSize;
+      const end = Math.min(start + st.pageSize, total);
+      return { matched, slice: matched.slice(start, end), start, end, totalPages };
+    },
+    _dtRefresh(wrap, st) {
+      if (st.opts.stateKey) {
+        UI._dtStates.set(st.opts.stateKey, {
+          sortIdx: st.sortIdx, sortDir: st.sortDir, query: st.query, page: st.page, pageSize: st.pageSize,
+        });
+      }
+      const { matched, slice, start, end, totalPages } = UI._dtPageSlice(st);
+      const theadTr = wrap.querySelector('thead tr');
+      if (theadTr) {
+        theadTr.querySelectorAll('th').forEach((th, ci) => {
+          th.classList.remove('dt-asc', 'dt-desc');
+          const ind = th.querySelector('.dt-sort-ind');
+          if (st.sortIdx === ci) {
+            th.classList.add(st.sortDir === 'desc' ? 'dt-desc' : 'dt-asc');
+            if (ind) ind.textContent = st.sortDir === 'desc' ? '↓' : '↑';
+          } else if (ind) ind.textContent = '↕';
+        });
+      }
+      const tbody = wrap.querySelector('tbody');
+      if (tbody) tbody.innerHTML = UI._dtRenderBody(st, slice);
+      const foot = wrap.querySelector('.dt-foot');
+      if (foot) foot.innerHTML = UI._dtRenderFoot(st, matched.length, start, end, totalPages);
+      if (typeof st.opts.onRender === 'function') st.opts.onRender(wrap, st);
+    },
+    _dtExportCsv(st) {
+      const matched = UI._dtFilteredIndices(st);
+      const exportCols = st.columns
+        .map((c, ci) => ({ c, ci }))
+        .filter(({ c, ci }) => st.colMeta[ci].exportable);
+      if (!exportCols.length) return;
+      const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [exportCols.map(({ c }) => csvCell(c.label)).join(',')];
+      for (const origIdx of matched) {
+        const r = st.rows[origIdx];
+        UI._dtPrepareRow(st, origIdx);
+        lines.push(exportCols.map(({ c, ci }) => {
+          const val = c.exportValue ? c.exportValue(r, origIdx) : st.cache[origIdx].texts[ci];
+          return csvCell(val);
+        }).join(','));
+      }
+      const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const slug = String(st.opts.exportName || 'table-export').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'export';
+      a.href = url;
+      a.download = `${slug}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+    exportCsv(columns, rows, filename = 'export') {
+      const fake = {
+        columns,
+        rows: rows || [],
+        opts: { exportName: filename },
+        colMeta: columns.map((c) => ({
+          searchable: c.searchable !== false,
+          exportable: c.exportable !== undefined ? c.exportable : Boolean(c.label && String(c.label).trim() && !c.action && !/^(action|actions)$/i.test(String(c.label).trim())),
+        })),
+        cache: new Array((rows || []).length),
+        query: '',
+        sortIdx: -1,
+        sortDir: 'asc',
+      };
+      UI._dtExportCsv(fake);
+    },
+    table(columns, rows, opts = {}) {
+      const { emptyText = 'Nothing to show yet.' } = opts;
+      if (!rows || !rows.length) return UI.empty(emptyText);
+      UI._dtBindDoc();
+      const id = opts.id || `dt_${++UI._dtSeq}`;
+      const colMeta = columns.map((c) => {
+        const lbl = c.label != null ? String(c.label).trim() : '';
+        const isAct = !lbl || c.action === true || /^(action|actions)$/i.test(lbl);
+        return {
+          sortable: c.sortable !== undefined ? c.sortable : !isAct,
+          searchable: c.searchable !== undefined ? c.searchable : !isAct,
+          exportable: c.exportable !== undefined ? c.exportable : !isAct,
+        };
+      });
+      if (opts.bare) {
+        const head = columns.map((c) => `<th${c.num ? ' class="num"' : ''}>${esc(c.label)}</th>`).join('');
+        const body = rows.map((r, i) => {
+          const cells = columns.map((c) => `<td${c.num ? ' class="num"' : ''}>${c.render ? c.render(r, i) : esc(r[c.key])}</td>`).join('');
+          return `<tr class="${opts.onRow ? 'clickable' : ''}" data-row="${i}">${cells}</tr>`;
+        }).join('');
+        UI._tables.set(id, { id, columns, rows, opts, colMeta, cache: [], query: '', sortIdx: -1, sortDir: 'asc', page: 1, pageSize: 0 });
+        return `<div class="table-wrap" id="${id}" data-dt="${id}"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+      }
+      const saved = opts.stateKey ? UI._dtStates.get(opts.stateKey) : null;
+      const defaultSize = opts.pageSize !== undefined ? opts.pageSize : 25;
+      const st = {
+        id,
+        columns,
+        rows,
+        opts,
+        colMeta,
+        cache: new Array(rows.length),
+        query: saved?.query ?? '',
+        sortIdx: saved?.sortIdx ?? -1,
+        sortDir: saved?.sortDir ?? 'asc',
+        page: saved?.page ?? 1,
+        pageSize: saved?.pageSize ?? defaultSize,
+      };
+      UI._tables.set(id, st);
+      const { matched, slice, start, end, totalPages } = UI._dtPageSlice(st);
+      const head = columns.map((c, ci) => {
+        const meta = colMeta[ci];
+        const cls = [c.num ? 'num' : '', meta.sortable ? 'dt-sortable' : '',
+          st.sortIdx === ci ? (st.sortDir === 'desc' ? 'dt-desc' : 'dt-asc') : ''].filter(Boolean).join(' ');
+        const ind = meta.sortable ? `<span class="dt-sort-ind">${st.sortIdx === ci ? (st.sortDir === 'desc' ? '↓' : '↑') : '↕'}</span>` : '';
+        return `<th${cls ? ` class="${cls}"` : ''} data-col="${ci}">${esc(c.label)}${ind}</th>`;
+      }).join('');
+      const body = UI._dtRenderBody(st, slice);
+      const foot = UI._dtRenderFoot(st, matched.length, start, end, totalPages);
+      const sizes = [10, 25, 50, 100, 0];
+      const sizeOptions = sizes.map((n) => `<option value="${n}"${st.pageSize === n ? ' selected' : ''}>${n ? `${n} / page` : 'All'}</option>`).join('');
+      const showSearch = opts.searchable !== false;
+      const showExport = opts.exportable !== false;
+      const showPaginate = opts.paginate !== false;
+      const showBar = showSearch || showExport || showPaginate || opts.actions;
+      return `<div class="dt-wrap" id="${id}" data-dt="${id}">`
+        + (showBar ? `<div class="dt-bar">`
+          + (showSearch ? `<div class="dt-search-wrap"><input type="search" class="dt-search" placeholder="${esc(opts.searchPlaceholder || 'Search…')}" value="${esc(st.query)}" aria-label="Search table"></div>` : '<div></div>')
+          + `<div class="dt-controls">`
+            + (opts.actions ? `<div class="dt-actions">${opts.actions}</div>` : '')
+            + (showPaginate ? `<select class="dt-size" aria-label="Rows per page">${sizeOptions}</select>` : '')
+            + (showExport ? `<button type="button" class="btn ghost sm dt-export" title="Export filtered rows to CSV"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> Export CSV</button>` : '')
+          + `</div></div>` : '')
+        + `<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`
+        + `<div class="dt-foot">${foot}</div>`
+        + `</div>`;
+    },
+    /** Wire row clicks for a table rendered by UI.table (survives sort/filter/pagination). */
+    bindRows(scope, rows, handler) {
+      if (!scope) return;
+      const dtEl = scope.classList?.contains('dt-wrap') || scope.hasAttribute?.('data-dt')
+        ? scope
+        : scope.querySelector('[data-dt]');
+      if (dtEl && UI._tables.has(dtEl.id)) {
+        const st = UI._tables.get(dtEl.id);
+        st.rowBound = true;
+        dtEl.querySelectorAll('tbody tr[data-row]').forEach((tr) => tr.classList.add('clickable'));
+      }
+      scope._dtRowHandler = { rows, handler };
+      if (scope._dtRowBound) return;
+      scope._dtRowBound = true;
+      scope.addEventListener('click', (e) => {
+        if (e.target.closest('button, a, input, select, textarea, label')) return;
+        const tr = e.target.closest('tbody tr[data-row]');
+        if (!tr || !scope._dtRowHandler) return;
+        const wrap = tr.closest('[data-dt]');
+        const st = wrap ? UI._tables.get(wrap.id) : null;
+        const list = st ? st.rows : scope._dtRowHandler.rows;
+        const item = list?.[Number(tr.dataset.row)];
+        if (item !== undefined) scope._dtRowHandler.handler(item, e);
       });
     },
     bars(items, { colour = '' } = {}) {

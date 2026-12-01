@@ -52,11 +52,27 @@ test('the rate card is one row per item, and every row is a real one', () => {
   }
 });
 
-test('seeding leaves nothing in the catalogue unpriced', () => {
-  const services = db.prepare('SELECT COUNT(*) AS c FROM services WHERE COALESCE(price,0) = 0').get().c;
-  const tests = db.prepare('SELECT COUNT(*) AS c FROM lab_tests WHERE COALESCE(price,0) = 0').get().c;
+test('seeding leaves nothing the ERP ships unpriced', () => {
+  /*
+   * Everything the system brings with it carries a rate, as it always has.
+   * The clinic's own directory board is the exception and is meant to be:
+   * those four hundred lines arrive with no rate because the clinic prices
+   * them itself, and they are excluded here by the mark that says so —
+   * never by being quietly given a figure nobody chose.
+   */
+  const services = db.prepare(
+    `SELECT COUNT(*) AS c FROM services
+      WHERE COALESCE(price,0) = 0 AND rate_set_at IS NULL AND directory_code IS NULL`).get().c;
+  const tests = db.prepare(
+    `SELECT COUNT(*) AS c FROM lab_tests
+      WHERE COALESCE(price,0) = 0 AND rate_set_at IS NULL`).get().c;
   assert.strictEqual(services, 0, 'every service the clinic does has a rate');
   assert.strictEqual(tests, 0, 'and so does every test it measures');
+
+  // And the board itself is there, unpriced, waiting for the owner.
+  const board = db.prepare(
+    'SELECT COUNT(*) AS c FROM services WHERE directory_code IS NOT NULL').get().c;
+  assert.ok(board > 200, `the clinic's directory is loaded, got ${board} line(s)`);
 
   // Spot-checks against the printed card, so a mangled import is caught.
   assert.strictEqual(priceOf('CONS-NEW'), 150);

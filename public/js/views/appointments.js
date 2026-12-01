@@ -9,6 +9,7 @@
     async render(el, params) {
       APP.actions([
         { id: 'new', label: '+ Book appointment', kind: '', onClick: () => openBooking(params) },
+        { id: 'lab', label: '+ Lab / health package', onClick: () => openLabVisit() },
         { id: 'upcoming', label: '◷ Upcoming Appointment List', kind: 'teal', onClick: () => APP.navigate('upcoming-appointments') },
       ]);
 
@@ -28,7 +29,8 @@
               `<option value="${s}">${UI.titleise(s)}</option>`).join('')}
           </select>
         </div>
-        <div class="card"><div class="card-body tight" id="alist">${UI.loading()}</div></div>`;
+        <div class="card"><div class="card-body tight" id="alist">${UI.loading()}</div></div>
+        <div id="lab-bookings"></div>`;
 
       el.querySelector('#tab-upcoming').addEventListener('click', () => APP.navigate('upcoming-appointments'));
 
@@ -51,6 +53,7 @@
           { label: 'Reason', render: (a) => UI.esc(a.reason || '—') },
         ], res.rows, { emptyText: 'No appointments for this day.' });
         UI.bindRows(host, res.rows, openAppointment);
+        await drawLabBookings(el.querySelector('#lab-bookings'));
         APP.setSubtitle(`${res.rows.length} appointment(s) on ${UI.date(el.querySelector('#a-date').value)}`);
       };
 
@@ -61,6 +64,213 @@
   });
 
   // ------------------------------------------------------------- booking flow
+  /**
+   * Today's lab visits, under the day's appointments.
+   *
+   * They are not appointments — nobody is waiting for a doctor — but the
+   * desk that booked them has to be able to see where they have got to
+   * without opening the laboratory's own screen. One line each: who, what
+   * they came for, and whether the counter has let them through.
+   */
+  async function drawLabBookings(host) {
+    if (!host) return;
+    let rows;
+    try { rows = (await API.get('/api/lab/orders' + API.qs({ limit: 50 }))).rows || []; }
+    catch { host.innerHTML = ''; return; }
+
+    const today = UI.today();
+    const mine = rows.filter((o) => !o.visit_id && o.referred_by
+      && String(o.ordered_at || '').slice(0, 10) === today);
+    if (!mine.length) { host.innerHTML = ''; return; }
+
+    host.innerHTML = `
+      <div class="card mt"><div class="card-head"><h3>Lab visits today</h3>
+        <span class="muted small">Came for a test, not for a doctor</span></div>
+        <div class="card-body tight">${UI.table([
+    { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` },
+    { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>`
+      + `<div class="muted small">${UI.esc(o.uhid)}</div>` },
+    { label: 'Referred by', render: (o) => UI.esc(o.referral || '—') },
+    { label: 'Asked for', render: (o) => (o.tests
+      ? `<div class="small">${UI.esc(o.tests)}</div>`
+      : '<span class="muted small">chosen at the counter</span>') },
+    { label: 'Where it is', render: (o) => (o.released
+      ? UI.badge('With the lab', 'ok')
+      : UI.badge('At the cash counter', 'warn')) },
+    { label: 'Booked', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
+  ], mine)}</div></div>`;
+  }
+
+  /**
+   * A patient who has come for a test, not for a doctor.
+   *
+   * The whole of reception's part: who they are, who sent them, and what
+   * they have asked for if they have said. Then it goes to the counter,
+   * because the clinic does not put a needle in anybody before the money
+   * is settled — and the counter is also where the package is chosen,
+   * since a patient picking between health packages is choosing by price.
+   */
+  async function openLabVisit() {
+    const [doctors, catalogue] = await Promise.all([
+      API.get('/api/masters/staff?role=doctor').catch(() => []),
+      API.get('/api/masters/lab-tests').catch(() => []),
+    ]);
+    const ours = (doctors || []).filter((d) => d.active !== 0);
+    const packages = (catalogue || []).filter((t) => t.bill_group === 'Health packages');
+    const state = { patient: null, tests: [] };
+
+    UI.modal({
+      title: 'Lab visit — no doctor',
+      size: 'wide',
+      body: `
+        <div class="grid c2">
+          <div>
+            <fieldset><legend>Patient</legend>
+              <input type="search" id="lv-q" placeholder="Search name, UHID or phone…">
+              <div id="lv-results" class="mt"></div>
+              <div id="lv-chosen"></div>
+              <div class="muted small mt">Not registered yet? Register them under Patients
+                first — a sample needs a file to report into.</div>
+            </fieldset>
+
+            <fieldset><legend>Who sent them</legend>
+              ${UI.field({ name: 'referredBy', label: 'Referred by', value: 'self',
+    options: [{ value: 'self', label: 'Self — came on their own' },
+      { value: 'internal', label: 'A doctor of this clinic' },
+      { value: 'external', label: 'An outside doctor or hospital' }] })}
+              <div id="lv-internal" hidden>
+                ${UI.field({ name: 'doctorId', label: 'Our doctor', value: '',
+    options: [{ value: '', label: 'Choose…' },
+      ...ours.map((d) => ({ value: String(d.id), label: `${d.name}${
+        d.department_name ? ` · ${d.department_name}` : ''}` }))] })}
+              </div>
+              <div id="lv-external" hidden>
+                ${UI.field({ name: 'referrerName', label: 'Doctor or hospital',
+    placeholder: 'e.g. Dr R. Kumar, Palayamkottai' })}
+                <div class="muted small">Kept so the report can go back to them, and so the
+                  clinic knows who refers to it.</div>
+              </div>
+            </fieldset>
+          </div>
+
+          <div>
+            <fieldset><legend>What they asked for <span class="muted small">— optional</span></legend>
+              <div class="muted small mb">Leave this empty if they are choosing at the counter.
+                Anything put here is what the cashier will be asked to bill.</div>
+              <input type="search" id="lv-testq" placeholder="A package, or a test by name…">
+              <div class="picker-list" id="lv-testlist" style="max-height:220px"></div>
+              <div id="lv-picked" class="mt"></div>
+            </fieldset>
+            ${UI.field({ name: 'notes', label: 'Anything the bench should know',
+    placeholder: 'e.g. fasting since 9pm' })}
+          </div>
+        </div>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+        <button class="btn primary" data-act="save" disabled>Send to the cash counter</button>`,
+      onMount(modal) { wireLabVisit(modal, state, packages, catalogue || []); },
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const v = UI.formValues(modal);
+        if (!state.patient) { UI.err('Choose the patient first.'); return 'keep'; }
+        try {
+          const out = await API.post('/api/lab/walk-in', {
+            patientId: state.patient.id,
+            referredBy: v.referredBy,
+            doctorId: v.referredBy === 'internal' ? Number(v.doctorId) || null : null,
+            referrerName: v.referredBy === 'external' ? v.referrerName : null,
+            tests: state.tests.map((t) => t.id),
+            notes: v.notes,
+          });
+          UI.ok(`${out.order.order_no} raised${out.token ? ` — token ${out.token.label}` : ''}. ${out.note}`);
+          APP.reload();
+        } catch (err) { UI.err(err.message); return 'keep'; }
+        return undefined;
+      },
+    });
+  }
+
+  function wireLabVisit(modal, state, packages, catalogue) {
+    const saveBtn = (modal.closest('.modal') || document).querySelector('[data-act=save]');
+    const refresh = () => { if (saveBtn) saveBtn.disabled = !state.patient; };
+
+    const ref = modal.querySelector('[name=referredBy]');
+    const onRef = () => {
+      modal.querySelector('#lv-internal').hidden = ref.value !== 'internal';
+      modal.querySelector('#lv-external').hidden = ref.value !== 'external';
+    };
+    ref.addEventListener('change', onRef);
+    onRef();
+
+    let t;
+    modal.querySelector('#lv-q').addEventListener('input', (e) => {
+      clearTimeout(t);
+      t = setTimeout(async () => {
+        const q = e.target.value.trim();
+        const host = modal.querySelector('#lv-results');
+        if (q.length < 2) return void (host.innerHTML = '');
+        const res = await API.get('/api/patients' + API.qs({ q, limit: 6, stage: 'registered' }));
+        host.innerHTML = res.rows.map((p) =>
+          `<button type="button" class="btn ghost sm block mb" data-pid="${p.id}"
+             style="justify-content:flex-start">${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}
+             · ${UI.esc(p.uhid)} · ${UI.esc(p.phone || '')}</button>`).join('')
+          || '<div class="muted small">No match. Register them under Patients first.</div>';
+        host.querySelectorAll('[data-pid]').forEach((b) => b.addEventListener('click', () => {
+          state.patient = res.rows.find((p) => p.id === Number(b.dataset.pid));
+          host.innerHTML = '';
+          modal.querySelector('#lv-q').value = '';
+          modal.querySelector('#lv-chosen').innerHTML = `<div class="alert ok">
+            <b>${UI.esc(state.patient.first_name)} ${UI.esc(state.patient.last_name || '')}</b>
+            · ${UI.esc(state.patient.uhid)}
+            <button type="button" class="btn ghost sm" id="lv-clear">Change</button></div>`;
+          modal.querySelector('#lv-clear').addEventListener('click', () => {
+            state.patient = null;
+            modal.querySelector('#lv-chosen').innerHTML = '';
+            refresh();
+          });
+          refresh();
+        }));
+      }, 220);
+    });
+
+    const list = modal.querySelector('#lv-testlist');
+    const drawPicked = () => {
+      modal.querySelector('#lv-picked').innerHTML = state.tests.length
+        ? state.tests.map((x) => `<span class="pill">${UI.esc(x.name)}
+            <button type="button" class="link-btn" data-drop="${x.id}">×</button></span>`).join(' ')
+        : '<span class="muted small">Nothing named — the counter will choose.</span>';
+      modal.querySelectorAll('[data-drop]').forEach((b) => b.addEventListener('click', () => {
+        state.tests = state.tests.filter((x) => x.id !== Number(b.dataset.drop));
+        drawPicked();
+      }));
+    };
+    const drawList = (rows) => {
+      list.innerHTML = rows.length ? rows.map((r) => `
+        <button type="button" class="picker-item" data-test="${r.id}" data-name="${UI.esc(r.name)}">
+          <span class="picker-text"><b>${UI.esc(r.name)}</b>
+            <span class="muted small">${UI.esc(r.bill_group || '')}</span></span>
+          <span class="muted small">${r.price ? UI.money(r.price) : 'rate at the counter'}</span>
+        </button>`).join('') : '<div class="muted small" style="padding:8px">No match.</div>';
+      list.querySelectorAll('[data-test]').forEach((b) => b.addEventListener('click', () => {
+        const id = Number(b.dataset.test);
+        if (!state.tests.some((x) => x.id === id)) state.tests.push({ id, name: b.dataset.name });
+        drawPicked();
+      }));
+    };
+    drawList(packages);
+    drawPicked();
+
+    let tt;
+    modal.querySelector('#lv-testq').addEventListener('input', (e) => {
+      clearTimeout(tt);
+      tt = setTimeout(async () => {
+        const q = e.target.value.trim().toLowerCase();
+        if (!q) return drawList(packages);
+        return drawList(catalogue
+          .filter((t) => t.name.toLowerCase().includes(q) || String(t.code).toLowerCase().includes(q))
+          .slice(0, 25));
+      }, 220);
+    });
+  }
   async function openBooking(params = {}) {
     const [doctors, departments, services] = await Promise.all([
       API.get('/api/masters/staff?role=doctor'),

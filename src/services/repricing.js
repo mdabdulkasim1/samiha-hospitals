@@ -33,11 +33,24 @@ function tariffFor(item, invoice) {
     const row = db.prepare('SELECT price FROM services WHERE id = ? AND active = 1').get(item.ref_id);
     return row && row.price > 0 ? row.price : null;
   }
+  /*
+   * A diagnostic reaches a bill by two different roads and the line says
+   * which. 'lab' is a test a doctor ordered, and the reference is the line
+   * of that order. 'test' is one sold straight off the charge board to
+   * somebody who walked in for it, and the reference is the catalogue
+   * entry itself. Reading one as the other finds a row by coincidence of
+   * id and reprices the wrong thing.
+   */
   if (item.ref_type === 'lab' && item.ref_id) {
     const row = db.prepare(
       `SELECT t.price FROM lab_order_items i JOIN lab_tests t ON t.id = i.test_id
         WHERE i.id = ? AND t.active = 1`
     ).get(item.ref_id);
+    return row && row.price > 0 ? row.price : null;
+  }
+  if (item.ref_type === 'test' && item.ref_id) {
+    const row = db.prepare('SELECT price FROM lab_tests WHERE id = ? AND active = 1')
+      .get(item.ref_id);
     return row && row.price > 0 ? row.price : null;
   }
   if (item.ref_type === 'consultation') {

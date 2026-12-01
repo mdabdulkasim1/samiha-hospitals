@@ -152,12 +152,25 @@
           : `<div class="btn-row nowrap">
                <button class="btn ghost sm" data-edit="${r.id}">Edit</button>
                <button class="btn ghost sm danger" data-void="${r.id}">Void</button></div>` },
-      ], data.rows, { emptyText: 'Nothing in the book for these dates.' });
+      ], data.rows, { emptyText: 'Nothing in the book for these dates.', exportName: 'cash-book' });
 
-      host.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () =>
-        openEntry(data.rows.find((r) => String(r.id) === b.dataset.edit), load)));
-      host.querySelectorAll('[data-void]').forEach((b) => b.addEventListener('click', () =>
-        openVoid(data.rows.find((r) => String(r.id) === b.dataset.void), load)));
+      host._cbRows = data.rows;
+      if (!host._cbBound) {
+        host._cbBound = true;
+        host.addEventListener('click', (e) => {
+          const ed = e.target.closest('[data-edit]');
+          if (ed) {
+            const row = (host._cbRows || []).find((r) => String(r.id) === ed.dataset.edit);
+            if (row) openEntry(row, load);
+            return;
+          }
+          const vd = e.target.closest('[data-void]');
+          if (vd) {
+            const row = (host._cbRows || []).find((r) => String(r.id) === vd.dataset.void);
+            if (row) openVoid(row, load);
+          }
+        });
+      }
     };
 
     body.querySelector('#cb-out').addEventListener('click', () => openEntry({ direction: 'out' }, load));

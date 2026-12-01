@@ -190,32 +190,45 @@
             ? `<button class="btn ghost sm" data-one="${d.id}">Print</button>`
             : `<button class="btn sm" data-gen="${d.id}">Generate</button>
                <button class="btn ghost sm" data-link="${d.id}">Scan pack</button>`) },
-        ], data.rows, { emptyText: 'No medicine matched.' });
+        ], data.rows, { emptyText: 'No medicine matched.', exportName: 'medicine-barcodes' });
 
-        body.querySelectorAll('[data-pick]').forEach((cb) => cb.addEventListener('change', () => {
-          const id = Number(cb.dataset.pick);
-          if (cb.checked) selected.add(id); else selected.delete(id);
-        }));
-        body.querySelectorAll('[data-gen]').forEach((b) => b.addEventListener('click', async () => {
-          const drug = await API.post(`/api/stock/barcodes/drug/${b.dataset.gen}/generate`, {});
-          UI.ok(`${drug.name} is now ${drug.barcode}.`);
-          await load();
-          if (window.Stickers) Stickers.open('medicine', drug);
-          else openLabelDialog([drug], 'drug', `Labels for ${drug.name}`);
-        }));
-        body.querySelectorAll('[data-link]').forEach((b) => b.addEventListener('click', async () => {
-          const code = prompt('Scan the barcode printed on the pack:');
-          if (!code || !code.trim()) return;
-          await API.post(`/api/stock/barcodes/drug/${b.dataset.link}`, { barcode: code.trim() });
-          UI.ok('Pack barcode linked.');
-          load();
-        }));
-        body.querySelectorAll('[data-one]').forEach((b) => b.addEventListener('click', async () => {
-          const rows = await API.get('/api/stock/labels/drugs' + API.qs({ drugIds: b.dataset.one }));
-          if (!rows || !rows.length) return UI.err('Medicine not found.');
-          if (window.Stickers) Stickers.open('medicine', rows[0]);
-          else openLabelDialog(rows, 'drug', `Labels for ${rows[0].name}`);
-        }));
+        body._bcLoad = load;
+        if (!body._bcBound) {
+          body._bcBound = true;
+          body.addEventListener('change', (e) => {
+            const cb = e.target.closest('[data-pick]');
+            if (!cb) return;
+            const id = Number(cb.dataset.pick);
+            if (cb.checked) selected.add(id); else selected.delete(id);
+          });
+          body.addEventListener('click', async (e) => {
+            const gen = e.target.closest('[data-gen]');
+            if (gen) {
+              const drug = await API.post(`/api/stock/barcodes/drug/${gen.dataset.gen}/generate`, {});
+              UI.ok(`${drug.name} is now ${drug.barcode}.`);
+              await body._bcLoad();
+              if (window.Stickers) Stickers.open('medicine', drug);
+              else openLabelDialog([drug], 'drug', `Labels for ${drug.name}`);
+              return;
+            }
+            const link = e.target.closest('[data-link]');
+            if (link) {
+              const code = prompt('Scan the barcode printed on the pack:');
+              if (!code || !code.trim()) return;
+              await API.post(`/api/stock/barcodes/drug/${link.dataset.link}`, { barcode: code.trim() });
+              UI.ok('Pack barcode linked.');
+              body._bcLoad();
+              return;
+            }
+            const one = e.target.closest('[data-one]');
+            if (one) {
+              const rows = await API.get('/api/stock/labels/drugs' + API.qs({ drugIds: one.dataset.one }));
+              if (!rows || !rows.length) return UI.err('Medicine not found.');
+              if (window.Stickers) Stickers.open('medicine', rows[0]);
+              else openLabelDialog(rows, 'drug', `Labels for ${rows[0].name}`);
+            }
+          });
+        }
       } catch (err) {
         body.querySelector('#bc-list').innerHTML = `<div class="alert danger" style="margin:16px">${UI.esc(err.message)}</div>`;
       }
@@ -250,7 +263,7 @@
   // ------------------------------------------------------------- purchases
   async function purchases(body) {
     body.innerHTML = UI.loading();
-    const data = await API.get('/api/stock/purchases?limit=60');
+    const data = await API.get('/api/stock/purchases?limit=500');
     body.innerHTML = `
       <div class="grid c3 mb">
         <div class="stat teal"><div class="label">Goods-received notes</div>
@@ -275,10 +288,15 @@
       { label: 'Paid', num: true, render: (r) => money(r.paid) },
       { label: 'Status', render: (r) => UI.statusBadge(r.status) },
       { label: '', render: (r) => `<button class="btn ghost sm" data-grn="${r.id}">Open</button>` },
-    ], data.rows, { emptyText: 'No goods-received note recorded yet.' });
+    ], data.rows, { emptyText: 'No goods-received note recorded yet.', exportName: 'stock-purchases' });
 
-    body.querySelectorAll('[data-grn]').forEach((b) =>
-      b.addEventListener('click', () => openPurchase(Number(b.dataset.grn), () => purchases(body))));
+    if (!body._puGrnBound) {
+      body._puGrnBound = true;
+      body.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-grn]');
+        if (b) openPurchase(Number(b.dataset.grn), () => purchases(body));
+      });
+    }
     body.querySelector('#pu-suppliers').addEventListener('click', openSuppliers);
     const add = body.querySelector('#pu-new');
     if (add) add.addEventListener('click', () => openGrn(() => purchases(body)));
@@ -880,34 +898,37 @@
         { label: '', render: (r) => `${APP.can(['pharmacy'])
           ? `<button class="btn ghost sm" data-set="${r.drug_id}">Set stock</button> ` : ''}` +
           `<button class="btn ghost sm" data-mv="${r.drug_id}">Movements</button>` },
-      ], data.rows, { emptyText: 'No medicine matched.' });
-      body.querySelectorAll('[data-mv]').forEach((b) =>
-        b.addEventListener('click', () => openMovements(Number(b.dataset.mv), params)));
-      body.querySelectorAll('[data-set]').forEach((b) =>
-        b.addEventListener('click', () => openSetStock(
-          data.rows.find((r) => r.drug_id === Number(b.dataset.set)), load)));
-
-      /*
-       * Saving a rate on blur rather than behind a button: an administrator
-       * pricing a shelf types down a column and tabs between rows, and a
-       * dialog per medicine would make a hundred-line formulary unusable.
-       * The row's value updates in place so the arithmetic is visible, and a
-       * refusal puts the old figure back rather than leaving a number on
-       * screen that was never saved.
-       */
-      body.querySelectorAll('[data-rate]').forEach((inp) => {
-        const drugId = Number(inp.dataset.rate);
-        const row = data.rows.find((r) => r.drug_id === drugId);
-        const was = row.unit_rate > 0 ? String(row.unit_rate) : '';
-        inp.addEventListener('blur', async () => {
+      ], data.rows, { emptyText: 'No medicine matched.', exportName: 'stock-register', stateKey: 'stock-register' });
+      body._srRows = data.rows;
+      body._srLoad = load;
+      if (!body._srBound) {
+        body._srBound = true;
+        body.addEventListener('click', (e) => {
+          const mv = e.target.closest('[data-mv]');
+          if (mv) { openMovements(Number(mv.dataset.mv), params); return; }
+          const set = e.target.closest('[data-set]');
+          if (set) {
+            const row = (body._srRows || []).find((r) => r.drug_id === Number(set.dataset.set));
+            if (row) openSetStock(row, body._srLoad);
+          }
+        });
+        /*
+         * Saving a rate on blur (focusout) rather than behind a button,
+         * delegated so it survives pagination and column sorting.
+         */
+        body.addEventListener('focusout', async (e) => {
+          const inp = e.target.closest('[data-rate]');
+          if (!inp) return;
+          const drugId = Number(inp.dataset.rate);
+          const row = (body._srRows || []).find((r) => r.drug_id === drugId);
+          if (!row) return;
+          const was = row.unit_rate > 0 ? String(row.unit_rate) : '';
           const typed = inp.value.trim();
           if (typed === was) return;
           try {
             const saved = await API.patch(`/api/stock/drugs/${drugId}/rate`,
               { unitRate: typed === '' ? 0 : Number(typed) });
             row.unit_rate = saved.unit_rate;
-            // No rate, no value: the cell empties rather than falling back to
-            // a cost the clinic never claimed the stock was worth.
             row.value = saved.unit_rate > 0 ? saved.value : null;
             const cell = body.querySelector(`[data-value="${drugId}"]`);
             if (cell) cell.textContent = row.value === null ? '' : money(row.value);
@@ -920,9 +941,11 @@
             inp.value = was;
           }
         });
-        // Enter moves on rather than reloading the page under them.
-        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') inp.blur(); });
-      });
+        body.addEventListener('keydown', (e) => {
+          const inp = e.target.closest('[data-rate]');
+          if (inp && e.key === 'Enter') inp.blur();
+        });
+      }
     };
 
     let t;
@@ -1077,20 +1100,23 @@
           ? `<input type="text" data-reason="${r.batch_id}" placeholder="damaged / miscount / theft"
               value="${UI.esc(reasons[r.batch_id] || '')}" style="width:150px">`
           : '' },
-      ], sheet, { emptyText: 'Nothing on the shelf to count.' });
+      ], sheet, { emptyText: 'Nothing on the shelf to count.', exportName: 'stock-take-sheet', stateKey: 'st-sheet' });
 
-      body.querySelectorAll('[data-count]').forEach((inp) => inp.addEventListener('change', () => {
-        const id = inp.dataset.count;
-        if (inp.value === '') delete counts[id];
-        else counts[id] = Number(inp.value);
-        // `change` fires while the input is losing focus, so redrawing the sheet
-        // synchronously would tear the node out from under the blur. Let the
-        // browser finish first.
-        setTimeout(() => { drawSheet(); summarise(); }, 0);
-      }));
-      body.querySelectorAll('[data-reason]').forEach((inp) => inp.addEventListener('input', () => {
-        reasons[inp.dataset.reason] = inp.value;
-      }));
+      if (!body._stSheetBound) {
+        body._stSheetBound = true;
+        body.addEventListener('change', (e) => {
+          const inp = e.target.closest('[data-count]');
+          if (!inp) return;
+          const id = inp.dataset.count;
+          if (inp.value === '') delete counts[id];
+          else counts[id] = Number(inp.value);
+          setTimeout(() => { drawSheet(); summarise(); }, 0);
+        });
+        body.addEventListener('input', (e) => {
+          const inp = e.target.closest('[data-reason]');
+          if (inp) reasons[inp.dataset.reason] = inp.value;
+        });
+      }
     };
 
     const loadSheet = async () => {
@@ -1142,7 +1168,7 @@
     });
 
     const loadPast = async () => {
-      const rows = await API.get('/api/stock/takes?limit=15');
+      const rows = await API.get('/api/stock/takes?limit=200');
       body.querySelector('#st-past').innerHTML = UI.table([
         { label: 'Reference', render: (r) => `<code>${UI.esc(r.reference)}</code>` },
         { label: 'When', render: (r) => UI.esc(UI.dateTime(r.counted_at)) },
@@ -1369,17 +1395,18 @@
             data-mrp="${r.id}" value="${UI.esc(entered.get(r.id).mrp)}"
             placeholder="${r.needsRate ? 'no rate' : ''}"
             style="width:90px;text-align:right${r.needsRate ? ';border-color:var(--danger)' : ''}">` },
-      ], rows, { emptyText: 'Nothing matches that filter.' });
+      ], rows, { emptyText: 'Nothing matches that filter.', exportName: 'opening-stock', stateKey: 'opening-stock' });
 
       const recount = () => { body.querySelector('#op-count').textContent = UI.num(toSend().length); };
-      body.querySelectorAll('[data-qty]').forEach((i) => i.addEventListener('input', () => {
-        entered.get(Number(i.dataset.qty)).qty = i.value;
-        recount();
-      }));
-      body.querySelectorAll('[data-mrp]').forEach((i) => i.addEventListener('input', () => {
-        entered.get(Number(i.dataset.mrp)).mrp = i.value;
-        recount();
-      }));
+      if (!body._opBound) {
+        body._opBound = true;
+        body.addEventListener('input', (e) => {
+          const qty = e.target.closest('[data-qty]');
+          if (qty) { entered.get(Number(qty.dataset.qty)).qty = qty.value; recount(); return; }
+          const mrp = e.target.closest('[data-mrp]');
+          if (mrp) { entered.get(Number(mrp.dataset.mrp)).mrp = mrp.value; recount(); }
+        });
+      }
 
       body.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => {
         filter = b.dataset.f;

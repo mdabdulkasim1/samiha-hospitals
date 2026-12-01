@@ -685,7 +685,9 @@ CREATE TABLE `lab_orders` (
   `invoice_id` INT NULL,
   `released_at` DATETIME NULL,
   `released_by` INT NULL,
-  `release_note` VARCHAR(255) NULL
+  `release_note` VARCHAR(255) NULL,
+  `referred_by` VARCHAR(50) NULL,
+  `referrer_name` VARCHAR(255) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `lab_package_items`;
@@ -722,7 +724,25 @@ CREATE TABLE `lab_tests` (
   `active` TINYINT(1) NOT NULL DEFAULT 0,
   `bill_group` VARCHAR(255) NULL,
   `component_of` VARCHAR(255) NULL,
-  `sort_order` INT NULL
+  `sort_order` INT NULL,
+  `directory_code` VARCHAR(100) NULL,
+  `department_code` VARCHAR(50) NULL,
+  `department_name` VARCHAR(255) NULL,
+  `section` VARCHAR(255) NULL,
+  `sub_group` VARCHAR(255) NULL,
+  `uom` VARCHAR(100) NULL,
+  `performed_by` VARCHAR(255) NULL,
+  `directory_note` TEXT NULL,
+  `rate_set_at` DATETIME NULL,
+  `rate_set_by` INT NULL,
+  `result_kind` VARCHAR(50) NOT NULL DEFAULT 'numeric',
+  `discipline` VARCHAR(100) NULL,
+  `method` VARCHAR(255) NULL,
+  `interpretation` TEXT NULL,
+  `low_note` TEXT NULL,
+  `high_note` TEXT NULL,
+  `ref_verified_at` DATETIME NULL,
+  `ref_verified_by` INT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `ledger_positions`;
@@ -1156,7 +1176,26 @@ CREATE TABLE `services` (
   `price` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   `tax_pct` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   `active` TINYINT(1) NOT NULL DEFAULT 0,
-  `bill_group` VARCHAR(255) NULL
+  `bill_group` VARCHAR(255) NULL,
+  `directory_code` VARCHAR(100) NULL,
+  `department_code` VARCHAR(50) NULL,
+  `department_name` VARCHAR(255) NULL,
+  `section` VARCHAR(255) NULL,
+  `sub_group` VARCHAR(255) NULL,
+  `uom` VARCHAR(100) NULL,
+  `performed_by` VARCHAR(255) NULL,
+  `directory_note` TEXT NULL,
+  `rate_set_at` DATETIME NULL,
+  `rate_set_by` INT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `service_departments`;
+CREATE TABLE `service_departments` (
+  `code` VARCHAR(100) NOT NULL PRIMARY KEY,
+  `name` VARCHAR(255) NOT NULL,
+  `name_ta` VARCHAR(255) NULL,
+  `section` VARCHAR(255) NULL,
+  `sort_order` INT NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `sessions`;

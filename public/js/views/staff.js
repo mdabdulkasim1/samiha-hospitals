@@ -250,26 +250,30 @@
 
   /** Wires the buttons in a table rendered with signInColumns(). */
   function wireSignIn(host, rows) {
-    host.querySelectorAll('[data-pw]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+    host._signInRows = rows;
+    if (host._signInBound) return;
+    host._signInBound = true;
+    host.addEventListener('click', (e) => {
+      const pw = e.target.closest('[data-pw]');
+      if (pw) {
         e.stopPropagation();
-        const user = rows.find((r) => String(r.id) === btn.dataset.pw);
+        const user = (host._signInRows || []).find((r) => String(r.id) === pw.dataset.pw);
         if (user) openSetPassword(user, host);
-      });
-    });
-    host.querySelectorAll('[data-del]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+        return;
+      }
+      const del = e.target.closest('[data-del]');
+      if (del) {
         e.stopPropagation();
-        const user = rows.find((r) => String(r.id) === btn.dataset.del);
+        const user = (host._signInRows || []).find((r) => String(r.id) === del.dataset.del);
         if (user) openDeleteStaff(user);
-      });
-    });
-    host.querySelectorAll('[data-erase]').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
+        return;
+      }
+      const erase = e.target.closest('[data-erase]');
+      if (erase) {
         e.stopPropagation();
-        const user = rows.find((r) => String(r.id) === btn.dataset.erase);
+        const user = (host._signInRows || []).find((r) => String(r.id) === erase.dataset.erase);
         if (user) openEraseStaff(user);
-      });
+      }
     });
   }
 

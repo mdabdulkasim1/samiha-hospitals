@@ -45,6 +45,7 @@
         const res = await API.get('/api/enquiries' + API.qs({
           status: el.querySelector('#f-status').value,
           source: el.querySelector('#f-source').value,
+          limit: 500,
         }));
         host.innerHTML = UI.table([
           { label: 'Ref', render: (e) => `<code>${UI.esc(e.ref_no)}</code>` },

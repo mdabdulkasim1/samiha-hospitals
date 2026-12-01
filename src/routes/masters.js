@@ -446,16 +446,30 @@ router.get('/catalogue', wrap((req, res) => {
    * the clinic actually sells.
    */
   const all = String(req.query.all || '') === '1';
+  /*
+   * Whether anybody has said what this costs.
+   *
+   * A price above zero is a price however it got there. A zero is only a
+   * price if somebody stamped it as one — the clinic's own directory
+   * arrives at zero meaning "not priced yet", and a review inside seven
+   * days is zero meaning "free". The counter has to tell them apart, and
+   * so does the rate card, so the answer travels with every row.
+   */
+  const PRICED = '(price > 0 OR rate_set_at IS NOT NULL)';
+  const DIRECTORY = `directory_code, department_code, department_name, section,
+    sub_group, uom, performed_by, directory_note, rate_set_at, ${PRICED} AS priced`;
   const items = [
     ...db.prepare(
-      `SELECT id, code, name, bill_group, price, tax_pct, 'service' AS kind, category, active
+      `SELECT id, code, name, bill_group, price, tax_pct, 'service' AS kind, category, active,
+              ${DIRECTORY}
          FROM services ${all ? '' : 'WHERE active = 1'}`
     ).all(),
     ...db.prepare(
       // The range travels with the test: the rate card is where the clinic
       // reviews and corrects it.
       `SELECT id, code, name, bill_group, price, 0 AS tax_pct, 'test' AS kind, category,
-              component_of, active, unit, ref_low, ref_high, ref_text
+              component_of, active, unit, ref_low, ref_high, ref_text,
+              result_kind, discipline, method, sample_type, ref_verified_at, ${DIRECTORY}
          FROM lab_tests ${all ? '' : `WHERE active = 1 AND ${SELLABLE}`}`
     ).all(),
   ];
@@ -481,6 +495,79 @@ router.get('/catalogue', wrap((req, res) => {
 }));
 
 /**
+ * The clinic's own directory board, department by department.
+ *
+ * Shown on the Services & Rates screen beside the billing-group view, in the
+ * exact order the printed board reads, so the owner can go down the sheet and
+ * key in each department's rates without having to hunt for a line under a
+ * cashier's bill group. Also carries the diagnostic lines whose wording did
+ * not match the existing catalogue verbatim and the duplicate-name pairs the
+ * counter already had.
+ */
+router.get('/directory', wrap((req, res) => {
+  const directory = require('../db/serviceDirectory');
+  const departments = db.prepare('SELECT * FROM service_departments ORDER BY sort_order, code').all();
+  const PRICED = '(price > 0 OR rate_set_at IS NOT NULL)';
+  const COLS = `id, code, name, price, active, bill_group, directory_code, department_code,
+    department_name, section, sub_group, uom, performed_by, directory_note,
+    rate_set_at, ${PRICED} AS priced`;
+  const rows = [
+    ...db.prepare(`SELECT 'service' AS kind, ${COLS} FROM services WHERE directory_code IS NOT NULL`).all(),
+    ...db.prepare(`SELECT 'test' AS kind, ${COLS} FROM lab_tests WHERE directory_code IS NOT NULL`).all(),
+  ].sort((a, b) => String(a.directory_code).localeCompare(String(b.directory_code)));
+
+  if (!seesPrices(req.user)) for (const r of rows) r.price = null;
+
+  const byDept = new Map(departments.map((d) => [d.code, { ...d, items: [] }]));
+  for (const r of rows) {
+    const d = byDept.get(r.department_code);
+    if (d) d.items.push(r);
+  }
+
+  /*
+   * The same thing sellable twice.
+   *
+   * Found while loading the clinic's board, and worth putting in front of
+   * somebody: the catalogue carries Haemoglobin as both HB and CBC-HB, at
+   * fifty rupees and sixty. Nothing here guesses which is right — one of
+   * them may be referenced by bills already raised — but a counter that
+   * charges two patients differently for the same blood depending on which
+   * line was clicked is a problem the clinic should get to choose about.
+   */
+  const duplicates = db.prepare(
+    `SELECT LOWER(name) AS name_key, COUNT(*) AS copies FROM (
+        SELECT name FROM services WHERE active = 1
+        UNION ALL SELECT name FROM lab_tests WHERE active = 1) AS all_active
+      GROUP BY LOWER(name) HAVING copies > 1`).all().map((d) => ({
+    name: d.name_key,
+    rows: [
+      ...db.prepare(`SELECT 'service' AS kind, id, code, name, price FROM services
+                      WHERE active = 1 AND LOWER(name) = ?`).all(d.name_key),
+      ...db.prepare(`SELECT 'test' AS kind, id, code, name, price FROM lab_tests
+                      WHERE active = 1 AND LOWER(name) = ?`).all(d.name_key),
+    ].map((r) => ({ ...r, price: seesPrices(req.user) ? r.price : null })),
+  }));
+
+  res.json({
+    departments: [...byDept.values()],
+    duplicates,
+    /*
+     * The board's own unfinished business: lines whose wording does not
+     * match anything the catalogue already sells. Almost all of them are
+     * tests the clinic does have, written differently — so they are put in
+     * front of somebody who knows, rather than guessed at or quietly added
+     * as a second way to bill the same blood.
+     */
+    unmatched: directory.unmatched(db),
+    totals: {
+      lines: rows.length,
+      priced: rows.filter((r) => r.priced).length,
+      offered: rows.filter((r) => r.active).length,
+    },
+  });
+}));
+
+/**
  * Set what an item costs. The clinic sets its own tariff, so this exists for
  * the rates screen; the code an item is known by is never editable, because
  * bills already printed refer to it.
@@ -491,11 +578,23 @@ router.patch('/services/:id', adminOnly, wrap((req, res) => {
   if (!row) throw notFound('Service not found');
   const price = req.body.price === undefined ? row.price : num(req.body.price);
   if (price < 0) throw badRequest('A rate cannot be negative.');
-  db.prepare('UPDATE services SET name = ?, price = ?, tax_pct = ?, bill_group = ?, active = ? WHERE id = ?')
+  /*
+   * Saying what something costs is a decision, and the decision is recorded
+   * as well as the number — including the decision that it costs nothing.
+   * Until somebody has made it, the counter refuses the line rather than
+   * billing zero for it (see rate_set_at in src/db/index.js), so the stamp
+   * is what releases an item from the clinic's own directory onto a bill.
+   */
+  const priced = req.body.price !== undefined;
+  db.prepare(`UPDATE services SET name = ?, price = ?, tax_pct = ?, bill_group = ?, active = ?,
+        rate_set_at = CASE WHEN ? THEN datetime('now') ELSE rate_set_at END,
+        rate_set_by = CASE WHEN ? THEN ? ELSE rate_set_by END
+      WHERE id = ?`)
     .run(str(req.body.name, row.name), price,
          req.body.taxPct === undefined ? row.tax_pct : num(req.body.taxPct),
          str(req.body.billGroup, row.bill_group),
-         req.body.active === undefined ? row.active : (req.body.active ? 1 : 0), id);
+         req.body.active === undefined ? row.active : (req.body.active ? 1 : 0),
+         priced ? 1 : 0, priced ? 1 : 0, req.user.id, id);
   audit.log(req, 'update', 'service', id, { from: row.price, to: price });
   res.json(db.prepare('SELECT * FROM services WHERE id = ?').get(id));
 }));
@@ -541,10 +640,19 @@ router.patch('/lab-tests/:id', requireRole('admin', 'lab'), wrap((req, res) => {
     throw badRequest('The low end of the range cannot be above the high end.');
   }
 
+  // As above: the rate carries the stamp that says somebody decided it,
+  // and reference edits stamp ref_verified_at / ref_verified_by for NABH.
+  const pricedTest = req.body.price !== undefined;
+  const rangeTouched = req.body.unit !== undefined || req.body.refLow !== undefined
+    || req.body.refHigh !== undefined || req.body.refText !== undefined;
   db.prepare(
     `UPDATE lab_tests
         SET name = ?, price = ?, bill_group = ?, active = ?,
-            unit = ?, ref_low = ?, ref_high = ?, ref_text = ?
+            unit = ?, ref_low = ?, ref_high = ?, ref_text = ?,
+            rate_set_at = CASE WHEN ${pricedTest ? 1 : 0} THEN datetime('now') ELSE rate_set_at END,
+            rate_set_by = CASE WHEN ${pricedTest ? 1 : 0} THEN ${Number(req.user.id)} ELSE rate_set_by END,
+            ref_verified_at = CASE WHEN ${rangeTouched ? 1 : 0} THEN datetime('now') ELSE ref_verified_at END,
+            ref_verified_by = CASE WHEN ${rangeTouched ? 1 : 0} THEN ${Number(req.user.id)} ELSE ref_verified_by END
       WHERE id = ?`
   ).run(str(req.body.name, row.name), price, str(req.body.billGroup, row.bill_group),
         req.body.active === undefined ? row.active : (req.body.active ? 1 : 0),

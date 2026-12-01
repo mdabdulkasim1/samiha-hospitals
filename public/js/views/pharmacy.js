@@ -461,7 +461,7 @@
          * visit only exists here, and this is where the counter finds it.
          */
         async prescriptions() {
-          const rows = await API.get('/api/prescriptions?limit=60');
+          const rows = await API.get('/api/prescriptions?limit=500');
           body.innerHTML = `<div class="card">
             <div class="card-head"><h3>Prescriptions from the doctors</h3>
               <span class="muted small">Newest first — open one to dispense against it</span></div>
@@ -478,14 +478,19 @@
             { label: 'Signed', render: (r) => r.signed_at
               ? UI.badge('Signed', 'ok') : UI.badge('Not signed', '') },
             { label: '', render: (r) => `<button class="btn ghost sm" data-rx="${r.id}">Open</button>` },
-          ], rows, { emptyText: 'No prescription has been written yet.' });
+          ], rows, { emptyText: 'No prescription has been written yet.', exportName: 'prescriptions' });
 
-          body.querySelectorAll('[data-rx]').forEach((b) =>
-            b.addEventListener('click', () => openPrescription(Number(b.dataset.rx))));
+          if (!body._phRxBound) {
+            body._phRxBound = true;
+            body.addEventListener('click', (e) => {
+              const b = e.target.closest('[data-rx]');
+              if (b) openPrescription(Number(b.dataset.rx));
+            });
+          }
         },
 
         async sales() {
-          const data = await API.get('/api/pharmacy/sales?limit=80');
+          const data = await API.get('/api/pharmacy/sales?limit=500');
           body.innerHTML = `
             <div class="grid c3 mb">
               <div class="stat teal"><div class="label">Prescription bills today</div>
@@ -516,8 +521,13 @@
 
           // A tax invoice has to be reproducible on demand, so any bill reprints
           // exactly as it was issued.
-          body.querySelectorAll('[data-bill]').forEach((b) =>
-            b.addEventListener('click', () => deliverGstBill(Number(b.dataset.bill))));
+          if (!body._phBillBound) {
+            body._phBillBound = true;
+            body.addEventListener('click', (e) => {
+              const b = e.target.closest('[data-bill]');
+              if (b) deliverGstBill(Number(b.dataset.bill));
+            });
+          }
         },
 
         /*
@@ -555,17 +565,25 @@
               (APP.can(['pharmacy', 'pharmacy_sales'])
                 ? ` <button class="btn ghost sm" data-skip="${r.sheet_id}"
                      title="Not being filled here">Not here</button>` : '') },
-          ], queue, { emptyText: 'Nothing waiting at the pharmacy counter.' });
+          ], queue, { emptyText: 'Nothing waiting at the pharmacy counter.', exportName: 'dispensing-queue' });
 
-          host.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => {
-            // A prescription raised during a visit dispenses against that
-            // visit; one written without a visit dispenses on its own.
-            if (b.dataset.visit) APP.navigate('pharmacy', { visitId: b.dataset.visit });
-            else APP.navigate('pharmacy', { sheetId: b.dataset.open });
-          }));
-          host.querySelectorAll('[data-skip]').forEach((b) =>
-            b.addEventListener('click', () => declinePrescription(
-              queue.find((r) => String(r.sheet_id) === b.dataset.skip))));
+          host._phQueue = queue;
+          if (!host._phQueueBound) {
+            host._phQueueBound = true;
+            host.addEventListener('click', (e) => {
+              const openBtn = e.target.closest('[data-open]');
+              if (openBtn) {
+                if (openBtn.dataset.visit) APP.navigate('pharmacy', { visitId: openBtn.dataset.visit });
+                else APP.navigate('pharmacy', { sheetId: openBtn.dataset.open });
+                return;
+              }
+              const skipBtn = e.target.closest('[data-skip]');
+              if (skipBtn) {
+                const row = (host._phQueue || []).find((r) => String(r.sheet_id) === skipBtn.dataset.skip);
+                if (row) declinePrescription(row);
+              }
+            });
+          }
         },
 
         stock() {
@@ -655,16 +673,20 @@
               } },
               { label: 'Next expiry', render: (d) => d.next_expiry ? UI.esc(UI.date(d.next_expiry)) : '—' },
               ...(canEdit ? [{ label: '', render: (d) => `<button class="btn ghost sm edit-drug" data-id="${d.id}" title="Edit medicine">✏️</button>` }] : []),
-            ], drugs, { emptyText: 'No medicine matched.' });
+            ], drugs, { emptyText: 'No medicine matched.', exportName: 'pharmacy-formulary' });
 
             if (canEdit) {
-              body.querySelectorAll('.edit-drug').forEach((btn) => {
-                btn.addEventListener('click', (e) => {
+              body._phReload = load;
+              if (!body._phEditBound) {
+                body._phEditBound = true;
+                body.addEventListener('click', (e) => {
+                  const btn = e.target.closest('.edit-drug');
+                  if (!btn) return;
                   e.stopPropagation();
                   const drug = _drugCache.find((d) => String(d.id) === btn.dataset.id);
-                  if (drug) openEditDrug(drug, load);
+                  if (drug) openEditDrug(drug, body._phReload);
                 });
-              });
+              }
             }
           };
           let t;

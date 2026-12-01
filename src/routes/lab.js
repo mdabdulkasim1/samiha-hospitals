@@ -9,6 +9,7 @@ const whatsapp = require('../services/whatsapp');
 const audit = require('../lib/audit');
 
 const vitals = require('../services/vitals');
+const labOrders = require('../services/labOrders');
 
 const router = express.Router();
 const viewRoles = requireRole('lab', 'doctor', 'nurse', 'reception', 'cashier');
@@ -130,6 +131,17 @@ router.get('/orders', viewRoles, wrap((req, res) => {
     r.total_price = prices ? r.total_price_raw : null;
     delete r.total_price_raw;
     r.released = Boolean(r.released_at);
+    /*
+     * Who sent them, in one line a desk can read.
+     *
+     * An order raised for a walk-in has no doctor, and showing the member
+     * of staff who keyed it in would be a quiet lie — the clinic would
+     * read its own figures as though reception ordered the tests. "Self"
+     * is the truth and is worth printing.
+     */
+    r.referral = r.doctor_name
+      || (r.referred_by === 'external' ? r.referrer_name || 'Outside referral'
+        : r.referred_by === 'self' ? 'Self — walked in' : null);
   }
 
   const counts = db.prepare('SELECT status, COUNT(*) AS c FROM lab_orders GROUP BY status').all()
@@ -174,89 +186,120 @@ router.get('/orders/:id', viewRoles, wrap((req, res) => {
   res.json(order);
 }));
 
-/** "Place Lab Orders" — the doctor selects tests during the consultation. */
+/**
+ * A doctor, a nurse or the bench raising an order during care.
+ *
+ * Reception does not come through here. A receptionist is not ordering a
+ * test — they are booking the one the patient has walked in asking for —
+ * and filing it under their name would have the clinic's own figures
+ * saying the front desk ordered forty blood tests last week. That has its
+ * own route below.
+ */
 router.post('/orders', requireRole('doctor', 'lab', 'nurse'), wrap((req, res) => {
   required(req.body, ['patientId', 'tests']);
   const tests = Array.isArray(req.body.tests) ? req.body.tests : [];
   if (!tests.length) throw badRequest('Select at least one test.');
 
-  const orderNo = generate('labOrder');
-  const created = db.transaction(() => {
-    const admissionId = int(req.body.admissionId) || null;
-    const info = db.prepare(
-      `INSERT INTO lab_orders (order_no, visit_id, admission_id, patient_id, doctor_id, priority, clinical_notes,
-                               status, billing_status, released_at, release_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'ordered', ?, ?, ?)`
-    ).run(orderNo, int(req.body.visitId) || null, admissionId,
-          int(req.body.patientId), int(req.body.doctorId) || req.user.id,
-          str(req.body.priority, 'routine'), str(req.body.clinicalNotes),
-          // An in-patient's tests are charged to the stay and settled at
-          // discharge; an out-patient's wait for the cashier.
-          admissionId ? 'billed' : 'pending',
-          admissionId ? new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Kolkata' }) : null,
-          admissionId ? 'In-patient — charged to the running bill and settled at discharge' : null);
-    const orderId = info.lastInsertRowid;
-
-    const addItem = db.prepare(
-      `INSERT INTO lab_order_items (order_id, test_id, test_name, price, unit, ref_range,
-                                    parent_item_id, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const componentsOf = db.prepare(
-      `SELECT * FROM lab_tests
-        WHERE component_of = ? AND active = 1
-        ORDER BY sort_order, id`
-    );
-
-    const membersOf = db.prepare(
-      `SELECT t.* FROM lab_package_items pi
-         JOIN lab_tests t ON t.code = pi.test_code
-        WHERE pi.package_code = ? ORDER BY pi.sort_order`
-    );
-
-    /*
-     * What was ordered, and everything that has to be done to report it.
-     *
-     * Three things can be ordered and they nest. A health-check package is one
-     * line on the bill and a dozen tests for the bench. A panel is one test and
-     * twenty-three parameters. A single test is itself. Expanding all of it
-     * here, at the moment of ordering, means the bench never gets one box to
-     * write a morning's work into, and every figure ends up a row of the
-     * patient's record with its own range and its own flag.
-     *
-     * Only what was actually ordered carries a rate. Everything underneath is
-     * free, because the thing above it is the charge — pricing the parts as
-     * well would bill the patient twice for the same test.
-     */
-    const expand = (test, parentId, depth) => {
-      const id = addItem.run(orderId, test.id, test.name, parentId ? 0 : test.price,
-        test.unit, refRangeText(test), parentId, 0).lastInsertRowid;
-      // A package holds tests; a test holds parameters. Nothing holds both, and
-      // the depth guard means a catalogue that ever names itself cannot loop.
-      if (depth > 2) return id;
-      const under = membersOf.all(test.code).concat(componentsOf.all(test.code));
-      under.forEach((child, i) => {
-        const kid = expand(child, id, depth + 1);
-        db.prepare('UPDATE lab_order_items SET sort_order = ? WHERE id = ?').run(i + 1, kid);
-      });
-      return id;
-    };
-
-    for (const t of tests) {
-      const testId = int(t.testId ?? t);
-      const test = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(testId);
-      if (!test) continue;
-      expand(test, null, 0);
-    }
-    return orderId;
-  })();
+  const order = labOrders.create({
+    patientId: int(req.body.patientId),
+    visitId: int(req.body.visitId) || null,
+    admissionId: int(req.body.admissionId) || null,
+    doctorId: int(req.body.doctorId) || req.user.id,
+    tests,
+    priority: str(req.body.priority, 'routine'),
+    clinicalNotes: str(req.body.clinicalNotes),
+    referredBy: 'doctor',
+  });
 
   if (req.body.visitId) {
     db.prepare("INSERT INTO visit_events (visit_id, stage, detail, actor_id) VALUES (?, 'lab_ordered', ?, ?)")
-      .run(int(req.body.visitId), `${orderNo} — ${tests.length} test(s)`, req.user.id);
+      .run(int(req.body.visitId), `${order.order_no} — ${tests.length} test(s)`, req.user.id);
   }
-  audit.log(req, 'create', 'lab_order', created, { orderNo });
-  res.status(201).json(db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(created));
+  audit.log(req, 'create', 'lab_order', order.id, { orderNo: order.order_no });
+  res.status(201).json(order);
+}));
+
+/**
+ * The walk-in who has come for a test and not for a doctor.
+ *
+ * A patient reads the health-package board outside, comes to the desk and
+ * asks for one. There is no consultation, no visit and no ordering doctor
+ * — and pretending otherwise is how this would go wrong: the queue would
+ * send them upstairs to a room, the clinic's figures would credit a
+ * doctor with work nobody did, and the bench would be waiting on a
+ * consultation that is never going to happen.
+ *
+ * So reception registers the patient and books the test here. The order is
+ * raised unpaid, which puts it in front of the cashier; what the cashier
+ * settles is what releases it to the bench. Reception may name the tests
+ * if the patient has asked for something specific, or leave it to the
+ * counter — the usual case, since the patient is choosing a package by
+ * price.
+ *
+ * `referredBy` is the honest answer to "who sent them": themselves, a
+ * doctor of this clinic, or somebody outside whose name is worth keeping
+ * because the report goes back to them.
+ */
+const REFERRALS = ['self', 'internal', 'external'];
+router.post('/walk-in', requireRole('reception', 'cashier', 'lab'), wrap((req, res) => {
+  required(req.body, ['patientId']);
+  const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(int(req.body.patientId));
+  if (!patient) throw notFound('Patient not found');
+  if (patient.stage === 'enquiry') {
+    throw conflict(`${patient.first_name} is still an enquiry, not a registered patient. `
+      + 'Complete the registration first — the enquiry record carries over.');
+  }
+
+  const referredBy = str(req.body.referredBy, 'self');
+  if (!REFERRALS.includes(referredBy)) {
+    throw badRequest('Referred by must be self, internal or external.');
+  }
+  const doctorId = referredBy === 'internal' ? int(req.body.doctorId) || null : null;
+  if (referredBy === 'internal' && !doctorId) {
+    throw badRequest('Which of our doctors referred them?');
+  }
+  const referrerName = referredBy === 'external' ? str(req.body.referrerName) : null;
+  if (referredBy === 'external' && !referrerName) {
+    throw badRequest('Name the doctor or hospital who referred them.');
+  }
+
+  const tests = Array.isArray(req.body.tests) ? req.body.tests : [];
+  const order = labOrders.create({
+    patientId: patient.id,
+    tests,
+    doctorId,
+    priority: str(req.body.priority, 'routine'),
+    clinicalNotes: str(req.body.notes),
+    referredBy,
+    referrerName,
+  });
+
+  /*
+   * A number, so the laboratory can call them like anybody else. The
+   * waiting room is the same waiting room; a patient who came straight to
+   * the lab should not be the one person in it with nothing to watch for.
+   */
+  let token = null;
+  try {
+    const queue = require('../services/queue');
+    const lab = queue.categories({ kind: 'service' }).find((c) => /lab/i.test(c.name))
+      || queue.categories().find((c) => /lab/i.test(c.name));
+    if (lab) {
+      token = queue.issue({ categoryId: lab.id, patientId: patient.id, userId: req.user.id,
+        note: `Lab booking ${order.order_no}` });
+    }
+  } catch { token = null; }
+
+  audit.log(req, 'walk_in', 'lab_order', order.id,
+    { orderNo: order.order_no, referredBy, tests: tests.length });
+  res.status(201).json({
+    order,
+    token,
+    nextStep: 'cashier',
+    note: tests.length
+      ? 'Send the patient to the cash counter — the bench starts once the bill is settled.'
+      : 'Send the patient to the cash counter, where the package is chosen and billed.',
+  });
 }));
 
 /** Sample collection — generates the barcode the tube is labelled with. */
@@ -481,7 +524,7 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
    */
   const order = db.prepare(
     `SELECT o.*, p.uhid, p.first_name, p.last_name, p.age_years, p.gender, p.phone,
-            p.aadhaar_number,
+            p.aadhaar_number, o.referred_by, o.referrer_name,
             u.name AS doctor_name, dp.doctor_code
        FROM lab_orders o
        JOIN patients p ON p.id = o.patient_id
@@ -498,7 +541,8 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
   // An X-ray or a scan is a narrative, not a number, and the printed report has
   // to know which it is holding.
   order.items = db.prepare(
-    `SELECT i.*, t.category, t.sample_type,
+    `SELECT i.*, t.category, t.sample_type, t.discipline, t.method, t.result_kind,
+            t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
             ru.name AS result_by_name, vu.name AS verified_by_name
        FROM lab_order_items i
        LEFT JOIN lab_tests t ON t.id = i.test_id

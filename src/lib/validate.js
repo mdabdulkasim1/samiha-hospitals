@@ -53,7 +53,7 @@ function money(v, fallback = 0) {
 }
 
 /** Paging helper: returns { limit, offset } clamped to sane bounds. */
-function paging(query, defaultLimit = 50, maxLimit = 500) {
+function paging(query, defaultLimit = 50, maxLimit = 2000) {
   const limit = Math.min(Math.max(int(query.limit, defaultLimit) || defaultLimit, 1), maxLimit);
   const page = Math.max(int(query.page, 1) || 1, 1);
   return { limit, offset: (page - 1) * limit, page };

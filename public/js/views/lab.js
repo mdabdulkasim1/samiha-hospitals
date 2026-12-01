@@ -70,7 +70,8 @@
           {
             label: 'Ordered by', render: (o) => o.doctor_code
               ? `<code>${UI.esc(o.doctor_code)}</code><div class="muted small">${UI.esc(o.doctor_name || '')}</div>`
-              : UI.esc(o.doctor_name || '—')
+              : (o.doctor_name ? UI.esc(o.doctor_name)
+                : `<span class="muted">${UI.esc(o.referral || '—')}</span>`)
           },
           { label: 'Status', render: (o) => UI.statusBadge(o.status) },
           { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
@@ -97,7 +98,7 @@
               `<div class="muted small">${UI.esc(o.uhid)}</div>`
           },
           { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-          { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || '—') },
+          { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || o.referral || '—') },
           { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
           { label: '', render: () => UI.badge('Awaiting payment', 'warn') },
         ], waiting, {})}</div></div>`;
@@ -166,7 +167,7 @@
             `<div class="muted small">${UI.esc(o.uhid)} · ${UI.esc(o.age_years || '—')}${UI.esc((o.gender || '').charAt(0).toUpperCase())}</div>`
         },
         { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
-        { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || '—') },
+        { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || o.referral || '—') },
         { label: 'Reported', render: (o) => UI.esc(UI.dateTime(o.reported_at || o.ordered_at)) },
         {
           label: '', render: (o) =>
@@ -183,10 +184,15 @@
        * window from a real click, and an await in between loses that
        * permission — so the window is claimed here and handed over.
        */
-      listHost.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        APP.printLabReport(Number(b.dataset.print), UI.openPrintWindow());
-      }));
+      if (!listHost._labPrintBound) {
+        listHost._labPrintBound = true;
+        listHost.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-print]');
+          if (!b) return;
+          e.stopPropagation();
+          APP.printLabReport(Number(b.dataset.print), UI.openPrintWindow());
+        });
+      }
       // The row itself still opens the order, for anyone wanting the detail.
       UI.bindRows(listHost, rows, (o) => openOrder(o.id));
     };
@@ -459,7 +465,7 @@
       const flag = String(i.abnormal_flag || '').toLowerCase();
       const cls = flag === 'high' || flag === 'critical' ? 'lr-high' : (flag === 'low' ? 'lr-low' : '');
       return `<tr>
-        <td class="lr-test"${indent ? ' style="padding-left:16px;font-weight:400"' : ''}>${UI.esc(i.test_name)}</td>
+        <td class="lr-test"${indent ? ' style="padding-left:16px;font-weight:400"' : ''}>${UI.esc(i.test_name)}${i.method ? `<div class="lr-method">${UI.esc(i.method)}</div>` : ''}</td>
         <td class="num lr-val ${cls}">${UI.esc(i.result_value || '—')}</td>
         <td>${UI.esc(i.unit || '')}</td>
         <td>${UI.esc(i.ref_range || '')}</td>
@@ -470,10 +476,73 @@
     return measured.filter((i) => !i.parent_item_id).map((i) => {
       const under = kids.get(i.id) || [];
       if (!under.length) return line(i, false);
-      return `<tr><td class="lr-test" colspan="5"
-          style="padding-top:10px;padding-bottom:5px;font-weight:800;font-size:14.5px;color:#176B7C;border-bottom:1.8px solid #B0BEC5;letter-spacing:0.8px">${UI.esc(i.test_name)}</td></tr>`
+      if (i.result_value) return line(i, false) + under.map((k) => line(k, true)).join('');
+      return `<tr><td class="lr-panel" colspan="5">${UI.esc(i.test_name)}</td></tr>`
         + under.map((k) => line(k, true)).join('');
     }).join('');
+  }
+
+  /**
+   * The report, discipline by discipline.
+   */
+  const DISCIPLINE_ORDER = ['Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+    'Clinical Pathology', 'Microbiology', 'Molecular Biology', 'Histopathology & Cytology',
+    'Cardiology', 'Radiology'];
+
+  function printSections(measured) {
+    const parentOf = new Map(measured.map((i) => [i.id, i]));
+    const head = (i) => (i.parent_item_id ? parentOf.get(i.parent_item_id) || i : i);
+
+    const groups = new Map();
+    for (const i of measured) {
+      const key = head(i).discipline || 'Laboratory';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(i);
+    }
+    const order = [...groups.keys()].sort((a, b) => {
+      const ia = DISCIPLINE_ORDER.indexOf(a);
+      const ib = DISCIPLINE_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+
+    return order.map((name) => {
+      const rows = groups.get(name);
+      const samples = [...new Set(rows.map((i) => i.sample_type).filter(Boolean))];
+      return `
+        <div class="lr-sec">
+          <h3>${UI.esc(name)}</h3>
+          <table class="lr-tbl">
+            <colgroup><col class="c-test"><col class="c-val"><col class="c-unit">
+              <col class="c-ref"><col class="c-flag"></colgroup>
+            <thead><tr><th>Test description</th><th class="num">Observed value</th>
+              <th>Unit</th><th>Biological reference interval</th><th class="num">Flag</th></tr></thead>
+            <tbody>${printRows(rows)}</tbody>
+          </table>
+          ${samples.length ? `<div class="lr-sample"><b>Sample type:</b> ${UI.esc(samples.join(', '))}</div>` : ''}
+        </div>`;
+    }).join('');
+  }
+
+  /**
+   * What the result means, for the tests that carry it.
+   */
+  function printNotes(measured) {
+    const seen = new Set();
+    const blocks = [];
+    for (const i of measured) {
+      if (!i.result_value || seen.has(i.test_id)) continue;
+      if (!i.interpretation && !i.low_note && !i.high_note) continue;
+      seen.add(i.test_id);
+      const flag = String(i.abnormal_flag || '').toLowerCase();
+      blocks.push(`
+        <div class="lr-note">
+          <div class="lr-note-h">${UI.esc(i.test_name)} — interpretation</div>
+          ${i.interpretation ? `<p>${UI.esc(i.interpretation)}</p>` : ''}
+          ${i.low_note ? `<p${flag === 'low' ? ' class="strong"' : ''}><b>Low values:</b> ${UI.esc(i.low_note)}</p>` : ''}
+          ${i.high_note ? `<p${flag === 'high' || flag === 'critical' ? ' class="strong"' : ''}><b>High values:</b> ${UI.esc(i.high_note)}</p>` : ''}
+        </div>`);
+    }
+    return blocks.join('');
   }
 
   /*
@@ -1021,6 +1090,30 @@
           margin-top: 8px; border-top: 1px solid #E4EAED; padding-top: 4px;
           font-size: 9.5px; color: #78909C; text-align: center; line-height: 1.35;
         }
+        .lr-sec { margin-top: 12px; page-break-inside: avoid; }
+        .lr-sec h3 {
+          margin: 0 0 4px; font-size: 13px; letter-spacing: 1.2px; text-transform: uppercase;
+          color: #9E1B34; font-weight: 800; text-align: center;
+          border-bottom: 1.5px solid #C9D4D9; padding-bottom: 3px;
+        }
+        .lr-panel {
+          padding-top: 8px; padding-bottom: 4px; font-weight: 800; font-size: 14px;
+          color: #176B7C; text-decoration: underline;
+          border-bottom: 1.5px solid #B0BEC5; letter-spacing: 0.6px;
+        }
+        .lr-method { font-size: 10.5px; color: #64748B; font-weight: 400; letter-spacing: .2px; margin-top: 1px; }
+        .lr-sample { font-size: 11px; color: #4A5A62; margin-top: 4px; }
+        .lr-note { margin-top: 10px; page-break-inside: avoid; }
+        .lr-note-h {
+          font-size: 11.5px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase;
+          color: #176B7C; margin-bottom: 3px;
+        }
+        .lr-note p { margin: 0 0 3px; font-size: 11.5px; line-height: 1.45; color: #3A4A52; }
+        .lr-note p.strong { color: #111; font-weight: 600; }
+        .lr-end {
+          text-align: center; font-size: 11px; letter-spacing: 1.2px; color: #64748B;
+          margin: 14px 0 4px;
+        }
       </style>
 
       <script>
@@ -1087,16 +1180,10 @@
           <div><div class="k">Reported</div>
             <div class="v">${UI.esc(UI.dateTime(o.reported_at || o.ordered_at))}</div></div>
           <div><div class="k">Order</div><div class="v">${UI.esc(o.order_no)}</div></div>
-          <div><div class="k">Referred by</div><div class="v">${UI.esc(o.doctor_name || o.doctor_code || '—')}</div></div>
+          <div><div class="k">Referred by</div><div class="v">${UI.esc(o.doctor_name || o.doctor_code || (o.referred_by === 'external' ? o.referrer_name || 'Outside referral' : o.referred_by === 'self' ? 'Self' : '—'))}</div></div>
         </div>
 
-        ${measured.length ? `<table class="lr-tbl">
-          <colgroup><col class="c-test"><col class="c-val"><col class="c-unit">
-            <col class="c-ref"><col class="c-flag"></colgroup>
-          <thead><tr><th>Investigation</th><th class="num">Result</th>
-            <th>Unit</th><th>Reference range</th><th class="num">Flag</th></tr></thead>
-          <tbody>${printRows(measured)}</tbody>
-        </table>` : ''}
+        ${measured.length ? printSections(measured) : ''}
 
         ${scans.map((i) => `<div class="lr-scan">
           <h3>${UI.esc(i.test_name)}</h3>
@@ -1127,6 +1214,10 @@
         </div>` : ''}
         ${o.clinical_notes ? `<div class="block"><div class="k">Clinical notes</div>
           <p>${UI.esc(o.clinical_notes)}</p></div>` : ''}
+
+        ${printNotes(measured)}
+
+        <div class="lr-end">— End of report —</div>
 
         <div class="stamp-row">
           <div class="stamp"><div class="box"></div>

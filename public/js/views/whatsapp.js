@@ -224,12 +224,17 @@
       { label: 'Idle', render: (s) => s.idle_minutes > 25
         ? `<b style="color:var(--danger)">${UI.esc(s.idle_minutes)} min</b>` : `${UI.esc(s.idle_minutes)} min` },
       { label: '', render: (s) => `<button class="btn ghost sm" data-reset="${UI.esc(s.wa_number)}">Reset to menu</button>` },
-    ], rows, { emptyText: 'No conversation is mid-booking right now.' });
-    host.querySelectorAll('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
-      await API.post(`/api/whatsapp/conversations/${b.dataset.reset}/reset`);
-      UI.ok('Conversation reset to the main menu.');
-      sessionsTab(body);
-    }));
+    ], rows, { emptyText: 'No conversation is mid-booking right now.', exportName: 'whatsapp-sessions' });
+    if (!host._waResetBound) {
+      host._waResetBound = true;
+      host.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-reset]');
+        if (!b) return;
+        await API.post(`/api/whatsapp/conversations/${b.dataset.reset}/reset`);
+        UI.ok('Conversation reset to the main menu.');
+        sessionsTab(body);
+      });
+    }
   }
 
   // -------------------------------------------------------------------- outbox
@@ -263,12 +268,17 @@
         (r.error ? `<div class="muted small">${UI.esc(r.error)}</div>` : '') },
       { label: '', render: (r) => r.status === 'failed'
         ? `<button class="btn ghost sm" data-retry="${r.id}">Retry</button>` : '' },
-    ], rows, { emptyText: 'Nothing in the outbox.' });
-    host.querySelectorAll('[data-retry]').forEach((b) => b.addEventListener('click', async () => {
-      await API.post(`/api/whatsapp/outbox/${b.dataset.retry}/retry`);
-      UI.ok('Retried.');
-      outboxTab(body);
-    }));
+    ], rows, { emptyText: 'Nothing in the outbox.', exportName: 'whatsapp-outbox' });
+    if (!host._waRetryBound) {
+      host._waRetryBound = true;
+      host.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-retry]');
+        if (!b) return;
+        await API.post(`/api/whatsapp/outbox/${b.dataset.retry}/retry`);
+        UI.ok('Retried.');
+        outboxTab(body);
+      });
+    }
   }
 
   // --------------------------------------------------------------- setup guide

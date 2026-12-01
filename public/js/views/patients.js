@@ -156,7 +156,7 @@
       const load = async () => {
         const host = el.querySelector('#plist');
         host.innerHTML = UI.loading();
-        const res = await API.get('/api/patients' + API.qs({ q: input.value.trim(), stage, limit: 40 }));
+        const res = await API.get('/api/patients' + API.qs({ q: input.value.trim(), stage, limit: 500 }));
         host.innerHTML = UI.table([
           { label: 'UHID', render: (p) => `<code>${UI.esc(p.uhid)}</code>` },
           { label: 'Name', render: (p) => `<b>${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}</b>` },

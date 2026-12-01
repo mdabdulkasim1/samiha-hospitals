@@ -566,6 +566,54 @@ function migrate() {
     }
   }
 
+  /*
+   * The clinic's own service directory, on the rows it prices.
+   */
+  for (const table of ['services', 'lab_tests']) {
+    ensureColumn(table, 'directory_code', 'TEXT');
+    ensureColumn(table, 'department_code', 'TEXT');
+    ensureColumn(table, 'department_name', 'TEXT');
+    ensureColumn(table, 'section', 'TEXT');
+    ensureColumn(table, 'sub_group', 'TEXT');
+    ensureColumn(table, 'uom', 'TEXT');
+    ensureColumn(table, 'performed_by', 'TEXT');
+    ensureColumn(table, 'directory_note', 'TEXT');
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_dircode ON ${table}(directory_code)`);
+    ensureColumn(table, 'rate_set_at', 'TEXT');
+    ensureColumn(table, 'rate_set_by', 'INTEGER REFERENCES users(id)');
+  }
+
+  /*
+   * Everything already priced counts as priced.
+   */
+  const RATED = 'services.rates_backfilled';
+  if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(RATED)) {
+    for (const table of ['services', 'lab_tests']) {
+      db.prepare(`UPDATE ${table} SET rate_set_at = datetime('now')
+                   WHERE rate_set_at IS NULL AND price > 0`).run();
+    }
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+      .run(RATED, new Date().toISOString());
+  }
+
+  /*
+   * Who sent the patient for the test.
+   */
+  ensureColumn('lab_orders', 'referred_by', 'TEXT');
+  ensureColumn('lab_orders', 'referrer_name', 'TEXT');
+
+  /*
+   * What a result looks like, and what the report has to say about it.
+   */
+  ensureColumn('lab_tests', 'result_kind', "TEXT NOT NULL DEFAULT 'numeric'");
+  ensureColumn('lab_tests', 'discipline', 'TEXT');
+  ensureColumn('lab_tests', 'method', 'TEXT');
+  ensureColumn('lab_tests', 'interpretation', 'TEXT');
+  ensureColumn('lab_tests', 'low_note', 'TEXT');
+  ensureColumn('lab_tests', 'high_note', 'TEXT');
+  ensureColumn('lab_tests', 'ref_verified_at', 'TEXT');
+  ensureColumn('lab_tests', 'ref_verified_by', 'INTEGER REFERENCES users(id)');
+
   ensureColumn('users', 'password_set_at', 'TEXT');
   ensureColumn('users', 'password_set_by', 'INTEGER REFERENCES users(id)');
   ensureColumn('lab_tests', 'component_of', 'TEXT');

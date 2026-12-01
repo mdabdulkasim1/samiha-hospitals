@@ -407,21 +407,31 @@
             value="${l.unitCost === '' ? '' : l.unitCost}" data-cost="${l.id}"
             placeholder="—" style="max-width:100px">` },
         { label: '', render: (l) => `<button class="btn ghost sm" data-drop="${l.id}">Remove</button>` },
-      ], lines) : '<p class="muted">Find the items above and add them.</p>';
+      ], lines, { bare: true }) : '<p class="muted">Find the items above and add them.</p>';
 
-      host.querySelectorAll('[data-qty]').forEach((i) => i.addEventListener('input', () => {
-        const line = lines.find((l) => String(l.id) === i.dataset.qty);
-        if (line) line.qty = i.value;
-      }));
-      host.querySelectorAll('[data-cost]').forEach((i) => i.addEventListener('input', () => {
-        const line = lines.find((l) => String(l.id) === i.dataset.cost);
-        if (line) line.unitCost = i.value;
-      }));
-      host.querySelectorAll('[data-drop]').forEach((b) => b.addEventListener('click', () => {
-        const at = lines.findIndex((l) => String(l.id) === b.dataset.drop);
-        if (at !== -1) lines.splice(at, 1);
-        drawLines();
-      }));
+      if (!host._csLinesBound) {
+        host._csLinesBound = true;
+        host.addEventListener('input', (e) => {
+          const qty = e.target.closest('[data-qty]');
+          if (qty) {
+            const line = lines.find((l) => String(l.id) === qty.dataset.qty);
+            if (line) line.qty = qty.value;
+            return;
+          }
+          const cost = e.target.closest('[data-cost]');
+          if (cost) {
+            const line = lines.find((l) => String(l.id) === cost.dataset.cost);
+            if (line) line.unitCost = cost.value;
+          }
+        });
+        host.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-drop]');
+          if (!b) return;
+          const at = lines.findIndex((l) => String(l.id) === b.dataset.drop);
+          if (at !== -1) lines.splice(at, 1);
+          drawLines();
+        });
+      }
       body.querySelector('#rc-save').disabled = lines.length === 0;
     };
 

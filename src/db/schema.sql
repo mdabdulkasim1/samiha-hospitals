@@ -430,7 +430,15 @@ CREATE TABLE IF NOT EXISTS lab_tests (
   ref_text      TEXT,
   price         REAL NOT NULL DEFAULT 0,
   tat_hours     INTEGER NOT NULL DEFAULT 24,
-  active        INTEGER NOT NULL DEFAULT 1
+  active        INTEGER NOT NULL DEFAULT 1,
+  result_kind   TEXT NOT NULL DEFAULT 'numeric',
+  discipline    TEXT,
+  method        TEXT,
+  interpretation TEXT,
+  low_note      TEXT,
+  high_note     TEXT,
+  ref_verified_at TEXT,
+  ref_verified_by INTEGER REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS lab_orders (
@@ -456,7 +464,9 @@ CREATE TABLE IF NOT EXISTS lab_orders (
   -- bench; every hands-on step checks this one column.
   released_at    TEXT,
   released_by    INTEGER REFERENCES users(id),
-  release_note   TEXT
+  release_note   TEXT,
+  referred_by    TEXT,
+  referrer_name  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_lab_orders_status ON lab_orders(status);
 

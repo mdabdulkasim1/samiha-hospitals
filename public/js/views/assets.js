@@ -85,20 +85,34 @@
         el.querySelector('#a-tiles').innerHTML = tiles(data.summary);
         const host = el.querySelector('#a-list');
         host.innerHTML = UI.table(columns(), data.rows,
-          { emptyText: 'Nothing on the register for this filter.' });
+          { emptyText: 'Nothing on the register for this filter.', exportName: 'assets-register' });
         UI.bindRows(host, data.rows, (a) => APP.navigate('assets', { id: a.id }));
-        host.querySelectorAll('[data-cal]').forEach((b) => b.addEventListener('click', (e) => {
-          e.stopPropagation();
-          openEvent(data.rows.find((r) => String(r.id) === b.dataset.cal), 'calibration', load);
-        }));
-        host.querySelectorAll('[data-label]').forEach((b) => b.addEventListener('click', (e) => {
-          e.stopPropagation();
-          AssetLabel.print(data.rows.find((r) => String(r.id) === b.dataset.label));
-        }));
-        host.querySelectorAll('[data-mint]').forEach((b) => b.addEventListener('click', (e) => {
-          e.stopPropagation();
-          mintCode(data.rows.find((r) => String(r.id) === b.dataset.mint), load);
-        }));
+        host._assetRows = data.rows;
+        if (!host._assetBound) {
+          host._assetBound = true;
+          host.addEventListener('click', (e) => {
+            const cal = e.target.closest('[data-cal]');
+            if (cal) {
+              e.stopPropagation();
+              const row = (host._assetRows || []).find((r) => String(r.id) === cal.dataset.cal);
+              if (row) openEvent(row, 'calibration', load);
+              return;
+            }
+            const lbl = e.target.closest('[data-label]');
+            if (lbl) {
+              e.stopPropagation();
+              const row = (host._assetRows || []).find((r) => String(r.id) === lbl.dataset.label);
+              if (row) AssetLabel.print(row);
+              return;
+            }
+            const mint = e.target.closest('[data-mint]');
+            if (mint) {
+              e.stopPropagation();
+              const row = (host._assetRows || []).find((r) => String(r.id) === mint.dataset.mint);
+              if (row) mintCode(row, load);
+            }
+          });
+        }
         // What the current filter would print, so "label the whole store
         // room" and "label the four things I just entered" are one button.
         const sheet = el.querySelector('#a-sheet');

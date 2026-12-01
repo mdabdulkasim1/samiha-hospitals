@@ -16,7 +16,7 @@
       ]);
 
       const [invoices, plans, pending, diagnostics] = await Promise.all([
-        API.get('/api/billing/invoices' + API.qs({ status: params.status })),
+        API.get('/api/billing/invoices' + API.qs({ status: params.status, limit: 500 })),
         API.get('/api/billing/payment-plans?status=active'),
         API.get('/api/billing/pending').catch(() => ({ rows: [], totals: {} })),
         // Only the cashier prices diagnostics; a counsellor reading this
@@ -107,11 +107,17 @@
                 : '')) },
           ], pending.rows, {
             emptyText: 'Nobody is booked and nobody has walked in today.',
+            exportName: 'billing-pending',
           });
-          host.querySelectorAll('[data-visit]').forEach((b) => b.addEventListener('click', () =>
-            APP.navigate('billing', { visitId: b.dataset.visit })));
-          host.querySelectorAll('[data-bill-for]').forEach((b) => b.addEventListener('click', () =>
-            startBill(Number(b.dataset.billFor))));
+          if (!host._bPendBound) {
+            host._bPendBound = true;
+            host.addEventListener('click', (e) => {
+              const v = e.target.closest('[data-visit]');
+              if (v) { APP.navigate('billing', { visitId: v.dataset.visit }); return; }
+              const bf = e.target.closest('[data-bill-for]');
+              if (bf) startBill(Number(bf.dataset.billFor));
+            });
+          }
         },
 
         raise() { return renderCounterDesk(body); },
@@ -143,7 +149,8 @@
             { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
               `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}${
                 UI.esc((r.gender || '').charAt(0).toUpperCase())}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
-            { label: 'Ordered by', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
+            // A walk-in has no ordering doctor; "Self" is the honest answer.
+            { label: 'Ordered by', render: (r) => UI.esc(r.doctor_code || r.doctor_name || r.referral || '—') },
             { label: 'Tests', render: (r) => `<div class="small">${
               UI.esc(r.items.map((i) => i.test_name).join(', '))}</div>` },
             { label: 'Ordered', render: (r) => UI.esc(UI.ago(r.ordered_at)) },
@@ -152,10 +159,18 @@
             { label: 'State', render: (r) => (r.billing_status === 'billed'
               ? UI.badge('On ' + (r.invoice_no || 'a bill'), 'warn') : UI.badge('Not billed', 'danger')) },
             { label: '', render: (r) => `<button class="btn sm" data-price="${r.id}">Price &amp; bill</button>` },
-          ], rows, { emptyText: 'Nothing ordered is waiting on payment.' });
+          ], rows, { emptyText: 'Nothing ordered is waiting on payment.', exportName: 'diagnostics-to-price' });
 
-          host.querySelectorAll('[data-price]').forEach((b) => b.addEventListener('click', () =>
-            priceDiagnostics(rows.find((r) => r.id === Number(b.dataset.price)))));
+          host._bDiagRows = rows;
+          if (!host._bDiagBound) {
+            host._bDiagBound = true;
+            host.addEventListener('click', (e) => {
+              const b = e.target.closest('[data-price]');
+              if (!b) return;
+              const row = (host._bDiagRows || []).find((r) => r.id === Number(b.dataset.price));
+              if (row) priceDiagnostics(row);
+            });
+          }
           UI.bindRows(host, rows, (r) => priceDiagnostics(r));
         },
 
@@ -623,7 +638,7 @@
         const inv = await API.post('/api/billing/invoices', { patientId: patient.id, kind: 'opd' });
         for (const l of draft) {
           await API.post(`/api/billing/invoices/${inv.id}/items`, {
-            refType: l.kind === 'test' ? 'lab' : 'service', refId: l.id,
+            refType: l.kind === 'test' ? 'test' : 'service', refId: l.id,
             description: l.name, qty: l.qty, unitPrice: l.price, taxPct: l.taxPct,
           });
         }
@@ -774,7 +789,7 @@
           note: 'Rates are the ones set under Services &amp; Rates. To change one, change it there.',
           async onAdd(item) {
             await API.post(`/api/billing/invoices/${inv.id}/items`, {
-              refType: item.kind === 'test' ? 'lab' : 'service',
+              refType: item.kind === 'test' ? 'test' : 'service',
               refId: item.id, description: item.name, qty: 1,
               unitPrice: item.price, taxPct: item.taxPct,
             });
@@ -855,7 +870,7 @@
     return BillingTools.quickAdd(host, {
       async onAdd(item) {
         await API.post(`/api/billing/invoices/${inv.id}/items`, {
-          refType: item.kind === 'test' ? 'lab' : 'service',
+          refType: item.kind === 'test' ? 'test' : 'service',
           refId: item.id, description: item.name, qty: 1,
           unitPrice: item.price, taxPct: item.taxPct,
         });

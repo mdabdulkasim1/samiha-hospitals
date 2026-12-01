@@ -287,6 +287,14 @@ async function run() {
         \`created_by\` INT NULL,
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`service_departments\` (
+        \`code\` VARCHAR(100) NOT NULL PRIMARY KEY,
+        \`name\` VARCHAR(255) NOT NULL,
+        \`name_ta\` VARCHAR(255) NULL,
+        \`section\` VARCHAR(255) NULL,
+        \`sort_order\` INT NOT NULL DEFAULT 0
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
 
     for (const q of tableQueries) {
@@ -349,6 +357,8 @@ async function run() {
       ['lab_orders', 'released_by', 'INT NULL'],
       ['lab_orders', 'release_note', 'TEXT NULL'],
       ['lab_orders', 'released_at', 'DATETIME NULL'],
+      ['lab_orders', 'referred_by', 'VARCHAR(50) NULL'],
+      ['lab_orders', 'referrer_name', 'VARCHAR(255) NULL'],
 
       ['enquiries', 'branch_id', 'INT NULL'],
       ['admissions', 'branch_id', 'INT NULL'],
@@ -414,10 +424,38 @@ async function run() {
       ['appointments', 'service_id', 'INT NULL'],
 
       ['services', 'bill_group', 'VARCHAR(100) NULL'],
+      ['services', 'directory_code', 'VARCHAR(100) NULL'],
+      ['services', 'department_code', 'VARCHAR(50) NULL'],
+      ['services', 'department_name', 'VARCHAR(255) NULL'],
+      ['services', 'section', 'VARCHAR(255) NULL'],
+      ['services', 'sub_group', 'VARCHAR(255) NULL'],
+      ['services', 'uom', 'VARCHAR(100) NULL'],
+      ['services', 'performed_by', 'VARCHAR(255) NULL'],
+      ['services', 'directory_note', 'TEXT NULL'],
+      ['services', 'rate_set_at', 'DATETIME NULL'],
+      ['services', 'rate_set_by', 'INT NULL'],
 
       ['lab_tests', 'bill_group', 'VARCHAR(100) NULL'],
       ['lab_tests', 'component_of', 'VARCHAR(100) NULL'],
       ['lab_tests', 'sort_order', 'INT NOT NULL DEFAULT 0'],
+      ['lab_tests', 'directory_code', 'VARCHAR(100) NULL'],
+      ['lab_tests', 'department_code', 'VARCHAR(50) NULL'],
+      ['lab_tests', 'department_name', 'VARCHAR(255) NULL'],
+      ['lab_tests', 'section', 'VARCHAR(255) NULL'],
+      ['lab_tests', 'sub_group', 'VARCHAR(255) NULL'],
+      ['lab_tests', 'uom', 'VARCHAR(100) NULL'],
+      ['lab_tests', 'performed_by', 'VARCHAR(255) NULL'],
+      ['lab_tests', 'directory_note', 'TEXT NULL'],
+      ['lab_tests', 'rate_set_at', 'DATETIME NULL'],
+      ['lab_tests', 'rate_set_by', 'INT NULL'],
+      ['lab_tests', 'result_kind', "VARCHAR(50) NOT NULL DEFAULT 'numeric'"],
+      ['lab_tests', 'discipline', 'VARCHAR(100) NULL'],
+      ['lab_tests', 'method', 'VARCHAR(255) NULL'],
+      ['lab_tests', 'interpretation', 'TEXT NULL'],
+      ['lab_tests', 'low_note', 'TEXT NULL'],
+      ['lab_tests', 'high_note', 'TEXT NULL'],
+      ['lab_tests', 'ref_verified_at', 'DATETIME NULL'],
+      ['lab_tests', 'ref_verified_by', 'INT NULL'],
 
       ['lab_order_items', 'parent_item_id', 'INT NULL'],
       ['lab_order_items', 'sort_order', 'INT NOT NULL DEFAULT 0'],
@@ -440,6 +478,8 @@ async function run() {
       ['asset_item_codes', 'idx_item_codes_name', 'CREATE INDEX idx_item_codes_name ON asset_item_codes(name)'],
       ['assets', 'idx_assets_code', 'CREATE UNIQUE INDEX idx_assets_code ON assets(asset_code)'],
       ['doctor_profiles', 'idx_doctor_code', 'CREATE UNIQUE INDEX idx_doctor_code ON doctor_profiles(doctor_code)'],
+      ['services', 'idx_services_dircode', 'CREATE INDEX idx_services_dircode ON services(directory_code)'],
+      ['lab_tests', 'idx_lab_tests_dircode', 'CREATE INDEX idx_lab_tests_dircode ON lab_tests(directory_code)'],
     ];
 
     for (const [table, idxName, sql] of indexes) {
@@ -451,6 +491,15 @@ async function run() {
       'payments', 'pharmacy_sales', 'cash_book', 'expenses', 'lab_orders', 'enquiries', 'admissions'];
     for (const t of BRANCHED) {
       await ensureIndex(conn, t, `idx_${t}_branch`, `CREATE INDEX idx_${t}_branch ON \`${t}\`(branch_id)`);
+    }
+
+    // Backfill rate_set_at for existing priced services & lab_tests once
+    const [ratedFlag] = await conn.query("SELECT `key` FROM settings WHERE `key` = 'services.rates_backfilled'");
+    if (ratedFlag.length === 0) {
+      await conn.query("UPDATE services SET rate_set_at = NOW() WHERE rate_set_at IS NULL AND price > 0");
+      await conn.query("UPDATE lab_tests SET rate_set_at = NOW() WHERE rate_set_at IS NULL AND price > 0");
+      await conn.query("REPLACE INTO settings (`key`, value) VALUES ('services.rates_backfilled', NOW())");
+      console.log('[migrate] Backfilled rate_set_at for existing priced services and lab tests.');
     }
 
     // Apply auto-branch triggers

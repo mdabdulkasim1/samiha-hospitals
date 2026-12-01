@@ -947,13 +947,25 @@ test('a health-check package is one line to sell and a morning\'s work to run', 
   }
 
   // On the counter's charge board as one pressable item at the package price.
-  const board = (await api('GET', '/api/masters/catalogue', undefined, 'cashier')).body;
-  const group = board.find((g) => g.group === 'Health packages');
+  const chargeBoard = (await api('GET', '/api/masters/catalogue', undefined, 'cashier')).body;
+  const group = chargeBoard.find((g) => g.group === 'Health packages');
   assert.ok(group, 'the group is on the board');
-  assert.ok(group.items.every((i) => i.price > 0), 'every package is pressable at a real rate');
+  /*
+   * The packages the ERP ships are pressable at a real rate. The clinic's
+   * own directory board sits in the same group and arrives unpriced on
+   * purpose, so those lines are told apart by the mark that says so rather
+   * than by being given a figure nobody chose.
+   */
+  const shipped = group.items.filter((i) => !i.directory_code);
+  assert.ok(shipped.length, 'the packages the system ships are on the board');
+  assert.ok(shipped.every((i) => i.price > 0), 'every package is pressable at a real rate');
+  const board = group.items.filter((i) => i.directory_code);
+  assert.ok(board.length, 'and the clinic\'s own board is there beside them');
+  assert.ok(board.every((i) => !i.priced),
+    'waiting for the clinic to price it, not quietly at zero');
 
   // Health packages come early, where a walk-in asks for one.
-  const order = board.map((g) => g.group);
+  const order = chargeBoard.map((g) => g.group);
   assert.ok(order.indexOf('Health packages') < order.indexOf('Blood tests'));
 
   // Billed, it is one line — not the fourteen tests it covers.
