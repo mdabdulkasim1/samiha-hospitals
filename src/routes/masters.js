@@ -518,6 +518,14 @@ router.patch('/lab-tests/:id', requireRole('admin', 'lab'), wrap((req, res) => {
   const id = int(req.params.id);
   const row = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(id);
   if (!row) throw notFound('Test not found');
+
+  if (!hasFullAccess(req.user)) {
+    if (req.body.price !== undefined || req.body.active !== undefined
+        || req.body.name !== undefined || req.body.billGroup !== undefined) {
+      throw forbidden('Only management can change rates, test names, or offered items.');
+    }
+  }
+
   const price = req.body.price === undefined ? row.price : num(req.body.price);
   if (price < 0) throw badRequest('A rate cannot be negative.');
 
@@ -548,7 +556,9 @@ router.patch('/lab-tests/:id', requireRole('admin', 'lab'), wrap((req, res) => {
     from: { price: row.price, refLow: row.ref_low, refHigh: row.ref_high, refText: row.ref_text },
     to: { price, refLow, refHigh, refText: req.body.refText === undefined ? row.ref_text : req.body.refText },
   });
-  res.json(db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(id));
+  const updated = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(id);
+  if (!seesPrices(req.user)) updated.price = null;
+  res.json(updated);
 }));
 
 /**

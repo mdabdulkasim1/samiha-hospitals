@@ -118,7 +118,7 @@
     consumables: ['admin', 'nurse'],
     billing: ['admin', 'cashier', 'counselor'],
     insurance: ['admin', 'cashier', 'reception', 'counselor'],
-    rates: ['admin', 'cashier', 'reception'],
+    rates: ['admin', 'cashier', 'reception', 'lab'],
     financial: ['admin', 'counselor'],
     accounts: ['admin', 'counselor', 'cashier'],
     staff: ['admin'],

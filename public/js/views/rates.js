@@ -14,11 +14,16 @@
       // Only management sets a rate. Everyone else at the counter needs to be
       // able to look one up, which is a different thing from changing it.
       const mayEdit = APP.can(['admin']);
+      const mayEditRanges = APP.can(['admin', 'lab']);
+      const showPrices = APP.seesPrices();
+      if (!showPrices) APP.setSubtitle('Diagnostic tests, units and reference ranges');
 
-      const count = groups.reduce((a, g) => a + g.items.length, 0);
-      const unpriced = groups.reduce((a, g) =>
-        a + g.items.filter((i) => i.active && !i.price).length, 0);
-      const offered = groups.reduce((a, g) => a + g.items.filter((i) => i.active).length, 0);
+      const allItems = groups.flatMap((g) => g.items);
+      const count = allItems.length;
+      const unpriced = allItems.filter((i) => i.active && !i.price).length;
+      const offered = allItems.filter((i) => i.active).length;
+      const diagTests = allItems.filter((i) => i.kind === 'test');
+      const withRange = diagTests.filter((i) => i.ref_low != null || i.ref_high != null || (i.ref_text && i.ref_text.trim())).length;
 
       el.innerHTML = `
         <div class="grid c4 mb">
@@ -26,13 +31,25 @@
             <div class="value">${UI.num(offered)}</div>
             <div class="foot">of ${UI.num(count)} in the catalogue,
               across ${UI.num(groups.length)} groups</div></div>
-          <div class="stat orange"><div class="label">No rate set</div>
-            <div class="value">${UI.num(unpriced)}</div>
-            <div class="foot">${unpriced ? 'These bill nothing until a rate is set' : 'Everything is priced'}</div></div>
-          <div class="stat ok"><div class="label">Consultation — new</div>
-            <div class="value">${UI.money(rateOf(groups, 'CONS-NEW'))}</div></div>
-          <div class="stat crimson"><div class="label">Consultation — follow-up</div>
-            <div class="value">${UI.money(rateOf(groups, 'CONS-FU'))}</div></div>
+          ${showPrices ? `
+            <div class="stat orange"><div class="label">No rate set</div>
+              <div class="value">${UI.num(unpriced)}</div>
+              <div class="foot">${unpriced ? 'These bill nothing until a rate is set' : 'Everything is priced'}</div></div>
+            <div class="stat ok"><div class="label">Consultation — new</div>
+              <div class="value">${UI.money(rateOf(groups, 'CONS-NEW'))}</div></div>
+            <div class="stat crimson"><div class="label">Consultation — follow-up</div>
+              <div class="value">${UI.money(rateOf(groups, 'CONS-FU'))}</div></div>
+          ` : `
+            <div class="stat ok"><div class="label">Diagnostic tests</div>
+              <div class="value">${UI.num(diagTests.length)}</div>
+              <div class="foot">Panels, single tests &amp; analytes</div></div>
+            <div class="stat teal"><div class="label">With reference range</div>
+              <div class="value">${UI.num(withRange)}</div>
+              <div class="foot">Have intervals or reference text</div></div>
+            <div class="stat orange"><div class="label">Range not set</div>
+              <div class="value">${UI.num(diagTests.length - withRange)}</div>
+              <div class="foot">${diagTests.length - withRange ? 'Click "not set" below to configure' : 'All tests configured'}</div></div>
+          `}
         </div>
 
         ${mayEdit ? '<div id="rt-reprice" class="mb"></div>' : ''}
@@ -44,7 +61,9 @@
           <div class="small mt">An item marked <b>Reported</b> is one analyte inside a panel —
             it prints on the report but is not sold on its own. Give it a rate and it becomes a
             test the clinic offers, on the order form and on the charge board.</div></div>`
-        : '<div class="alert info mb">Rates are set by management. This is the current tariff.</div>'}
+          : (mayEditRanges
+            ? '<div class="alert info mb">Rates are managed by administration. You can review and update the <b>Reference range</b> and units for diagnostic tests and panel analytes below.</div>'
+            : '<div class="alert info mb">Rates are set by management. This is the current tariff.</div>')}
 
         <div class="search-row">
           <input type="search" id="rt-q" placeholder="Search by name or code — X-ray, CBC, dressing…">
@@ -56,8 +75,10 @@
       const draw = (needle) => {
         const q = String(needle || '').trim().toLowerCase();
         const shown = groups
-          .map((g) => ({ ...g, items: g.items.filter((i) =>
-            !q || i.name.toLowerCase().includes(q) || String(i.code).toLowerCase().includes(q)) }))
+          .map((g) => ({
+            ...g, items: g.items.filter((i) =>
+              !q || i.name.toLowerCase().includes(q) || String(i.code).toLowerCase().includes(q))
+          }))
           .filter((g) => g.items.length);
 
         host.innerHTML = shown.length ? shown.map((g) => `
@@ -65,22 +86,28 @@
             <div class="card-head"><h3>${UI.esc(g.group)}</h3>
               <span class="muted small">${UI.num(g.items.length)} item(s)</span>
               ${mayEdit && g.group === 'Health packages'
-    ? '<button class="btn sm" id="rt-add-pkg" style="margin-left:auto">+ Build a package</button>'
-    : ''}</div>
+            ? '<button class="btn sm" id="rt-add-pkg" style="margin-left:auto">+ Build a package</button>'
+            : ''}</div>
             <div class="card-body tight">${UI.table([
               { label: 'Code', render: (i) => `<code>${UI.esc(i.code)}</code>` },
-              { label: 'Item', render: (i) => `<b>${UI.esc(i.name)}</b>` +
-                (i.component_of ? `<div class="muted small">part of ${UI.esc(
-                  panelName(groups, i.component_of))}</div>` : '') },
-              { label: 'Kind', render: (i) => (i.component_of && !i.price
-                ? UI.badge('Reported', 'warn')
-                : UI.badge(i.kind === 'test' ? 'Diagnostic' : 'Service',
-                  i.kind === 'test' ? 'teal' : 'info')) },
-              { label: 'Rate', num: true, render: (i) => (mayEdit
-                ? `<input class="rate-input" type="number" min="0" step="1"
+              {
+                label: 'Item', render: (i) => `<b>${UI.esc(i.name)}</b>` +
+                  (i.component_of ? `<div class="muted small">part of ${UI.esc(
+                    panelName(groups, i.component_of))}</div>` : '')
+              },
+              {
+                label: 'Kind', render: (i) => (i.component_of && !i.price
+                  ? UI.badge('Reported', 'warn')
+                  : UI.badge(i.kind === 'test' ? 'Diagnostic' : 'Service',
+                    i.kind === 'test' ? 'teal' : 'info'))
+              },
+              ...(showPrices ? [{
+                label: 'Rate', num: true, render: (i) => (mayEdit
+                  ? `<input class="rate-input" type="number" min="0" step="1"
                      value="${i.price != null ? i.price : ''}" placeholder="not set"
                      data-kind="${i.kind}" data-id="${i.id}" data-was="${i.price}">`
-                : (i.price ? UI.money(i.price) : '<span class="muted">not set</span>')) },
+                  : (i.price ? UI.money(i.price) : '<span class="muted">not set</span>'))
+              }] : []),
               /*
                * Whether the clinic does this at all. A catalogue is written for
                * every clinic and no clinic does all of it — a department with
@@ -88,10 +115,12 @@
                * the order form and the charge board, without being deleted:
                * bills already raised still name what they charged for.
                */
-              { label: 'Offered', render: (i) => (mayEdit
-                ? `<input type="checkbox" class="offer-input" title="Does the clinic do this?"
+              {
+                label: 'Offered', render: (i) => (mayEdit
+                  ? `<input type="checkbox" class="offer-input" title="Does the clinic do this?"
                      data-kind="${i.kind}" data-id="${i.id}"${i.active ? ' checked' : ''}>`
-                : (i.active ? UI.badge('Yes', 'ok') : UI.badge('No', 'warn'))) },
+                  : (i.active ? UI.badge('Yes', 'ok') : UI.badge('No', 'warn')))
+              },
               /*
                * The reference range, which is the laboratory's to set. NABH
                * asks a lab to verify its own intervals against its own
@@ -99,15 +128,17 @@
                * moves with the kit — so what ships here is a starting point
                * and the clinic has to be able to correct it.
                */
-              { label: 'Reference range', render: (i) => (i.kind !== 'test' ? '' : (mayEdit
-                ? `<button class="btn ghost sm" data-range="${i.id}">${
-                    rangeLabel(i)}</button>`
-                : UI.esc(rangeLabel(i)))) },
+              {
+                label: 'Reference range', render: (i) => (i.kind !== 'test' ? '' : (mayEditRanges
+                  ? `<button class="btn ghost sm" data-range="${i.id}">${rangeLabel(i)}</button>`
+                  : UI.esc(rangeLabel(i))))
+              },
             ], g.items)}</div>
           </div>`).join('')
           : UI.empty('Nothing matches that.', '🔍');
 
-        if (mayEdit) { wireRates(host, groups); wireOffered(host, groups); wireRanges(host, groups); }
+        if (mayEdit) { wireRates(host, groups); wireOffered(host, groups); }
+        if (mayEditRanges) { wireRanges(host, groups); }
         const addPkg = host.querySelector('#rt-add-pkg');
         if (addPkg) addPkg.addEventListener('click', () => openPackage(null, () => APP.reload()));
       };
@@ -144,11 +175,15 @@
       size: 'wide',
       body: `<form id="pk-form">
         <div class="grid c2">
-          ${UI.field({ name: 'name', label: 'What it is called', required: true,
-            value: existing ? existing.name : '',
-            placeholder: 'e.g. Basic Health Check Up' })}
-          ${UI.field({ name: 'strapline', label: 'One line for the poster', value: '',
-            placeholder: 'e.g. The three numbers worth knowing' })}
+          ${UI.field({
+        name: 'name', label: 'What it is called', required: true,
+        value: existing ? existing.name : '',
+        placeholder: 'e.g. Basic Health Check Up'
+      })}
+          ${UI.field({
+        name: 'strapline', label: 'One line for the poster', value: '',
+        placeholder: 'e.g. The three numbers worth knowing'
+      })}
         </div>
         <fieldset><legend>What it covers</legend>
           <input type="search" id="pk-q" placeholder="Search the catalogue…" class="mb">
@@ -167,8 +202,10 @@
           </div>
         </fieldset>
         <div class="pk-sum" id="pk-sum"></div>
-        ${UI.field({ name: 'price', label: 'Package price (₹)', type: 'number', min: 1,
-          step: '1', required: true, value: existing ? existing.price : '' })}
+        ${UI.field({
+        name: 'price', label: 'Package price (₹)', type: 'number', min: 1,
+        step: '1', required: true, value: existing ? existing.price : ''
+      })}
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button>
                <button class="btn ghost" data-act="suggest">Use three quarters</button>
@@ -192,7 +229,7 @@
                ${price ? `At ${UI.money(price)} the patient
                  ${over ? `<span style="color:var(--danger)">pays ${UI.money(price - apart)}
                    <b>more</b> than buying them separately</span>`
-    : `saves ${UI.money(apart - price)} (${Math.round((1 - price / apart) * 100)}% off)`}.` : ''}`;
+                : `saves ${UI.money(apart - price)} (${Math.round((1 - price / apart) * 100)}% off)`}.` : ''}`;
         };
         modal.querySelector('#pk-list').addEventListener('change', refresh);
         priceBox.addEventListener('input', refresh);
@@ -260,14 +297,18 @@
         </div>` : '<div class="alert ok">Every unpaid bill is already on this card.</div>'}
 
         ${t.invoices ? `<div class="table-wrap" style="max-height:260px;overflow-y:auto">${UI.table([
-          { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoiceNo)}</code>` },
-          { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient)}</b>` +
-            `<div class="muted small">${UI.esc(r.uhid)}</div>` },
-          { label: 'Lines', render: (r) => `<div class="small">${r.lines.map((l) =>
-            `${UI.esc(l.description)} ${UI.money(l.was)} → <b>${UI.money(l.now)}</b>`).join('<br>')}</div>` },
-          { label: 'Now', num: true, render: (r) => UI.money(r.net) },
-          { label: 'Becomes', num: true, render: (r) => `<b>${UI.money(r.newNet)}</b>` },
-        ], plan.invoices)}</div>` : ''}
+      { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoiceNo)}</code>` },
+      {
+        label: 'Patient', render: (r) => `<b>${UI.esc(r.patient)}</b>` +
+          `<div class="muted small">${UI.esc(r.uhid)}</div>`
+      },
+      {
+        label: 'Lines', render: (r) => `<div class="small">${r.lines.map((l) =>
+          `${UI.esc(l.description)} ${UI.money(l.was)} → <b>${UI.money(l.now)}</b>`).join('<br>')}</div>`
+      },
+      { label: 'Now', num: true, render: (r) => UI.money(r.net) },
+      { label: 'Becomes', num: true, render: (r) => `<b>${UI.money(r.newNet)}</b>` },
+    ], plan.invoices)}</div>` : ''}
 
         ${plan.skipped.length ? `<div class="alert info mt">
           <b>${UI.num(plan.skipped.length)} bill(s) are left for a person to look at.</b>
@@ -334,19 +375,27 @@
             intervals. Your laboratory verifies them against its own analysers and methods, and
             the pathologist in charge authorises them — a range you set here is never overwritten
             by an update.</div>
-          ${UI.field({ name: 'unit', label: 'Unit', value: item.unit || '',
-            placeholder: 'g/dL, mg/dL, %…' })}
+          ${UI.field({
+          name: 'unit', label: 'Unit', value: item.unit || '',
+          placeholder: 'g/dL, mg/dL, %…'
+        })}
           <div class="grid c2">
-            ${UI.field({ name: 'refLow', label: 'Low', type: 'number', step: 'any',
-              value: item.ref_low != null ? item.ref_low : '', placeholder: 'no lower limit' })}
-            ${UI.field({ name: 'refHigh', label: 'High', type: 'number', step: 'any',
-              value: item.ref_high != null ? item.ref_high : '', placeholder: 'no upper limit' })}
+            ${UI.field({
+          name: 'refLow', label: 'Low', type: 'number', step: 'any',
+          value: item.ref_low != null ? item.ref_low : '', placeholder: 'no lower limit'
+        })}
+            ${UI.field({
+          name: 'refHigh', label: 'High', type: 'number', step: 'any',
+          value: item.ref_high != null ? item.ref_high : '', placeholder: 'no upper limit'
+        })}
           </div>
           <div class="muted small mb">A result is flagged low or high against these. Leave a box
             empty where the test has no limit that side.</div>
-          ${UI.field({ name: 'refText', label: 'Printed on the report', rows: 2,
-            value: item.ref_text || '',
-            placeholder: 'e.g. < 150 normal · 150–199 borderline high' })}
+          ${UI.field({
+          name: 'refText', label: 'Printed on the report', rows: 2,
+          value: item.ref_text || '',
+          placeholder: 'e.g. < 150 normal · 150–199 borderline high'
+        })}
           <div class="muted small">Left empty, the report prints the low and high above.</div>`,
         footer: `<button class="btn ghost" data-act="__close">Cancel</button>
           <button class="btn" data-act="save">Save the range</button>`,
