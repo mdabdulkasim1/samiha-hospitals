@@ -516,16 +516,20 @@
                   ? UI.money(r.paid_amount) : UI.badge('On the visit bill', 'teal') },
                 { label: 'By', render: (r) => UI.esc(r.by_name || '') },
                 { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
-                { label: '', render: (r) => `<button class="btn ghost sm" data-bill="${r.id}">Print / send</button>` },
-              ], data.rows, { emptyText: 'No pharmacy bills yet.' })}</div></div>`;
+                { label: '', render: (r) => `<div class="btn-row nowrap">
+                    <button class="btn ghost sm" data-view-bill="${r.id}">View</button>
+                    <button class="btn ghost sm" data-bill="${r.id}">Print / send</button>
+                  </div>` },
+              ], data.rows, { emptyText: 'No pharmacy bills yet.', exportName: 'pharmacy-bills' })}</div></div>`;
 
-          // A tax invoice has to be reproducible on demand, so any bill reprints
-          // exactly as it was issued.
+          UI.bindRows(body, data.rows, (r) => viewGstBill(r.id));
           if (!body._phBillBound) {
             body._phBillBound = true;
             body.addEventListener('click', (e) => {
+              const v = e.target.closest('[data-view-bill]');
+              if (v) { e.stopPropagation(); viewGstBill(Number(v.dataset.viewBill)); return; }
               const b = e.target.closest('[data-bill]');
-              if (b) deliverGstBill(Number(b.dataset.bill));
+              if (b) { e.stopPropagation(); deliverGstBill(Number(b.dataset.bill)); }
             });
           }
         },
@@ -882,6 +886,124 @@
    * bill when they come back in six months, and a roll of paper the clinic
    * did not spend.
    */
+  async function viewGstBill(saleId) {
+    let inv;
+    try {
+      inv = await API.get(`/api/pharmacy/sales/${saleId}/invoice`);
+    } catch (err) {
+      return UI.err('Could not load pharmacy bill: ' + err.message);
+    }
+    const { sale = {}, items = [], summary = {} } = inv;
+    const isCounter = sale.sale_type === 'counter';
+    const patientName = `${sale.first_name || ''} ${sale.last_name || ''}`.trim()
+      || sale.patient_name || sale.customer_name || 'Walk-in / Counter Sale';
+    const phone = sale.patient_phone || sale.customer_phone || '—';
+    const gross = Number(sale.gross || summary.mrpTotal || items.reduce((s, x) => s + Number(x.mrp) * Number(x.qty), 0));
+    const paid = Number(sale.paid_amount || 0);
+    const balance = Number(sale.balance !== undefined ? sale.balance : (Number(sale.net || 0) - paid));
+
+    UI.modal({
+      title: `Pharmacy Bill ${sale.bill_no}`,
+      size: 'wide',
+      body: `
+        <div class="grid c4 mb" style="background:var(--bg);padding:12px 14px;border-radius:var(--radius-s);border:1px solid var(--line)">
+          <div>
+            <div class="muted small">Patient / Customer</div>
+            <b>${UI.esc(patientName)}</b>
+            ${sale.uhid ? `<div class="muted small"><code>${UI.esc(sale.uhid)}</code></div>` : ''}
+            <div class="muted small">${UI.esc(phone)}</div>
+          </div>
+          <div>
+            <div class="muted small">Bill Type</div>
+            <div>${isCounter ? UI.badge('Counter Sale', 'orange') : UI.badge('Prescription', 'teal')}</div>
+            ${sale.visit_no ? `<div class="muted small mt">Visit: <code>${UI.esc(sale.visit_no)}</code></div>` : ''}
+            ${sale.doctor_name ? `<div class="muted small">Dr. ${UI.esc(sale.doctor_name)}</div>` : ''}
+          </div>
+          <div>
+            <div class="muted small">Date &amp; Time</div>
+            <b>${UI.esc(UI.dateTime(sale.created_at))}</b>
+            <div class="muted small">By ${UI.esc(sale.billed_by || '—')}</div>
+          </div>
+          <div>
+            <div class="muted small">Payment</div>
+            ${isCounter
+              ? `<div><b>${UI.money(paid)}</b> ${sale.payment_mode ? UI.badge(UI.titleise(sale.payment_mode), 'ok') : ''}</div>
+                 ${balance > 0.009 ? `<div class="small" style="color:var(--danger)">Due: ${UI.money(balance)}</div>` : '<div class="muted small">Paid in full</div>'}`
+              : `<div>${UI.badge('On visit bill', 'teal')}</div>`}
+          </div>
+        </div>
+
+        <div class="table-wrap mb">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:34px">#</th>
+                <th>Medicine</th>
+                <th>Batch / Expiry</th>
+                <th class="num">Qty</th>
+                <th class="num">MRP</th>
+                <th class="num">GST</th>
+                <th class="num">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${items.map((i, idx) => `
+                <tr>
+                  <td>${idx + 1}</td>
+                  <td>
+                    <b>${UI.esc(i.drug_name)}${i.strength ? ` ${UI.esc(i.strength)}` : ''}</b>
+                    <div class="muted small">${[i.mfr ? `MFR: ${UI.esc(i.mfr)}` : '', i.hsn_code ? `HSN: ${UI.esc(i.hsn_code)}` : ''].filter(Boolean).join(' · ') || '—'}</div>
+                  </td>
+                  <td>
+                    <code>${UI.esc(i.batch_no || '—')}</code>
+                    <div class="muted small">${i.expiry_date ? `Exp: ${UI.esc(monthYear(i.expiry_date))}` : ''}</div>
+                  </td>
+                  <td class="num">${UI.esc(i.qty)}</td>
+                  <td class="num">${UI.money(i.mrp)}</td>
+                  <td class="num">${UI.esc(i.tax_pct || 0)}%</td>
+                  <td class="num"><b>${UI.money(Number(i.mrp) * Number(i.qty))}</b></td>
+                </tr>`).join('') || '<tr><td colspan="7" class="muted">No medicines on this bill.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="grid c2" style="align-items:end">
+          <div class="muted small">
+            Taxable value: <b>${UI.money(summary.taxable || 0)}</b> ·
+            CGST: <b>${UI.money(summary.cgst || 0)}</b> ·
+            SGST: <b>${UI.money(summary.sgst || 0)}</b>
+          </div>
+          <div style="margin-left:auto;min-width:240px">
+            <div class="row-between small"><span>Gross</span><span>${UI.money(gross)}</span></div>
+            ${Number(sale.discount) > 0 ? `<div class="row-between small" style="color:var(--warn)"><span>Discount</span><span>− ${UI.money(sale.discount)}</span></div>` : ''}
+            ${sale.round_off ? `<div class="row-between small muted"><span>Round off</span><span>${sale.round_off > 0 ? '+' : '−'}${UI.money(Math.abs(sale.round_off))}</span></div>` : ''}
+            <div class="row-between" style="border-top:1px solid var(--line);margin-top:4px;padding-top:6px;font-size:15px">
+              <b>Net Payable</b><b>${UI.money(sale.net)}</b>
+            </div>
+          </div>
+        </div>`,
+      footer: `
+        <button class="btn ghost" data-act="__close">Close</button>
+        <button class="btn ghost" data-act="thermal">80mm Thermal Slip</button>
+        <button class="btn teal" data-act="print">Print / Send Tax Invoice</button>`,
+      onAction(act) {
+        if (act === 'thermal') {
+          printThermalBill(saleId, UI.openPrintWindow());
+          return 'keep';
+        }
+        if (act === 'print') {
+          deliverGstBill(saleId, {
+            billNo: sale.bill_no,
+            name: patientName,
+            number: sale.patient_whatsapp || sale.patient_phone || sale.customer_phone || '',
+          });
+          return 'keep';
+        }
+        return undefined;
+      },
+    });
+  }
+
   async function deliverGstBill(saleId, hint = {}) {
     let info = hint;
     if (!info.billNo) {

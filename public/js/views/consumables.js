@@ -19,8 +19,65 @@
   const money = (n) => UI.money(Number(n) || 0);
   const num = (n) => UI.num(Math.round((Number(n) || 0) * 100) / 100);
   const today = () => new Date().toISOString().slice(0, 10);
+  const plusYears = (dateStr, yrs) => {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return `${y + yrs}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
 
   let meta = { areas: [], kinds: [] };
+  let _pharmacyDrugs = null;
+  async function loadPharmacyDrugs() {
+    if (_pharmacyDrugs) return _pharmacyDrugs;
+    _pharmacyDrugs = await API.get('/api/consumables/pharmacy-drugs');
+    return _pharmacyDrugs;
+  }
+  function normMatchTokens(str) {
+    return String(str || '').toLowerCase()
+      .replace(/(\d)([a-z])/g, '$1 $2')
+      .replace(/([a-z])(\d)/g, '$1 $2')
+      .replace(/[^a-z0-9.]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+  }
+  function bestDrugMatch(itemName, drugs) {
+    const stop = new Set(['of', 'with', 'and', 'the', 'size', 'for', 'box', 'pkt', 'roll', 'pcs', 'st', 'ml', 'mg', 'gm', 'bottle', 'iv']);
+    const tokens = normMatchTokens(itemName).filter((w) => !stop.has(w) && (/\d/.test(w) || w.length >= 2));
+    const itemNums = tokens.filter((w) => /\d/.test(w));
+    const numSet = new Set(itemNums);
+    let best = null;
+    let bestScore = 0;
+    for (const d of drugs) {
+      const hayTokens = normMatchTokens(`${d.name} ${d.pack_size || ''}`);
+      const haySet = new Set(hayTokens);
+      const drugNums = hayTokens.filter((w) => /\d/.test(w));
+      // Reject conflicting spec numbers on the candidate (e.g. "18" when looking for "20", or "7.5" vs "7.0").
+      if (itemNums.length && drugNums.length) {
+        if (!itemNums.some((n) => haySet.has(n))) continue;
+        if (drugNums.some((dn) => !numSet.has(dn))) continue;
+      }
+      let score = 0;
+      let wordHits = 0;
+      for (const t of tokens) {
+        if (haySet.has(t)) {
+          if (/\d/.test(t)) score += 5;
+          else {
+            score += t.length >= 4 ? 3 : 1;
+            if (t.length >= 4) wordHits += 1;
+          }
+        } else if (t.length >= 5 && hayTokens.some((ht) => ht.startsWith(t) || t.startsWith(ht))) {
+          score += 2;
+          wordHits += 1;
+        }
+      }
+      if (wordHits > 0 && score > bestScore) { bestScore = score; best = d; }
+    }
+    return bestScore >= 4 ? best : null;
+  }
+  function parsePackCount(unitStr) {
+    const m = String(unitStr || '').match(/\bof\s+(\d+)\b/i);
+    return m ? Number(m[1]) : 0;
+  }
   /** The owner and the administrator; a nurse records movements, not balances. */
   const isManagement = () => Boolean(APP.user && ['owner', 'admin'].includes(APP.user.role));
 
@@ -207,6 +264,7 @@
         <div class="btn-row mb">
           <button class="btn sm" data-act="receipt">Received</button>
           <button class="btn sm teal" data-act="issue">Issued</button>
+          <button class="btn sm ok" data-act="pharmacy">Transfer to Pharmacy</button>
           <button class="btn ghost sm" data-act="count">Count</button>
           <button class="btn ghost sm" data-act="wastage">Damaged</button>
           <button class="btn ghost sm" data-act="edit">Edit the item</button>
@@ -230,12 +288,45 @@
           openEditItem(item, onChanged);
           return undefined;
         }
+        const host = modal.querySelector('#cs-move');
+        const openTransfer = async () => {
+          host.innerHTML = UI.loading();
+          try {
+            const drugs = await loadPharmacyDrugs();
+            host.innerHTML = transferForm(item, drugs);
+            wireTransferForm(host, item, drugs, id, onChanged);
+          } catch (err) {
+            host.innerHTML = `<div class="alert danger">${UI.esc(err.message)}</div>`;
+          }
+        };
+
+        if (act === 'pharmacy') {
+          await openTransfer();
+          return 'keep';
+        }
         if (!['receipt', 'issue', 'count', 'wastage'].includes(act)) return 'keep';
 
-        const host = modal.querySelector('#cs-move');
         host.innerHTML = moveForm(act, item);
+        host.querySelectorAll('[data-dest]').forEach((chip) => chip.addEventListener('click', () => {
+          if (chip.dataset.dest === '__pharmacy__') {
+            openTransfer();
+            return;
+          }
+          const inp = host.querySelector('[name=issuedTo]');
+          if (inp) inp.value = chip.dataset.dest;
+        }));
         host.querySelector('[data-save]').addEventListener('click', async () => {
           const values = UI.formValues(host);
+          if (act === 'issue' && /^pharmacy$/i.test(String(values.issuedTo || '').trim())) {
+            const goSync = await UI.confirm(
+              'You typed "Pharmacy". Use Transfer to Pharmacy so stock is automatically added to Pharmacy too?',
+              { title: 'Sync stock to Pharmacy?' }
+            );
+            if (goSync) {
+              await openTransfer();
+              return;
+            }
+          }
           try {
             const out = await API.post(`/api/consumables/${id}/movements`, { kind: act, ...values });
             UI.ok(out.unchanged ? out.message
@@ -253,6 +344,181 @@
     });
   }
 
+  /** Transfer from Consumables Store into Pharmacy form + wiring. */
+  function transferForm(item, drugs) {
+    const matched = bestDrugMatch(item.name, drugs);
+    const selectedVal = matched ? String(matched.id) : '__new__';
+    const dfltBatch = `TRF-${today().replace(/-/g, '')}`;
+    const dfltExpiry = plusYears(today(), 2);
+    const packCount = parsePackCount(item.unit);
+    const canAdopt = !item.movements && Number(item.indent_qty) > 0;
+
+    return `<div class="card mb" style="border-color:var(--ok)"><div class="card-body">
+      <div class="row-between mb" style="gap:8px;flex-wrap:wrap">
+        <h4 style="margin:0;color:var(--ok)">Transfer to Pharmacy</h4>
+        <span class="muted small">${item.movements
+          ? `Available in store: <b>${num(item.on_hand)}</b> ${UI.esc(item.unit)}`
+          : (canAdopt
+            ? `Ordered qty (uncounted): <b>${num(item.indent_qty)}</b> ${UI.esc(item.unit)}`
+            : `Available in store: <b>0</b> ${UI.esc(item.unit)}`)}</span>
+      </div>
+      ${canAdopt ? `<label class="inline-check mb" style="background:var(--info-soft);padding:8px 10px;border-radius:var(--radius-s)">
+        <input type="checkbox" name="adoptOrderedQty" value="1" checked style="width:auto">
+        <span>Not counted yet — start shelf balance at ordered qty (<b>${num(item.indent_qty)} ${UI.esc(item.unit)}</b>) before transferring</span>
+      </label>` : ''}
+      <div class="grid c2">
+        <label class="field">
+          <span>Quantity from store *</span>
+          <input name="qty" type="number" min="0.01" step="any" required placeholder="e.g. 1">
+          <span class="hint">Reduces from Consumables Store (${UI.esc(item.unit)})</span>
+        </label>
+        <label class="field">
+          <span>Quantity to add in Pharmacy *</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <input name="pharmacyQty" type="number" min="0.01" step="any" required placeholder="e.g. 1">
+            ${packCount > 1 ? `<button type="button" class="btn ghost sm" id="tr-mult" data-mult="${packCount}" title="Convert ${UI.esc(item.unit)} to individual units">×${packCount}</button>` : ''}
+          </div>
+          <span class="hint" id="tr-ph-unit-hint">Adds to Pharmacy batch stock</span>
+        </label>
+      </div>
+      <div class="grid c2">
+        <label class="field">
+          <span>Find Pharmacy medicine</span>
+          <input type="search" id="tr-drug-q" placeholder="Filter by medicine name or code…">
+        </label>
+        <label class="field">
+          <span>Target item in Pharmacy *</span>
+          <select name="drugId" id="tr-drug-sel">
+            <option value="__new__"${selectedVal === '__new__' ? ' selected' : ''}>+ Create new item in Pharmacy (${UI.esc(item.name)})</option>
+            ${drugs.map((d) => `<option value="${d.id}"${String(d.id) === selectedVal ? ' selected' : ''}>${UI.esc(d.name)}${d.pack_size ? ` (${UI.esc(d.pack_size)})` : ''}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <div id="tr-new-box" class="grid c3 mb" ${selectedVal === '__new__' ? '' : 'hidden'}>
+        ${UI.field({ name: 'newName', label: 'New Pharmacy name *', value: item.name })}
+        ${UI.field({ name: 'packSize', label: 'Pack / unit', value: item.unit })}
+        ${UI.field({ name: 'form', label: 'Form', value: 'consumable',
+    options: ['consumable', 'iv_fluid', 'injection', 'drops', 'ointment', 'syrup', 'tablet', 'capsule', 'powder']
+      .map((f) => ({ value: f, label: UI.titleise(f.replace('_', ' ')) })) })}
+      </div>
+      <div class="grid c3">
+        ${UI.field({ name: 'batchNo', label: 'Batch No', value: dfltBatch, required: true })}
+        ${UI.field({ name: 'expiryDate', label: 'Expiry date', type: 'date', value: dfltExpiry, required: true })}
+        ${UI.field({ name: 'movedOn', label: 'Transfer date', type: 'date', value: today(), required: true })}
+      </div>
+      <div class="grid c2">
+        ${UI.field({ name: 'mrp', label: 'Pharmacy MRP (₹)', type: 'number', step: '0.01',
+    value: matched && matched.mrp ? matched.mrp : '' })}
+        ${UI.field({ name: 'purchasePrice', label: 'Cost / purchase price (₹)', type: 'number', step: '0.01',
+    value: matched && matched.purchase_price ? matched.purchase_price : '' })}
+      </div>
+      ${UI.field({ name: 'notes', label: 'Note', placeholder: 'Optional handover note' })}
+      <div id="tr-err"></div>
+      <button type="button" class="btn ok mt" data-transfer-save="1">Transfer to Pharmacy</button>
+    </div></div>`;
+  }
+
+  function wireTransferForm(host, item, drugs, itemId, onChanged) {
+    const qtyIn = host.querySelector('[name=qty]');
+    const phQtyIn = host.querySelector('[name=pharmacyQty]');
+    const sel = host.querySelector('#tr-drug-sel');
+    const filter = host.querySelector('#tr-drug-q');
+    const newBox = host.querySelector('#tr-new-box');
+    const mrpIn = host.querySelector('[name=mrp]');
+    const costIn = host.querySelector('[name=purchasePrice]');
+    const hint = host.querySelector('#tr-ph-unit-hint');
+    let phQtyEdited = false;
+
+    const syncUnitHint = () => {
+      const val = sel.value;
+      newBox.hidden = val !== '__new__';
+      const d = drugs.find((x) => String(x.id) === val);
+      if (d) {
+        hint.innerHTML = `Adds to <b>${UI.esc(d.name)}</b> (${UI.esc(d.pack_size || d.form || 'unit')}, UPP: ${d.units_per_pack || 1}) · <button type="button" class="link-btn" id="tr-use-new">Create "${UI.esc(item.name)}" instead</button>`;
+        const sw = hint.querySelector('#tr-use-new');
+        if (sw) sw.addEventListener('click', () => { sel.value = '__new__'; mrpIn.value = ''; costIn.value = ''; syncUnitHint(); });
+        if (!mrpIn.value && d.mrp) mrpIn.value = d.mrp;
+        if (!costIn.value && d.purchase_price) costIn.value = d.purchase_price;
+      } else {
+        hint.textContent = `Will create "${item.name}" in Pharmacy formulary and add batch stock`;
+      }
+    };
+    syncUnitHint();
+
+    qtyIn.addEventListener('input', () => {
+      if (!phQtyEdited) phQtyIn.value = qtyIn.value;
+    });
+    phQtyIn.addEventListener('input', () => { phQtyEdited = true; });
+    const mult = host.querySelector('#tr-mult');
+    if (mult) {
+      mult.addEventListener('click', () => {
+        const q = Number(qtyIn.value) || 0;
+        if (q > 0) {
+          phQtyIn.value = Math.round(q * Number(mult.dataset.mult) * 100) / 100;
+          phQtyEdited = true;
+        }
+      });
+    }
+
+    sel.addEventListener('change', () => {
+      const d = drugs.find((x) => String(x.id) === sel.value);
+      mrpIn.value = d && d.mrp ? d.mrp : '';
+      costIn.value = d && d.purchase_price ? d.purchase_price : '';
+      syncUnitHint();
+    });
+
+    filter.addEventListener('input', () => {
+      const q = normMatchTokens(filter.value).join(' ');
+      const rawQ = filter.value.trim().toLowerCase();
+      const prev = sel.value;
+      const list = rawQ ? drugs.filter((d) => {
+        const hay = `${d.name} ${d.code}`.toLowerCase();
+        return hay.includes(rawQ) || normMatchTokens(`${d.name} ${d.code}`).join(' ').includes(q);
+      }) : drugs;
+      sel.innerHTML = `<option value="__new__">+ Create new item in Pharmacy (${UI.esc(item.name)})</option>`
+        + list.map((d) => `<option value="${d.id}">${UI.esc(d.name)}${d.pack_size ? ` (${UI.esc(d.pack_size)})` : ''}</option>`).join('');
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      else if (q && list.length) sel.value = String(list[0].id);
+      syncUnitHint();
+    });
+
+    host.querySelector('[data-transfer-save]').addEventListener('click', async () => {
+      const btn = host.querySelector('[data-transfer-save]');
+      const errBox = host.querySelector('#tr-err');
+      errBox.innerHTML = '';
+      const createNew = sel.value === '__new__';
+      const adoptBox = host.querySelector('[name=adoptOrderedQty]');
+      const payload = {
+        qty: qtyIn.value,
+        pharmacyQty: phQtyIn.value,
+        adoptOrderedQty: adoptBox ? adoptBox.checked : false,
+        createNew,
+        drugId: createNew ? undefined : Number(sel.value),
+        newName: createNew ? host.querySelector('[name=newName]').value : undefined,
+        packSize: createNew ? host.querySelector('[name=packSize]').value : undefined,
+        form: createNew ? host.querySelector('[name=form]').value : undefined,
+        batchNo: host.querySelector('[name=batchNo]').value,
+        expiryDate: host.querySelector('[name=expiryDate]').value,
+        movedOn: host.querySelector('[name=movedOn]').value,
+        mrp: mrpIn.value,
+        purchasePrice: costIn.value,
+        notes: host.querySelector('[name=notes]').value,
+      };
+      btn.disabled = true;
+      try {
+        const out = await API.post(`/api/consumables/${itemId}/transfer-to-pharmacy`, payload);
+        if (createNew) _pharmacyDrugs = null;
+        UI.ok(`Transferred ${num(out.transferredQty)} ${item.unit} → +${num(out.pharmacyQty)} added to Pharmacy (${out.drug.name}). Store balance: ${num(out.on_hand)}.`);
+        UI.closeModal();
+        if (onChanged) await onChanged();
+        openItem(itemId, onChanged);
+      } catch (err) {
+        errBox.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
+        btn.disabled = false;
+      }
+    });
+  }
+
   /**
    * The form for one movement.
    *
@@ -261,6 +527,7 @@
    * standing in a cupboard and honest about what happened.
    */
   function moveForm(kind, item) {
+    const canAdopt = !item.movements && Number(item.indent_qty) > 0;
     const fields = {
       receipt: `${UI.field({ name: 'qty', label: 'Quantity', type: 'number', required: true,
     hint: `Counted in: ${item.unit}` })}
@@ -270,8 +537,21 @@
     hint: 'Leave empty if the bill is not to hand — it is better empty than guessed.' })}`,
       issue: `${UI.field({ name: 'qty', label: 'Quantity', type: 'number', required: true,
     hint: `Counted in: ${item.unit}` })}
-        ${UI.field({ name: 'issuedTo', label: 'Where it went', required: true,
-    placeholder: 'OP room 2, ward, injection room, laboratory…' })}`,
+        <div>
+          ${UI.field({ name: 'issuedTo', label: 'Where it went', required: true,
+    placeholder: 'OP room 2, ward, injection room, laboratory…' })}
+          <div class="btn-row" style="margin-top:-6px;margin-bottom:10px;gap:5px">
+            <button type="button" class="btn ghost sm" data-dest="OP room">OP room</button>
+            <button type="button" class="btn ghost sm" data-dest="Injection room">Injection room</button>
+            <button type="button" class="btn ghost sm" data-dest="Ward">Ward</button>
+            <button type="button" class="btn ghost sm" data-dest="Laboratory">Laboratory</button>
+            <button type="button" class="btn ok sm" data-dest="__pharmacy__">Transfer to Pharmacy →</button>
+          </div>
+          ${canAdopt ? `<label class="inline-check" style="background:var(--info-soft);padding:7px 10px;border-radius:var(--radius-s);margin-bottom:8px">
+            <input type="checkbox" name="adoptOrderedQty" value="1" checked style="width:auto">
+            <span>Start shelf at ordered qty (<b>${num(item.indent_qty)} ${UI.esc(item.unit)}</b>)</span>
+          </label>` : ''}
+        </div>`,
       count: `${UI.field({ name: 'counted', label: 'How many are actually there',
     type: 'number', required: true,
     hint: `Counted in: ${item.unit}. What you can see on the shelf — the book is corrected to match it.` })}`,

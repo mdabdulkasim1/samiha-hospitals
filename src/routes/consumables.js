@@ -49,7 +49,31 @@ router.get('/usage', storeRoles, wrap((req, res) => {
   res.json(store.usage(str(req.query.from), str(req.query.to)));
 }));
 
+/** Active Pharmacy formulary list so store staff can transfer supplies directly into Pharmacy. */
+router.get('/pharmacy-drugs', storeRoles, wrap((_req, res) => {
+  res.json(store.listPharmacyDrugs());
+}));
+
 router.get('/:id', storeRoles, wrap((req, res) => res.json(store.detail(int(req.params.id)))));
+
+/**
+ * Transfer stock out of the Consumables Store directly into Pharmacy stock.
+ * Reduces the consumable balance and credits the Pharmacy batch + ledger together.
+ */
+router.post('/:id/transfer-to-pharmacy', storeRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = store.transferToPharmacy(id, req.body || {}, req.user.id);
+  audit.log(req, 'transfer_to_pharmacy', 'consumable', id, {
+    code: out.code,
+    qty: out.transferredQty,
+    onHand: out.on_hand,
+    drugId: out.drug.id,
+    drugName: out.drug.name,
+    pharmacyQty: out.pharmacyQty,
+    batchNo: out.batch.batch_no,
+  });
+  res.status(201).json(out);
+}));
 
 /**
  * One movement: a delivery taken in, a box issued to a room, something

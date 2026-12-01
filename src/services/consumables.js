@@ -19,6 +19,7 @@
 const { db } = require('../db');
 const { badRequest, notFound } = require('../lib/http');
 const seed = require('../db/consumables');
+const pharmacy = require('./pharmacy');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -171,6 +172,10 @@ function move(itemId, input, userId) {
   if (movedOn > today()) throw badRequest('A movement cannot be dated in the future.');
 
   let qty;
+  let effectiveOnHand = item.on_hand;
+  const shouldAdoptOrdered = input.adoptOrderedQty && item.movements === 0 && item.indent_qty > 0;
+  if (shouldAdoptOrdered) effectiveOnHand = item.indent_qty;
+
   if (kind === 'count') {
     /*
      * A count says what is there, not what moved. The difference is worked
@@ -188,8 +193,8 @@ function move(itemId, input, userId) {
     const n = Number(input.qty);
     if (!(n > 0)) throw badRequest('How many?');
     qty = r2(n * KINDS[kind].sign);
-    if (KINDS[kind].sign < 0 && item.on_hand + qty < -0.001) {
-      throw badRequest(`There are only ${item.on_hand} ${item.unit} of ${item.name} on the shelf.`);
+    if (KINDS[kind].sign < 0 && effectiveOnHand + qty < -0.001) {
+      throw badRequest(`There are only ${effectiveOnHand} ${item.unit} of ${item.name} on the shelf.`);
     }
   }
 
@@ -201,18 +206,26 @@ function move(itemId, input, userId) {
     throw badRequest('Where did it go? An issue with nowhere against it cannot be traced back.');
   }
 
-  const info = db.prepare(
+  const insertMove = db.prepare(
     `INSERT INTO consumable_movements
        (item_id, kind, qty, moved_on, supplier, invoice_no, unit_cost, issued_to, reason, notes, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(itemId, kind, qty, movedOn,
-    String(input.supplier || '').trim() || null,
-    String(input.invoiceNo || '').trim() || null,
-    input.unitCost === undefined || input.unitCost === '' ? null : r2(input.unitCost),
-    String(input.issuedTo || '').trim() || null,
-    String(input.reason || '').trim() || null,
-    String(input.notes || '').trim() || null,
-    userId || null);
+  );
+  const info = db.transaction(() => {
+    if (shouldAdoptOrdered) {
+      insertMove.run(itemId, 'opening', item.indent_qty, movedOn,
+        null, null, null, null, null,
+        'Opening balance taken from the purchase order on first movement', userId || null);
+    }
+    return insertMove.run(itemId, kind, qty, movedOn,
+      String(input.supplier || '').trim() || null,
+      String(input.invoiceNo || '').trim() || null,
+      input.unitCost === undefined || input.unitCost === '' ? null : r2(input.unitCost),
+      String(input.issuedTo || '').trim() || null,
+      String(input.reason || '').trim() || null,
+      String(input.notes || '').trim() || null,
+      userId || null);
+  })();
 
   return { ...detail(itemId), movementId: info.lastInsertRowid, applied: qty };
 }
@@ -417,8 +430,164 @@ function usage(from, to) {
   };
 }
 
+/** Active Pharmacy formulary items for transfer matching (safe for store & nurse roles). */
+function listPharmacyDrugs() {
+  return db.prepare(
+    `SELECT id, code, name, form, pack_size, units_per_pack, mrp, purchase_price, hsn, tax_pct, mfr, manufacturer
+       FROM drugs WHERE active = 1 ORDER BY name`
+  ).all();
+}
+
+function defaultTransferExpiry(dateStr) {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return `${y + 2}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+/**
+ * Issue stock from the Consumables Store directly into Pharmacy stock.
+ * Reduces the consumable's balance via an 'issue' movement AND creates/tops-up
+ * a batch + stock_ledger entry in Pharmacy atomically.
+ */
+function transferToPharmacy(itemId, input, userId) {
+  const item = one(itemId);
+  if (!item) throw notFound('Item not found');
+  if (!item.active) throw badRequest(`${item.name} is switched off and cannot be moved.`);
+
+  const qty = r2(Number(input.qty));
+  if (!(qty > 0)) throw badRequest('Give the quantity to take out of the consumables store.');
+  const adoptOrderedQty = input.adoptOrderedQty !== false && item.movements === 0 && item.indent_qty > 0;
+  const available = adoptOrderedQty ? item.indent_qty : item.on_hand;
+  if (available - qty < -0.001) {
+    throw badRequest(`There are only ${available} ${item.unit} of ${item.name} on the shelf.`);
+  }
+
+  const pharmacyQty = r2(input.pharmacyQty !== undefined && input.pharmacyQty !== '' ? Number(input.pharmacyQty) : qty);
+  if (!(pharmacyQty > 0)) throw badRequest('Give the quantity to add into Pharmacy stock.');
+
+  const movedOn = String(input.movedOn || today());
+  if (!isDate(movedOn)) throw badRequest('Give the date as YYYY-MM-DD.');
+  if (movedOn > today()) throw badRequest('A transfer cannot be dated in the future.');
+
+  const batchNo = String(input.batchNo || `TRF-${movedOn.replace(/-/g, '')}`).trim();
+  if (!batchNo) throw badRequest('Give a batch number for Pharmacy stock.');
+
+  const expiryDate = String(input.expiryDate || defaultTransferExpiry(movedOn)).trim();
+  if (!isDate(expiryDate)) throw badRequest('Expiry date must be YYYY-MM-DD.');
+  if (expiryDate <= today()) throw badRequest(`Expiry date ${expiryDate} has already passed — Pharmacy will not sell expired stock.`);
+
+  const noteText = String(input.notes || '').trim();
+  const createNew = Boolean(input.createNew);
+  let targetDrug = null;
+
+  if (!createNew) {
+    const drugId = Number(input.drugId);
+    if (!drugId) throw badRequest('Choose a Pharmacy medicine or select "+ Create new item in Pharmacy".');
+    targetDrug = db.prepare('SELECT * FROM drugs WHERE id = ? AND active = 1').get(drugId);
+    if (!targetDrug) throw notFound('Selected Pharmacy medicine was not found.');
+  }
+
+  const out = db.transaction(() => {
+    let drug = targetDrug;
+    if (createNew) {
+      const newName = String(input.newName || item.name).trim();
+      if (!newName) throw badRequest('Give the new Pharmacy item a name.');
+      const baseCode = `CON-${item.code}`.toUpperCase().replace(/[^A-Z0-9-]/g, '-');
+      let code = baseCode;
+      let seq = 1;
+      while (db.prepare('SELECT 1 FROM drugs WHERE code = ?').get(code)) {
+        seq += 1;
+        code = `${baseCode}-${seq}`;
+      }
+      const packSize = String(input.packSize || item.unit || 'Piece').trim();
+      const form = String(input.form || 'consumable').trim();
+      const upp = Math.max(1, Number(input.unitsPerPack) || 1);
+      const mrpVal = input.mrp !== undefined && input.mrp !== '' ? r2(input.mrp) : 0;
+      const costVal = input.purchasePrice !== undefined && input.purchasePrice !== '' ? r2(input.purchasePrice) : 0;
+      if (mrpVal < 0 || costVal < 0) throw badRequest('Prices cannot be negative.');
+
+      const dInfo = db.prepare(
+        `INSERT INTO drugs (code, name, form, pack_size, units_per_pack, hsn, tax_pct, mrp, purchase_price, reorder_level, active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+      ).run(
+        code, newName, form, packSize, upp,
+        String(input.hsn || '').trim() || null,
+        input.taxPct !== undefined && input.taxPct !== '' ? Number(input.taxPct) : 12,
+        mrpVal, costVal, Number(item.reorder_at || 10)
+      );
+      drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(dInfo.lastInsertRowid);
+    }
+
+    const mrp = input.mrp !== undefined && input.mrp !== '' ? r2(input.mrp) : (Number(drug.mrp) || 0);
+    const purchasePrice = input.purchasePrice !== undefined && input.purchasePrice !== ''
+      ? r2(input.purchasePrice)
+      : (Number(drug.purchase_price) || 0);
+    if (mrp < 0 || purchasePrice < 0) throw badRequest('Prices cannot be negative.');
+
+    const storeNotes = `Transferred +${pharmacyQty} to Pharmacy (Batch ${batchNo})` + (noteText ? ` — ${noteText}` : '');
+    const storeMove = move(itemId, {
+      kind: 'issue',
+      qty,
+      movedOn,
+      adoptOrderedQty,
+      issuedTo: `Pharmacy — ${drug.name}`,
+      unitCost: purchasePrice > 0 ? purchasePrice : undefined,
+      notes: storeNotes,
+    }, userId);
+
+    const existingBatch = db.prepare(
+      'SELECT * FROM drug_batches WHERE drug_id = ? AND batch_no = ?'
+    ).get(drug.id, batchNo);
+
+    let batchId;
+    if (existingBatch) {
+      db.prepare(
+        `UPDATE drug_batches
+            SET qty_received = qty_received + ?,
+                qty_available = qty_available + ?,
+                expiry_date = CASE WHEN date(?) > date(expiry_date) THEN ? ELSE expiry_date END,
+                mrp = CASE WHEN ? > 0 THEN ? ELSE mrp END,
+                purchase_price = CASE WHEN ? > 0 THEN ? ELSE purchase_price END,
+                supplier = COALESCE(supplier, 'Consumables Store')
+          WHERE id = ?`
+      ).run(pharmacyQty, pharmacyQty, expiryDate, expiryDate, mrp, mrp, purchasePrice, purchasePrice, existingBatch.id);
+      batchId = existingBatch.id;
+    } else {
+      const bInfo = db.prepare(
+        `INSERT INTO drug_batches (drug_id, batch_no, expiry_date, qty_received, qty_available,
+                                   mrp, purchase_price, supplier, mfr)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'Consumables Store', ?)`
+      ).run(drug.id, batchNo, expiryDate, pharmacyQty, pharmacyQty, mrp, purchasePrice, drug.mfr || null);
+      batchId = bInfo.lastInsertRowid;
+    }
+
+    if (!drug.mrp && mrp > 0) db.prepare('UPDATE drugs SET mrp = ? WHERE id = ?').run(mrp, drug.id);
+    if (!drug.purchase_price && purchasePrice > 0) db.prepare('UPDATE drugs SET purchase_price = ? WHERE id = ?').run(purchasePrice, drug.id);
+
+    pharmacy.writeLedger({
+      drugId: drug.id,
+      batchId,
+      txnType: 'adjustment',
+      qtyDelta: pharmacyQty,
+      refType: 'consumable_transfer',
+      refId: storeMove.movementId,
+      userId,
+      notes: `From Consumables Store: ${item.name} (-${qty} ${item.unit})` + (noteText ? ` — ${noteText}` : ''),
+    });
+
+    return {
+      ...storeMove,
+      drug: db.prepare('SELECT * FROM drugs WHERE id = ?').get(drug.id),
+      batch: db.prepare('SELECT * FROM drug_batches WHERE id = ?').get(batchId),
+      transferredQty: qty,
+      pharmacyQty,
+    };
+  })();
+
+  return out;
+}
+
 module.exports = {
   KINDS, areas, list, detail, move, receiveDelivery, createItem, updateItem, usage,
-  adoptIndent,
+  adoptIndent, listPharmacyDrugs, transferToPharmacy,
   seedCount: () => seed.ITEMS.length,
 };
