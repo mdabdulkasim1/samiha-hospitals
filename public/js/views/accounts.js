@@ -169,6 +169,52 @@
   }
 
   /** One entry, going in or being corrected. */
+  /**
+   * What the money that came in was for.
+   *
+   * One receipt often covers three different things — a consultation, a
+   * blood test and an X-ray, paid in one go — so each is split across the
+   * bill's lines in proportion to what those lines came to. That is why
+   * the figures here are not round, and why a part-paid bill shows part
+   * of each of its headings rather than all of one.
+   */
+  async function openIncomeBreakdown(from, to) {
+    UI.modal({
+      title: 'What the money was for',
+      size: 'wide',
+      body: `<div id="inc-body">${UI.loading()}</div>`,
+      footer: '<button class="btn ghost" data-act="__close">Close</button>',
+      async onMount(modal) {
+        const host = modal.querySelector('#inc-body');
+        let d;
+        try { d = await API.get('/api/accounts/income' + API.qs({ from, to })); }
+        catch (err) { host.innerHTML = `<div class="alert danger">${UI.esc(err.message)}</div>`; return; }
+
+        if (!d.rows.length) {
+          host.innerHTML = UI.empty('Nothing came in over this period.', '₹');
+          return;
+        }
+        const biggest = Math.max(...d.rows.map((r) => r.amount));
+        host.innerHTML = `
+          <div class="muted small mb">${UI.esc(UI.date(d.from))} – ${UI.esc(UI.date(d.to))}
+            ${d.branch ? `· ${UI.esc(d.branch.name)}` : ''} · <b>${money(d.total)}</b> in all.
+            A receipt that covered more than one thing is split across them in proportion to
+            what each came to.</div>
+          <div class="card-body tight">${UI.table([
+    { label: 'What it was for', render: (r) => `<b>${UI.esc(r.heading)}</b>` },
+    { label: 'Amount', num: true, render: (r) => `<b>${money(r.amount)}</b>` },
+    { label: 'Share', num: true, render: (r) => `${r.share}%` },
+    { label: '', render: (r) => `<div class="inc-bar"><span style="width:${
+      Math.round((r.amount / biggest) * 100)}%"></span></div>` },
+    { label: 'Where from', render: (r) => UI.badge(
+      r.kind === 'counter' ? 'Counter sale' : r.kind === 'cash_book' ? 'Cash book' : 'Billed',
+      r.kind === 'cash_book' ? 'warn' : r.kind === 'counter' ? 'teal' : 'info') },
+  ], d.rows)}</div>
+          <div class="muted small mt">Totals to <b>${money(d.total)}</b>.</div>`;
+      },
+    });
+  }
+
   async function openEntry(entry, onDone) {
     const editing = Boolean(entry && entry.id);
     const { categories, modes } = await API.get('/api/accounts/categories');
@@ -186,6 +232,12 @@
                     { value: 'in', label: 'Money in — income' }] })}
         ${UI.field({ name: 'category', label: 'Heading', required: true,
           value: entry.category || '', options: categories[direction] })}
+        <!-- A heading the clinic needs and this system did not think of.
+             The person holding the bill is the one who knows what it was
+             for, and sending them to find an administrator is how an entry
+             ends up under "other expense" instead. -->
+        <div class="mt-neg"><button type="button" class="link-btn" id="ce-add-cat">
+          + Add a heading</button></div>
         ${UI.field({ name: 'amount', label: 'Amount (₹)', type: 'number', step: '0.01',
           required: true, value: entry.amount || '' })}
         <div class="grid c2">
@@ -207,9 +259,32 @@
         // The headings differ by direction, so the list follows the choice.
         const dir = modal.querySelector('[name=direction]');
         const cat = modal.querySelector('[name=category]');
-        dir.addEventListener('change', () => {
+        const repaint = (chosen) => {
           cat.innerHTML = categories[dir.value]
-            .map((c) => `<option value="${UI.esc(c)}">${UI.esc(c)}</option>`).join('');
+            .map((c) => `<option value="${UI.esc(c)}"${c === chosen ? ' selected' : ''}>${
+  UI.esc(c)}</option>`).join('');
+        };
+        dir.addEventListener('change', () => repaint());
+
+        modal.querySelector('#ce-add-cat').addEventListener('click', async () => {
+          const name = await UI.prompt({
+            title: dir.value === 'out' ? 'A new expense heading' : 'A new income heading',
+            label: 'What is it called?',
+            placeholder: dir.value === 'out' ? 'Pantry & refreshments' : 'Camp collection',
+            hint: 'Everybody at the desk will see it from now on, so give it the name the '
+              + 'clinic uses. Check the list first — the same cost under two names adds up '
+              + 'to nothing.',
+            okLabel: 'Add it',
+          });
+          if (!name) return;
+          try {
+            const out = await API.post('/api/accounts/categories',
+              { direction: dir.value, name });
+            categories.out = out.categories.out;
+            categories.in = out.categories.in;
+            repaint(out.name);
+            UI.ok(out.existed ? `"${out.name}" was already there — chosen.` : `"${out.name}" added.`);
+          } catch (err) { UI.err(err.message); }
         });
       },
       onAction: async (act, modal) => {
@@ -265,10 +340,15 @@
 
       body.innerHTML = `
         <div class="grid c4 mb">
-          <div class="stat ok"><div class="label">Money in</div>
+          <!-- Press it to see what the money was for. The figure on its own
+               is true and almost no use: the question behind it is always
+               how much of that was consultations, the laboratory, the
+               pharmacy counter. -->
+          <div class="stat ok clickable" id="ov-income" title="See what it was for">
+            <div class="label">Money in</div>
             <div class="value">${money(d.totals.income)}</div>
             <div class="foot">${money(d.totals.billed)} billed · ${money(d.totals.counter)} counter
-              · ${money(d.totals.otherIncome)} other</div></div>
+              · ${money(d.totals.otherIncome)} other<br><span class="link-ish">What was it for?</span></div></div>
           <div class="stat orange"><div class="label">Money out</div>
             <div class="value">${money(d.totals.expense)}</div>
             <div class="foot">Entered in the cash book</div></div>
@@ -328,6 +408,8 @@
         draw();
       }));
       ['#ov-from', '#ov-to'].forEach((s) => body.querySelector(s).addEventListener('change', draw));
+      body.querySelector('#ov-income').addEventListener('click', () =>
+        openIncomeBreakdown(d.from, d.to));
       CHARTS.wireHovers(body);
     };
 

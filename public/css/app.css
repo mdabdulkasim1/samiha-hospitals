@@ -1262,3 +1262,12 @@ tbody tr.panel-head.panel-sub td { background: transparent; border-top: 1px soli
    it exists, greyed so nobody reaches for it, and not pressable. */
 .item-btn.unpriced { opacity: .55; border-style: dashed; cursor: not-allowed; }
 .item-btn.unpriced .item-rate { color: var(--warn); font-style: italic; }
+
+/* A tile that answers a question when you press it. */
+.stat.clickable { cursor: pointer; }
+.stat.clickable:hover { box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.stat .link-ish { color: var(--teal); font-weight: 600; }
+/* How big one heading is against the biggest, read at a glance. */
+.inc-bar { background: var(--line-2); border-radius: 999px; height: 8px; min-width: 70px; }
+.inc-bar span { display: block; height: 100%; border-radius: 999px; background: var(--teal); }
+.mt-neg { margin-top: -6px; margin-bottom: 10px; }

@@ -101,6 +101,65 @@ const CATEGORIES = {
   ],
 };
 
+/*
+ * The headings a clinic actually spends under, which the shipped list did
+ * not cover. The pantry is the one that prompted this — a real, weekly,
+ * entirely ordinary cost with nowhere to put it — and the rest are the
+ * others in the same position.
+ */
+const ADDED = {
+  out: [
+    'Pantry & refreshments',
+    'Staff welfare & uniforms',
+    'Patient refreshments',
+    'Repairs & minor works',
+    'Linen & laundry',
+    'Pest control',
+    'Generator & fuel',
+    'Water & drinking water cans',
+    'Gas & oxygen refills',
+    'Courier & postage',
+    'Festival & staff bonus',
+    'Training & conference',
+    'Legal & statutory filing',
+    'Advance to staff',
+    'Petty cash — general',
+  ],
+  in: [
+    'Pantry & canteen collection',
+    'Ambulance collection',
+    'Certificate & record fees',
+    'Room rent collection',
+    'Corporate or company settlement',
+  ],
+};
+
+/**
+ * The headings, as rows.
+ *
+ * Seeded once from the two lists above, and from then on the clinic's.
+ * Nothing here ever removes or renames a heading somebody has used — a
+ * cash book whose headings move under it cannot be compared with last
+ * month, which is most of what a cash book is for.
+ */
+function seedCategories() {
+  const have = db.prepare('SELECT COUNT(*) AS c FROM cash_categories').get().c;
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO cash_categories (direction, name, sort_order) VALUES (?, ?, ?)`);
+  const write = db.transaction(() => {
+    for (const direction of ['out', 'in']) {
+      const names = [...CATEGORIES[direction], ...(ADDED[direction] || [])];
+      names.forEach((name, i) => insert.run(direction, name, i));
+    }
+  });
+  write();
+  return db.prepare('SELECT COUNT(*) AS c FROM cash_categories').get().c - have;
+}
+
+const headings = (direction) => db.prepare(
+  `SELECT name FROM cash_categories WHERE direction = ? AND active = 1
+    ORDER BY sort_order, name`).all(direction).map((r) => r.name);
+
 const MODES = ['cash', 'card', 'upi', 'netbanking', 'cheque', 'other'];
 
 const SELECT = `
@@ -114,7 +173,53 @@ const one = (id) => db.prepare(`${SELECT} WHERE c.id = ?`).get(id);
 
 /** The headings and payment modes the entry form offers. */
 router.get('/categories', entryRoles, wrap((req, res) => {
-  res.json({ categories: CATEGORIES, modes: MODES });
+  seedCategories();
+  res.json({ categories: { out: headings('out'), in: headings('in') }, modes: MODES });
+}));
+
+/**
+ * Adding a heading, at the desk, in the middle of recording something.
+ *
+ * The cashier is the person who knows what the money was for, and the
+ * moment they know it is the moment they are holding the bill. Sending
+ * them to find an administrator means the entry goes under "other
+ * expense" instead, and "other expense" is where a clinic's costs go to
+ * become invisible.
+ *
+ * The one guard is against the same heading arriving three times in three
+ * spellings, which would be worse than having none: a name that already
+ * exists, however it was capitalised, returns the one that is there.
+ */
+router.post('/categories', entryRoles, wrap((req, res) => {
+  seedCategories();
+  const direction = oneOf(req.body.direction, ['in', 'out'], 'direction') || 'out';
+  const name = str(req.body.name, '').replace(/\s+/g, ' ').trim();
+  if (name.length < 2) throw badRequest('Give the heading a name.');
+  if (name.length > 60) throw badRequest('Keep the heading short — under sixty characters.');
+
+  const existing = db.prepare(
+    `SELECT name, active FROM cash_categories
+      WHERE direction = ? AND LOWER(name) = LOWER(?)`).get(direction, name);
+  if (existing) {
+    // Already there, perhaps switched off. Bring it back rather than
+    // making a second one beside it.
+    if (!existing.active) {
+      db.prepare(`UPDATE cash_categories SET active = 1
+                   WHERE direction = ? AND LOWER(name) = LOWER(?)`).run(direction, name);
+    }
+    return res.json({ name: existing.name, existed: true,
+      categories: { out: headings('out'), in: headings('in') } });
+  }
+
+  const next = db.prepare(
+    'SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM cash_categories WHERE direction = ?')
+    .get(direction).n;
+  db.prepare(
+    'INSERT INTO cash_categories (direction, name, sort_order, added_by) VALUES (?, ?, ?, ?)')
+    .run(direction, name, next, req.user.id);
+  audit.log(req, 'create', 'cash_category', null, { direction, name });
+  return res.status(201).json({ name, existed: false,
+    categories: { out: headings('out'), in: headings('in') } });
 }));
 
 // ------------------------------------------------------------- the cash book
@@ -172,9 +277,10 @@ router.post('/entries', entryRoles, wrap((req, res) => {
   if (!(amount > 0)) throw badRequest('An amount has to be more than nothing.');
 
   const category = str(req.body.category);
-  if (!CATEGORIES[direction].includes(category)) {
+  seedCategories();
+  if (!headings(direction).includes(category)) {
     throw badRequest(`"${category}" is not one of the headings for money ${direction === 'in' ? 'in' : 'out'}.`,
-      { categories: CATEGORIES[direction] });
+      { categories: headings(direction) });
   }
 
   /*
@@ -212,7 +318,10 @@ router.patch('/entries/:id', entryRoles, wrap((req, res) => {
   const direction = req.body.direction === undefined
     ? row.direction : oneOf(req.body.direction, ['in', 'out'], 'direction');
   const category = req.body.category === undefined ? row.category : str(req.body.category);
-  if (!CATEGORIES[direction].includes(category)) {
+  seedCategories();
+  // An entry keeps whatever heading it was filed under, even if the
+  // clinic has since switched that heading off.
+  if (category !== row.category && !headings(direction).includes(category)) {
     throw badRequest(`"${category}" is not one of the headings for money ${direction === 'in' ? 'in' : 'out'}.`);
   }
   const amount = req.body.amount === undefined ? row.amount : money(req.body.amount);
@@ -307,6 +416,24 @@ const bucketExpr = (by, column) => {
 
 /** How far back each view looks when no dates are given. */
 const DEFAULT_SPAN = { day: 29, week: 83, month: 364 };
+
+/**
+ * What the money that came in was for.
+ *
+ * The figure on the board is one number and the question behind it is
+ * always the next one: how much of that was consultations, how much the
+ * laboratory, how much the pharmacy counter. See src/services/income.js
+ * for how a receipt that covered three different things is split.
+ */
+router.get('/income', overviewRoles, wrap((req, res) => {
+  const to = str(req.query.to) || today();
+  const from = str(req.query.from)
+    || new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
+  const scope = branches.scope(req);
+  const out = require('../services/income')
+    .breakdown(from, to, { branchSql: branches.clause(scope.branchId) });
+  res.json({ ...out, branch: scope.branch || null });
+}));
 
 router.get('/summary', overviewRoles, wrap((req, res) => {
   const by = oneOf(req.query.by, ['day', 'week', 'month'], 'by') || 'day';
