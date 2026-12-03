@@ -97,12 +97,12 @@
           (r.visit_id ? `<button class="btn ghost sm" data-visit="${r.visit_id}">Open</button>` : '') },
       ], data.rows, { emptyText: 'No patient is booked with you on this day.' });
 
-      el.querySelectorAll('[data-visit]').forEach((b) => b.addEventListener('click', () =>
-        APP.navigate('consult', { visitId: b.dataset.visit })));
-
-      // Straight from the list to the pad: the patient in front of them is the
-      // one they are prescribing for.
-      el.querySelectorAll('[data-rx]').forEach((b) => b.addEventListener('click', async () => {
+      const dList = el.querySelector('#d-list');
+      dList.addEventListener('click', (e) => {
+        const v = e.target.closest('[data-visit]');
+        if (v) { APP.navigate('consult', { visitId: v.dataset.visit }); return; }
+        const b = e.target.closest('[data-rx]');
+        if (!b) return;
         const row = data.rows.find((r) => String(r.patient_id) === b.dataset.rx);
         Prescribe.open({
           id: Number(b.dataset.rx), uhid: row.uhid,
@@ -114,7 +114,7 @@
           appointmentId: Number(b.dataset.appt),
           onDone: () => APP.reload(),
         });
-      }));
+      });
 
       el.querySelector('#d-upcoming').innerHTML = UI.table([
         { label: 'Day', render: (u) => `<b>${UI.esc(u.label)}</b>` +
@@ -205,14 +205,16 @@
       ], rows, { emptyText: 'You have not written a prescription yet.' }),
       footer: '<button class="btn ghost" data-act="__close">Close</button>',
       onMount(modal) {
-        modal.querySelectorAll('[data-print]').forEach((b) =>
-          b.addEventListener('click', () => Prescribe.reprint(Number(b.dataset.print))));
-        // Correcting opens the pad on the sheet itself; the list behind is
-        // refreshed on the way out so the change shows.
-        modal.querySelectorAll('[data-edit]').forEach((b) =>
-          b.addEventListener('click', () => Prescribe.edit(Number(b.dataset.edit), {
-            onDone: () => { UI.closeAllModals(); openMyPrescriptions(); },
-          })));
+        modal.addEventListener('click', (e) => {
+          const p = e.target.closest('[data-print]');
+          if (p) { Prescribe.reprint(Number(p.dataset.print)); return; }
+          const ed = e.target.closest('[data-edit]');
+          if (ed) {
+            Prescribe.edit(Number(ed.dataset.edit), {
+              onDone: () => { UI.closeAllModals(); openMyPrescriptions(); },
+            });
+          }
+        });
       },
     });
   }

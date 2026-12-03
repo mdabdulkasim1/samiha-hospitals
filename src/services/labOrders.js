@@ -107,9 +107,9 @@ function create({
   return db.transaction(() => {
     const id = db.prepare(
       `INSERT INTO lab_orders (order_no, visit_id, admission_id, patient_id, doctor_id, priority,
-                               clinical_notes, billing_status, invoice_id, released_at,
+                               status, clinical_notes, billing_status, invoice_id, released_at,
                                released_by, release_note, referred_by, referrer_name)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, 'ordered', ?, ?, ?, ?, NULL, ?, ?, ?)`
     ).run(orderNo, visitId, admissionId, patientId, doctorId || null, priority, clinicalNotes,
       // An in-patient's tests are charged to the stay and settled at
       // discharge; an out-patient's wait for the cashier.

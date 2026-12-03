@@ -42,7 +42,7 @@
           status: el.querySelector('#a-status').value,
         }));
         host.innerHTML = UI.table([
-          { label: 'Time', render: (a) => `<b>${UI.esc(UI.time(a.scheduled_at))}</b>` },
+          { label: 'Time', render: (a) => a.has_time === 0 ? '<span class="muted">Anytime</span>' : `<b>${UI.esc(UI.time(a.scheduled_at))}</b>` },
           { label: 'Token', render: (a) => `<span class="badge crimson">#${UI.esc(a.token_no || '—')}</span>` },
           { label: 'Ref', render: (a) => `<code>${UI.esc(a.appt_no)}</code>` },
           { label: 'Patient', render: (a) => `<b>${UI.esc(a.display_name)}</b>` +
@@ -345,8 +345,12 @@
           </div>
 
           <div>
-            <fieldset><legend>Pick a slot</legend>
-              <div id="bk-dates" class="muted">Select a doctor to see available days.</div>
+            <fieldset><legend>Pick date &amp; time</legend>
+              <label class="field">
+                <span>Appointment date <span class="req">*</span></span>
+                <input type="date" id="bk-date-input" min="${UI.esc(UI.today())}" value="${UI.esc(params.date || '')}">
+              </label>
+              <div id="bk-dates" class="muted mt">Select a doctor to see suggested open days.</div>
               <div id="bk-slots" class="mt"></div>
             </fieldset>
             <div id="bk-summary"></div>
@@ -358,14 +362,18 @@
       async onAction(act, modal) {
         if (act !== 'save') return;
         const state = modal.__booking;
+        if (!state.date) { UI.err('Choose an appointment date.'); return 'keep'; }
         const values = UI.formValues(modal);
         const payload = {
           doctorId: values.doctorId,
-          scheduledAt: `${state.date} ${state.time}:00`,
+          scheduledDate: state.date,
+          scheduledAt: state.time ? `${state.date} ${state.time}:00` : `${state.date} 00:00:00`,
+          hasTime: Boolean(state.time),
           visitKind: values.visitKind,
           source: values.source,
           reason: values.reason,
         };
+        if (state.time) payload.scheduledTime = state.time;
         if (values.serviceId) payload.serviceId = Number(values.serviceId);
         if (state.patient) payload.patientId = state.patient.id;
         else {
@@ -392,7 +400,7 @@
   }
 
   function wireBooking(modal, params) {
-    const state = { patient: null, date: null, time: null, mode: 'existing' };
+    const state = { patient: null, date: params.date || null, time: null, mode: 'existing' };
     modal.__booking = state;
     const saveBtn = document.querySelector('[data-act=save]');
 
@@ -401,11 +409,12 @@
       const patientChosen = state.mode === 'guest'
         ? !!modal.querySelector('[name=guestName]').value.trim()
         : !!state.patient;
-      saveBtn.disabled = !(doctorChosen && patientChosen && state.date && state.time);
+      saveBtn.disabled = !(doctorChosen && patientChosen && state.date);
 
-      modal.querySelector('#bk-summary').innerHTML = (state.date && state.time)
-        ? `<div class="alert ok"><b>Selected:</b> ${UI.esc(UI.date(state.date))} at
-             ${UI.esc(UI.time(state.time))}</div>`
+      modal.querySelector('#bk-summary').innerHTML = state.date
+        ? (state.time
+          ? `<div class="alert ok"><b>Selected:</b> ${UI.esc(UI.date(state.date))} at ${UI.esc(UI.time(state.time))}</div>`
+          : `<div class="alert ok"><b>Selected:</b> ${UI.esc(UI.date(state.date))} · <span class="muted">Time optional (not fixed)</span></div>`)
         : '';
     };
 
@@ -491,34 +500,54 @@
     docQuery.addEventListener('input', drawDoctors);
     drawDoctors();
 
-    // Doctor → available days → slots
+    // Doctor → available days → optional time slots
+    const dateInput = modal.querySelector('#bk-date-input');
+    const selectDate = async (dStr) => {
+      state.date = dStr || null;
+      state.time = null;
+      if (dateInput && dateInput.value !== (state.date || '')) dateInput.value = state.date || '';
+      modal.querySelectorAll('#bk-dates [data-date]').forEach((x) => x.classList.toggle('teal', x.dataset.date === state.date));
+      const slotHost = modal.querySelector('#bk-slots');
+      if (!state.date || !docField.value) {
+        slotHost.innerHTML = '';
+        refresh();
+        return;
+      }
+      slotHost.innerHTML = UI.loading();
+      const s = await API.get('/api/appointments/availability' +
+        API.qs({ doctorId: docField.value, date: state.date }));
+      slotHost.innerHTML = s.slots.length
+        ? '<div class="muted small mb">Time slot (optional — click to select or click again to clear)</div>'
+          + '<div class="btn-row">' + s.slots.map((x) =>
+            `<button type="button" class="btn ghost sm" data-time="${UI.esc(x.time)}">${UI.esc(x.label)}</button>`).join('') + '</div>'
+        : '<div class="muted small">No scheduled time slots for this day — you can still confirm with date only.</div>';
+      slotHost.querySelectorAll('[data-time]').forEach((tb) => tb.addEventListener('click', () => {
+        const picked = tb.dataset.time;
+        state.time = state.time === picked ? null : picked;
+        slotHost.querySelectorAll('[data-time]').forEach((x) => x.classList.toggle('teal', x.dataset.time === state.time));
+        refresh();
+      }));
+      refresh();
+    };
+
+    if (dateInput) {
+      dateInput.addEventListener('change', () => selectDate(dateInput.value));
+    }
+
     docField.addEventListener('change', async (e) => {
-      state.date = null; state.time = null;
+      state.time = null;
       modal.querySelector('#bk-slots').innerHTML = '';
       refresh();
       if (!e.target.value) return;
       const host = modal.querySelector('#bk-dates');
       host.innerHTML = UI.loading();
       const res = await API.get('/api/appointments/availability' + API.qs({ doctorId: e.target.value, count: 8 }));
-      if (!res.dates.length) return void (host.innerHTML = '<div class="alert warn">No open days in the next 30 days.</div>');
-      host.innerHTML = '<div class="btn-row">' + res.dates.map((d) =>
-        `<button type="button" class="btn ghost sm" data-date="${UI.esc(d.date)}">${UI.esc(d.label)}<br><span class="muted small">${d.slots} free</span></button>`).join('') + '</div>';
-      host.querySelectorAll('[data-date]').forEach((b) => b.addEventListener('click', async () => {
-        host.querySelectorAll('[data-date]').forEach((x) => x.classList.toggle('teal', x === b));
-        state.date = b.dataset.date; state.time = null;
-        const slotHost = modal.querySelector('#bk-slots');
-        slotHost.innerHTML = UI.loading();
-        const s = await API.get('/api/appointments/availability' +
-          API.qs({ doctorId: modal.querySelector('[name=doctorId]').value, date: state.date }));
-        slotHost.innerHTML = '<div class="btn-row">' + s.slots.map((x) =>
-          `<button type="button" class="btn ghost sm" data-time="${UI.esc(x.time)}">${UI.esc(x.label)}</button>`).join('') + '</div>';
-        slotHost.querySelectorAll('[data-time]').forEach((tb) => tb.addEventListener('click', () => {
-          slotHost.querySelectorAll('[data-time]').forEach((x) => x.classList.toggle('teal', x === tb));
-          state.time = tb.dataset.time;
-          refresh();
-        }));
-        refresh();
-      }));
+      host.innerHTML = res.dates.length
+        ? '<div class="muted small mb">Suggested open days</div><div class="btn-row">' + res.dates.map((d) =>
+          `<button type="button" class="btn ghost sm${state.date === d.date ? ' teal' : ''}" data-date="${UI.esc(d.date)}">${UI.esc(d.label)}<br><span class="muted small">${d.slots} free</span></button>`).join('') + '</div>'
+        : '<div class="muted small">No scheduled days in the next 30 days — pick any date above.</div>';
+      host.querySelectorAll('[data-date]').forEach((b) => b.addEventListener('click', () => selectDate(b.dataset.date)));
+      if (state.date) await selectDate(state.date);
     });
   }
 
@@ -527,7 +556,7 @@
     UI.modal({
       title: `${a.appt_no} — ${a.display_name}`,
       body: `<dl class="kv mb">
-          <dt>When</dt><dd>${UI.esc(UI.dateTime(a.scheduled_at))}</dd>
+          <dt>When</dt><dd>${a.has_time === 0 ? `${UI.esc(UI.date(a.scheduled_at))} <span class="muted small">(Time optional)</span>` : UI.esc(UI.dateTime(a.scheduled_at))}</dd>
           <dt>Token</dt><dd>#${UI.esc(a.token_no || '—')}</dd>
           <dt>Doctor</dt><dd>${UI.esc(a.doctor_name || '—')}</dd>
           <dt>Department</dt><dd>${UI.esc(a.department_name || '—')}</dd>

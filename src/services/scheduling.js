@@ -68,6 +68,7 @@ function bookedAt(doctorId, dateStr) {
   const rows = db.prepare(
     `SELECT scheduled_at FROM appointments
       WHERE doctor_id = ? AND date(scheduled_at) = ?
+        AND COALESCE(has_time, 1) = 1
         AND status NOT IN ('cancelled','no_show')`
   ).all(doctorId, dateStr);
   return new Set(rows.map((r) => r.scheduled_at.slice(11, 16)));
@@ -128,8 +129,9 @@ function humanDate(dateStr) {
   return `${days[d.getDay()]}, ${d.getDate()} ${months[d.getMonth()]}${suffix}`;
 }
 
-function humanDateTime(iso) {
+function humanDateTime(iso, hasTime = true) {
   if (!iso) return '—';
+  if (hasTime === 0 || hasTime === false) return humanDate(iso.slice(0, 10));
   return `${humanDate(iso.slice(0, 10))} at ${to12h(iso.slice(11, 16))}`;
 }
 
@@ -149,10 +151,11 @@ function nextToken(doctorId, dateStr) {
   return row.t + 1;
 }
 
-function isSlotFree(doctorId, scheduledAt) {
+function isSlotFree(doctorId, scheduledAt, hasTime = true) {
   const dateStr = scheduledAt.slice(0, 10);
-  const hhmm = scheduledAt.slice(11, 16);
   if (isOnLeave(doctorId, dateStr)) return false;
+  if (hasTime === 0 || hasTime === false) return true;
+  const hhmm = scheduledAt.slice(11, 16);
   return !bookedAt(doctorId, dateStr).has(hhmm);
 }
 

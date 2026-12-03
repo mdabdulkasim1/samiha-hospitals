@@ -16,6 +16,7 @@ const { requireRole } = require('../lib/auth');
 const { required, str, int, num, paging } = require('../lib/validate');
 const { generate } = require('../lib/ids');
 const pharmacy = require('../services/pharmacy');
+const referrals = require('../services/referrals');
 const audit = require('../lib/audit');
 
 const vitals = require('../services/vitals');
@@ -122,6 +123,8 @@ function sheetOr404(id) {
       WHERE sheet_id = ? ORDER BY (rank = 'primary') DESC, sort_order, id`
   ).all(sheet.id);
 
+  sheet.referrals = referrals.forSheet(sheet.id, sheet.visit_id);
+
   return sheet;
 }
 
@@ -218,6 +221,7 @@ router.get('/', readerRoles, wrap((req, res) => {
             p.uhid, p.age_years, p.gender,
             (SELECT COUNT(*) FROM prescriptions rx WHERE rx.sheet_id = s.id) AS items,
             (SELECT GROUP_CONCAT(rx.drug_name, ', ') FROM prescriptions rx WHERE rx.sheet_id = s.id) AS medicines,
+            (SELECT COUNT(*) FROM external_referrals er WHERE er.sheet_id = s.id) AS referral_count,
             p.age_years, p.gender
        FROM prescription_sheets s
        JOIN users u ON u.id = s.doctor_id
@@ -226,6 +230,11 @@ router.get('/', readerRoles, wrap((req, res) => {
       ORDER BY s.id DESC LIMIT ? OFFSET ?`
   ).all(doctorId, doctorId, patientId, patientId, limit, offset);
   res.json(rows);
+}));
+
+/** Recent/popular external scan centres and labs for autocomplete. */
+router.get('/referrals/facilities', readerRoles, wrap((_req, res) => {
+  res.json(referrals.listFacilities());
 }));
 
 router.get('/:id', readerRoles, wrap((req, res) => {
@@ -246,12 +255,13 @@ router.get('/:id', readerRoles, wrap((req, res) => {
  * conflicts are refused unless the prescriber overrides them deliberately.
  */
 router.post('/', prescriberRoles, wrap((req, res) => {
-  required(req.body, ['patientId', 'items']);
+  required(req.body, ['patientId']);
   const patient = db.prepare('SELECT * FROM patients WHERE id = ?').get(int(req.body.patientId));
   if (!patient) throw notFound('Patient not found');
 
   const items = Array.isArray(req.body.items) ? req.body.items : [];
-  if (!items.length) throw badRequest('A prescription needs at least one medicine.');
+  const refs = referrals.clean(req.body.referrals);
+  if (!items.length && !refs.length) throw badRequest('A prescription needs at least one medicine or external referral.');
 
   const visitId = int(req.body.visitId) || null;
   if (visitId) {
@@ -288,6 +298,9 @@ router.post('/', prescriberRoles, wrap((req, res) => {
      * was actually for and "none of them" is not an answer.
      */
     writeDiagnoses(sheetId, req.body.diagnoses);
+    if (refs.length) {
+      referrals.replaceForSheet({ sheetId, visitId, patientId: patient.id, doctorId: req.user.id, items: refs });
+    }
 
     for (const it of items) {
       const row = buildItem(it);
@@ -352,8 +365,9 @@ router.patch('/:id', prescriberRoles, wrap((req, res) => {
   const editable = existing.filter((l) => !locked.includes(l));
 
   const items = Array.isArray(req.body.items) ? req.body.items : [];
-  if (!items.length && !locked.length) {
-    throw badRequest('A prescription needs at least one medicine. Cancel it instead of emptying it.');
+  const refs = Array.isArray(req.body.referrals) ? referrals.clean(req.body.referrals) : null;
+  if (!items.length && !locked.length && !(refs && refs.length)) {
+    throw badRequest('A prescription needs at least one medicine or referral. Cancel it instead of emptying it.');
   }
 
   // A line the caller names must be one of this sheet's, and must still be
@@ -387,6 +401,11 @@ router.patch('/:id', prescriberRoles, wrap((req, res) => {
     if (Array.isArray(req.body.diagnoses)) {
       db.prepare('DELETE FROM prescription_diagnoses WHERE sheet_id = ?').run(sheet.id);
       writeDiagnoses(sheet.id, req.body.diagnoses);
+    }
+    if (refs !== null) {
+      referrals.replaceForSheet({
+        sheetId: sheet.id, visitId: sheet.visit_id, patientId: sheet.patient_id, doctorId: req.user.id, items: refs,
+      });
     }
 
     // Lines the doctor took off the sheet. Only ever the untouched ones —

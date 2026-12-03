@@ -197,6 +197,7 @@ CREATE TABLE IF NOT EXISTS appointments (
   department_id  INTEGER REFERENCES departments(id),
   service_id     INTEGER REFERENCES services(id),
   scheduled_at   TEXT NOT NULL,
+  has_time       INTEGER NOT NULL DEFAULT 1,
   slot_minutes   INTEGER NOT NULL DEFAULT 15,
   token_no       INTEGER,
   visit_kind     TEXT NOT NULL DEFAULT 'new'
@@ -1265,6 +1266,31 @@ CREATE TABLE IF NOT EXISTS prescription_diagnoses (
   sort_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rx_dx_sheet ON prescription_diagnoses(sheet_id, sort_order);
+
+-- ------------------------------------------------------- external referrals
+-- MRI, CT, ultrasound, outside labs or specialist consultations where the
+-- clinic sends the patient to an external centre and tracks the facility + study.
+CREATE TABLE IF NOT EXISTS external_referrals (
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
+  patient_id       INTEGER NOT NULL REFERENCES patients(id),
+  visit_id         INTEGER REFERENCES visits(id),
+  consultation_id  INTEGER REFERENCES consultations(id) ON DELETE CASCADE,
+  sheet_id         INTEGER REFERENCES prescription_sheets(id) ON DELETE CASCADE,
+  doctor_id        INTEGER REFERENCES users(id),
+  modality         TEXT NOT NULL DEFAULT 'MRI',
+  test_name        TEXT NOT NULL,
+  facility_name    TEXT NOT NULL,
+  priority         TEXT NOT NULL DEFAULT 'routine' CHECK (priority IN ('routine','urgent')),
+  clinical_notes   TEXT,
+  facility_contact TEXT,
+  referred_on      TEXT,
+  sort_order       INTEGER NOT NULL DEFAULT 0,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ext_ref_patient ON external_referrals(patient_id);
+CREATE INDEX IF NOT EXISTS idx_ext_ref_consult ON external_referrals(consultation_id);
+CREATE INDEX IF NOT EXISTS idx_ext_ref_sheet ON external_referrals(sheet_id);
+CREATE INDEX IF NOT EXISTS idx_ext_ref_visit ON external_referrals(visit_id);
 
 -- ------------------------------------------------------------------ cash book
 -- What the clinic spends and what it takes in that no patient was billed for.

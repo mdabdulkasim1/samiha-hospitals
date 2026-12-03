@@ -1,7 +1,7 @@
 'use strict';
 const express = require('express');
 const { db } = require('../db');
-const { wrap, notFound, conflict, forbidden } = require('../lib/http');
+const { wrap, badRequest, notFound, conflict, forbidden } = require('../lib/http');
 const { requireRole } = require('../lib/auth');
 const { required, str, int, paging, phone } = require('../lib/validate');
 const { generate } = require('../lib/ids');
@@ -14,6 +14,39 @@ const router = express.Router();
 const deskRoles = requireRole('reception', 'nurse', 'doctor', 'counselor', 'cashier');
 
 const patientLabel = (a) => a.patient_name || a.guest_name || 'Unknown';
+
+/** Parse required appointment date and optional time from request body. */
+function parseAppointmentSchedule(body = {}) {
+  const rawDate = str(body.scheduledDate || body.date);
+  const rawTime = str(body.scheduledTime || body.time);
+  const rawAt = str(body.scheduledAt);
+  let dateStr = '';
+  let hhmm = '';
+  let hasTime = false;
+
+  if (rawDate) {
+    dateStr = rawDate.slice(0, 10);
+    if (rawTime && /^\d{2}:\d{2}/.test(rawTime)) {
+      hhmm = rawTime.slice(0, 5);
+      hasTime = true;
+    }
+  } else if (rawAt) {
+    const normalized = rawAt.replace('T', ' ').trim();
+    dateStr = normalized.slice(0, 10);
+    const timePart = normalized.slice(11).trim();
+    if (timePart && /^\d{2}:\d{2}/.test(timePart) && body.hasTime !== false && body.hasTime !== 0) {
+      hhmm = timePart.slice(0, 5);
+      hasTime = true;
+    }
+  }
+
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw badRequest('Select an appointment date.');
+  }
+  if (body.hasTime === false || body.hasTime === 0) hasTime = false;
+  const scheduledAt = hasTime ? `${dateStr} ${hhmm}:00` : `${dateStr} 00:00:00`;
+  return { dateStr, hhmm, hasTime: hasTime ? 1 : 0, scheduledAt };
+}
 
 // ------------------------------------------------------------- availability
 router.get('/availability', deskRoles, wrap((req, res) => {
@@ -191,8 +224,8 @@ router.get('/upcoming', deskRoles, wrap((req, res) => {
     rows: rows.map(r => ({
       ...r,
       display_name: patientLabel(r),
-      when: scheduling.humanDateTime(r.scheduled_at),
-      time: r.scheduled_at ? r.scheduled_at.slice(11, 16) : '',
+      when: scheduling.humanDateTime(r.scheduled_at, r.has_time),
+      time: r.has_time === 0 ? '' : (r.scheduled_at ? r.scheduled_at.slice(11, 16) : ''),
       service_label: r.service_name || (r.visit_kind === 'follow_up' ? 'Consultation — follow-up' : 'Consultation — new patient'),
     })),
     services,
@@ -233,7 +266,7 @@ router.get('/', deskRoles, wrap((req, res) => {
       ORDER BY a.scheduled_at LIMIT ? OFFSET ?`
   ).all(date, date, status, status, doctorId, doctorId, serviceId, serviceId, limit, offset);
 
-  res.json({ rows: rows.map((r) => ({ ...r, display_name: patientLabel(r), when: scheduling.humanDateTime(r.scheduled_at) })), page, limit });
+  res.json({ rows: rows.map((r) => ({ ...r, display_name: patientLabel(r), when: scheduling.humanDateTime(r.scheduled_at, r.has_time) })), page, limit });
 }));
 
 // ------------------------------------------------------------------ my day
@@ -328,23 +361,25 @@ router.get('/my-day', deskRoles, wrap((req, res) => {
     rows: rows.map((r) => ({
       ...r,
       display_name: patientLabel(r),
-      time: scheduling.to12h(r.scheduled_at.slice(11, 16)),
+      time: r.has_time === 0 ? 'Anytime' : scheduling.to12h(r.scheduled_at.slice(11, 16)),
     })),
   });
 }));
 
 // ------------------------------------------------------------------- create
 router.post('/', deskRoles, wrap((req, res) => {
-  required(req.body, ['doctorId', 'scheduledAt']);
+  required(req.body, ['doctorId']);
   const doctorId = int(req.body.doctorId);
-  const scheduledAt = str(req.body.scheduledAt).replace('T', ' ').slice(0, 19).padEnd(19, ':00').slice(0, 19);
+  const { scheduledAt, dateStr, hasTime } = parseAppointmentSchedule(req.body);
   let patientId = int(req.body.patientId) || null;
 
   if (!patientId && !str(req.body.guestName)) {
     throw conflict('Provide either an existing patientId or a guestName for an unregistered caller.');
   }
-  if (!scheduling.isSlotFree(doctorId, scheduledAt)) {
-    throw conflict('That slot is already booked or the doctor is on leave. Pick another time.');
+  if (!scheduling.isSlotFree(doctorId, scheduledAt, hasTime)) {
+    throw conflict(hasTime
+      ? 'That slot is already booked or the doctor is on leave. Pick another time.'
+      : 'The doctor is on leave on that date. Pick another date.');
   }
 
   const doctor = db.prepare(
@@ -393,7 +428,6 @@ router.post('/', deskRoles, wrap((req, res) => {
     audit.log(req, 'register', 'patient', patientId, { uhid, stage: 'registered', source: 'appointment_booking' });
   }
 
-  const dateStr = scheduledAt.slice(0, 10);
   const apptNo = generate('appointment');
   const token = scheduling.nextToken(doctorId, dateStr);
   const serviceId = int(req.body.serviceId) || null;
@@ -401,10 +435,10 @@ router.post('/', deskRoles, wrap((req, res) => {
   const info = db.prepare(
     `INSERT INTO appointments
        (appt_no, patient_id, guest_name, guest_phone, doctor_id, department_id, service_id, scheduled_at,
-        slot_minutes, token_no, visit_kind, source, status, reason, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?)`
+        has_time, slot_minutes, token_no, visit_kind, source, status, reason, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?)`
   ).run(apptNo, patientId, guestName, guestPhone, doctorId,
-        int(req.body.departmentId) || doctor.department_id, serviceId, scheduledAt,
+        int(req.body.departmentId) || doctor.department_id, serviceId, scheduledAt, hasTime,
         int(req.body.slotMinutes, doctor.slot_minutes || 15) || 15, token,
         str(req.body.visitKind, 'new'), str(req.body.source, 'reception'),
         str(req.body.reason), req.user.id);
@@ -416,7 +450,7 @@ router.post('/', deskRoles, wrap((req, res) => {
       to, template: 'appointment_confirmed', refType: 'appointment', refId: info.lastInsertRowid,
       data: {
         apptNo, patientName: patient ? `${patient.first_name} ${patient.last_name || ''}`.trim() : guestName,
-        doctorName: doctor.name, when: scheduling.humanDateTime(scheduledAt), token,
+        doctorName: doctor.name, when: scheduling.humanDateTime(scheduledAt, hasTime), token,
       },
     });
   }
@@ -442,13 +476,13 @@ router.patch('/:id', deskRoles, wrap((req, res) => {
   const appt = db.prepare('SELECT * FROM appointments WHERE id = ?').get(id);
   if (!appt) throw notFound('Appointment not found');
 
-  if (req.body.scheduledAt) {
-    const newAt = str(req.body.scheduledAt).replace('T', ' ').slice(0, 19).padEnd(19, ':00').slice(0, 19);
-    if (newAt !== appt.scheduled_at && !scheduling.isSlotFree(appt.doctor_id, newAt)) {
-      throw conflict('That slot is not free.');
+  if (req.body.scheduledAt || req.body.scheduledDate || req.body.date) {
+    const { scheduledAt: newAt, hasTime: newHasTime, dateStr: newDate } = parseAppointmentSchedule(req.body);
+    if ((newAt !== appt.scheduled_at || newHasTime !== appt.has_time) && !scheduling.isSlotFree(appt.doctor_id, newAt, newHasTime)) {
+      throw conflict(newHasTime ? 'That slot is not free.' : 'The doctor is on leave on that date.');
     }
-    db.prepare('UPDATE appointments SET scheduled_at = ?, token_no = ? WHERE id = ?')
-      .run(newAt, scheduling.nextToken(appt.doctor_id, newAt.slice(0, 10)), id);
+    db.prepare('UPDATE appointments SET scheduled_at = ?, has_time = ?, token_no = ? WHERE id = ?')
+      .run(newAt, newHasTime, scheduling.nextToken(appt.doctor_id, newDate), id);
   }
   if (req.body.status) {
     db.prepare('UPDATE appointments SET status = ?, cancel_reason = COALESCE(?, cancel_reason) WHERE id = ?')
@@ -534,8 +568,8 @@ router.get('/:id(\\d+)', deskRoles, wrap((req, res) => {
   const formatted = {
     ...row,
     display_name: patientLabel(row),
-    when: scheduling.humanDateTime(row.scheduled_at),
-    time: row.scheduled_at ? row.scheduled_at.slice(11, 16) : '',
+    when: scheduling.humanDateTime(row.scheduled_at, row.has_time),
+    time: row.has_time === 0 ? '' : (row.scheduled_at ? row.scheduled_at.slice(11, 16) : ''),
     service_label: row.service_name || (row.visit_kind === 'follow_up' ? 'Consultation — follow-up' : 'Consultation — new patient'),
   };
   res.json({ row: formatted, ...formatted });

@@ -12,6 +12,7 @@ const audit = require('../lib/audit');
 
 const vitalsService = require('../services/vitals');
 const queueService = require('../services/queue');
+const referrals = require('../services/referrals');
 
 const router = express.Router();
 const clinicalRoles = requireRole('reception', 'nurse', 'doctor', 'counselor', 'cashier', 'lab', 'pharmacy');
@@ -455,6 +456,9 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
   if (!visit) throw notFound('Visit not found');
 
   const existing = db.prepare('SELECT * FROM consultations WHERE visit_id = ?').get(id);
+  const refs = Array.isArray(req.body.referrals) ? referrals.clean(req.body.referrals) : null;
+  const referredToText = str(req.body.referredTo)
+    || (refs && refs.length ? refs.map((r) => `${r.modality}: ${r.testName} @ ${r.facilityName}`).join('; ') : '');
   const followUpDays = req.body.followUpDays === undefined || req.body.followUpDays === ''
     ? null : int(req.body.followUpDays);
   const followUpDate = followUpDays
@@ -470,7 +474,7 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
           WHERE id = ?`
       ).run(str(req.body.chiefComplaint), str(req.body.subjective), str(req.body.objective),
             str(req.body.assessment), str(req.body.plan), str(req.body.advice),
-            bool(req.body.screeningDone) ? 1 : 0, str(req.body.referredTo),
+            bool(req.body.screeningDone) ? 1 : 0, referredToText,
             followUpDays, followUpDate, existing.id);
       consultationId = existing.id;
       db.prepare('DELETE FROM consultation_diagnoses WHERE consultation_id = ?').run(consultationId);
@@ -481,7 +485,7 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(id, visit.patient_id, req.user.id, str(req.body.chiefComplaint), str(req.body.subjective),
             str(req.body.objective), str(req.body.assessment), str(req.body.plan), str(req.body.advice),
-            bool(req.body.screeningDone) ? 1 : 0, str(req.body.referredTo), followUpDays, followUpDate);
+            bool(req.body.screeningDone) ? 1 : 0, referredToText, followUpDays, followUpDate);
       consultationId = info.lastInsertRowid;
       db.prepare("UPDATE visits SET consult_start_at = COALESCE(consult_start_at, datetime('now')) WHERE id = ?").run(id);
     }
@@ -490,6 +494,11 @@ router.post('/:id/consultation', requireRole('doctor'), wrap((req, res) => {
       if (!d || !d.title) continue;
       db.prepare('INSERT INTO consultation_diagnoses (consultation_id, icd_code, title, kind) VALUES (?, ?, ?, ?)')
         .run(consultationId, str(d.icdCode), str(d.title), str(d.kind, 'provisional'));
+    }
+    if (refs !== null) {
+      referrals.replaceForConsultation({
+        consultationId, visitId: id, patientId: visit.patient_id, doctorId: req.user.id, items: refs,
+      });
     }
 
     // Prescriptions — replace the pending set so an edited plan stays consistent.
@@ -538,6 +547,7 @@ function consultationPayload(consultationId) {
   if (!c) return null;
   c.diagnoses = db.prepare('SELECT * FROM consultation_diagnoses WHERE consultation_id = ?').all(consultationId);
   c.prescriptions = db.prepare('SELECT * FROM prescriptions WHERE consultation_id = ? ORDER BY id').all(consultationId);
+  c.referrals = referrals.forConsultation(consultationId, c.visit_id);
   return c;
 }
 

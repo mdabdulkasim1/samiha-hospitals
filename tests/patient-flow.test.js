@@ -138,12 +138,16 @@ test('a patient walks the lanes in order: doctor orders, cashier collects, lab r
     'tests were ordered, so the cashier is next — the bench is not reached unpaid');
 
   /*
-   * The counter comes before the bench. The doctor has ordered a test and said
-   * nothing about the price; the cashier prices it and takes the money, and
-   * only then can the lab lay a hand on it.
+   * Sample collection is allowed before payment, but verifying/releasing and
+   * printing the report wait until the cashier settles the bill.
    */
-  const held = await api('POST', `/api/lab/orders/${ids.order}/collect`, { sampleType: 'blood' }, 'lab');
-  assert.strictEqual(held.status, 409, 'the bench cannot start an unpaid order');
+  const collected = await api('POST', `/api/lab/orders/${ids.order}/collect`, { sampleType: 'blood' }, 'lab');
+  assert.strictEqual(collected.status, 200, 'sample can be collected before payment');
+  const full = (await api('GET', `/api/lab/orders/${ids.order}`, undefined, 'lab')).body;
+  await api('POST', `/api/lab/orders/${ids.order}/results`,
+    { results: full.items.map((i) => ({ itemId: i.id, value: '12' })) }, 'lab');
+  assert.strictEqual((await api('POST', `/api/lab/orders/${ids.order}/verify`, {}, 'lab')).status, 409);
+  assert.strictEqual((await api('GET', `/api/lab/orders/${ids.order}/report`, undefined, 'lab')).status, 409);
 
   const queued = (await api('GET', '/api/billing/diagnostics/pending', undefined, 'cashier')).body;
   const waiting = queued.rows.find((r) => r.id === ids.order);
@@ -157,13 +161,9 @@ test('a patient walks the lanes in order: doctor orders, cashier collects, lab r
   assert.strictEqual(await stage(ids.visit), 'labs_pending',
     'paying for them is what walks the patient from the counter to the bench');
 
-  // Lab: the last report hands the patient to the cashier for the rest.
-  const collect = await api('POST', `/api/lab/orders/${ids.order}/collect`, { sampleType: 'blood' }, 'lab');
-  assert.strictEqual(collect.status, 200, JSON.stringify(collect.body));
-  const full = (await api('GET', `/api/lab/orders/${ids.order}`, undefined, 'lab')).body;
-  await api('POST', `/api/lab/orders/${ids.order}/results`,
-    { results: full.items.map((i) => ({ itemId: i.id, value: '12' })) }, 'lab');
-  await api('POST', `/api/lab/orders/${ids.order}/verify`, {}, 'lab');
+  // Lab: the last report verifies and hands the patient to the pharmacy.
+  assert.strictEqual((await api('POST', `/api/lab/orders/${ids.order}/verify`, {}, 'lab')).status, 200);
+  assert.strictEqual((await api('GET', `/api/lab/orders/${ids.order}/report`, undefined, 'lab')).status, 200);
   assert.strictEqual(await stage(ids.visit), 'pharmacy_pending',
     'the tests were paid for on the way in, so the report sends them to the medicines');
 });

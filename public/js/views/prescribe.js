@@ -263,6 +263,11 @@
           </div>
         </div>
 
+        <div class="card"><div class="card-head"><h3>External Referrals</h3>
+          <span class="muted small">MRI, CT, scan centres, outside labs &amp; specialists</span></div>
+          <div class="card-body" id="rx-referrals"></div>
+        </div>
+
         <form id="rx-foot">
           <div class="grid c2">
             ${UI.field({ name: 'advice', label: 'Advice', rows: 2,
@@ -274,16 +279,44 @@
         </form>`,
       onClose() { if (needsRefresh && context.onDone) context.onDone(); },
       footer: `<button class="btn ghost" data-act="__close">Cancel</button>
-               <button class="btn ghost" data-act="save" disabled>Save</button>
-               <button class="btn teal" data-act="sign" disabled>Sign</button>
-               <button class="btn" data-act="print" disabled>Print</button>`,
+               <button class="btn ghost" data-act="save">Save</button>
+               <button class="btn teal" data-act="sign">Sign</button>
+               <button class="btn" data-act="print">Print</button>`,
       onMount(modal) {
-        const saveBtn = document.querySelector('[data-act=save]');
-        const signBtn = document.querySelector('[data-act=sign]');
-        const printBtn = document.querySelector('[data-act=print]');
+        const saveBtn = modal.querySelector('[data-act=save]');
+        const signBtn = modal.querySelector('[data-act=sign]');
+        const printBtn = modal.querySelector('[data-act=print]');
         const linesHost = modal.querySelector('#rx-lines');
         const resultsHost = modal.querySelector('#rx-results');
         const search = modal.querySelector('#rx-q');
+        const refHost = modal.querySelector('#rx-referrals');
+        let refWidget = null;
+        const syncActionButtons = () => {
+          [saveBtn, signBtn, printBtn].forEach((b) => {
+            if (!b) return;
+            b.disabled = false;
+            b.removeAttribute('disabled');
+          });
+        };
+        refWidget = window.ReferralUI ? ReferralUI.mount(refHost, editing ? editing.referrals : [], {
+          onChange: syncActionButtons,
+          onPrint: (refs) => {
+            const headVals = UI.formValues(modal.querySelector('#rx-head'));
+            ReferralUI.printReferralSlip({
+              patient,
+              doctorName: APP.user.name,
+              doctorCode: (editing && editing.doctor_code) || (saved && saved.doctor_code) || '',
+              vitals: editing ? editing.vitals : null,
+              diagnoses,
+              referrals: refs,
+              chiefComplaint: headVals.complaints || '',
+              date: editing ? editing.created_at : new Date(),
+              docNo: (saved && saved.rx_no) || (editing && editing.rx_no) || '',
+              signatureImage: (saved && saved.signature_image) || (editing && editing.signature_image) || '',
+            });
+          },
+        }) : null;
+        modal.__refWidget = refWidget;
 
         /* ---------------------------------------------------------- diagnosis
          * Coded, because a diagnosis written out in a doctor's own words
@@ -351,7 +384,7 @@
         const draw = () => {
           if (!lines.length) {
             linesHost.innerHTML = UI.empty('Search above and add the medicines you are prescribing.', '℞');
-            [saveBtn, signBtn, printBtn].forEach((b) => { if (b) b.disabled = true; });
+            syncActionButtons();
             return;
           }
 
@@ -449,7 +482,7 @@
             lines.splice(Number(b.dataset.rm), 1);
             draw();
           }));
-          [saveBtn, signBtn, printBtn].forEach((b) => { if (b) b.disabled = false; });
+          syncActionButtons();
         };
 
         const add = (drug) => {
@@ -517,7 +550,13 @@
        */
       async onAction(act, modal) {
         if (!['save', 'sign', 'print'].includes(act)) return;
-        if (!lines.length) { UI.err('Add at least one medicine.'); return 'keep'; }
+        const refs = modal.__refWidget ? modal.__refWidget.collect() : [];
+        if (refs === null) return 'keep';
+        if (!lines.length && !refs.length) { UI.err('Add at least one medicine or external referral.'); return 'keep'; }
+        if (act === 'print' && !lines.length) {
+          UI.err('Add at least one medicine to print a Prescription, or use "Print referral slip" in External Referrals.');
+          return 'keep';
+        }
 
         // Claimed here, while the browser is still handling the press. An
         // unsaved sheet has to be saved before it can be printed, and by the
@@ -540,6 +579,7 @@
             diagnoses: diagnoses.map((d, i) => ({
               code: d.code, title: d.title, rank: i === 0 ? 'primary' : 'secondary',
             })),
+            referrals: refs,
             items: lines.map((l) => ({
               id: l.id, drugId: l.drugId, route: l.route, durationDays: l.durationDays,
               quantity: l.quantity, instructions: l.instructions,
@@ -563,6 +603,7 @@
           if (editing && saved.signatureCleared) {
             UI.warn('The signature was cleared — sign and print it again.');
           }
+          if (window.ReferralUI) ReferralUI.clearFacilitiesCache();
           // The caller usually refreshes the screen behind us, which would tear
           // this modal down mid-flow — so it is told once, on the way out.
           needsRefresh = true;
@@ -611,15 +652,15 @@
 
   /** Once saved, the sheet has a number and a state the doctor can see. */
   function markSaved(modal, sheet, editing = false) {
-    const saveBtn = document.querySelector('[data-act=save]');
+    const saveBtn = modal.querySelector('[data-act=save]');
     // A new sheet is written once. A correction can be made twice — a doctor
     // who fixes the dose and then spots the duration should not have to close
     // the pad and open it again.
     if (saveBtn && !editing) { saveBtn.disabled = true; saveBtn.textContent = 'Saved'; }
     if (saveBtn && editing) { saveBtn.disabled = false; saveBtn.textContent = 'Save'; }
-    const cancelBtn = document.querySelector('[data-act=__close]');
+    const cancelBtn = modal.querySelector('[data-act=__close]');
     if (cancelBtn && cancelBtn.textContent === 'Cancel') cancelBtn.textContent = 'Close';
-    const signBtn = document.querySelector('[data-act=sign]');
+    const signBtn = modal.querySelector('[data-act=sign]');
     if (signBtn && sheet.signed_at) { signBtn.disabled = true; signBtn.textContent = 'Signed'; }
 
     let bar = modal.querySelector('#rx-state');

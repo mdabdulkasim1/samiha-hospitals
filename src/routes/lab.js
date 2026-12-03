@@ -37,7 +37,7 @@ const viewRoles = requireRole('lab', 'doctor', 'nurse', 'reception', 'cashier');
 function assertReleased(order) {
   if (order.released_at) return;
   throw conflict(
-    `${order.order_no} has not been paid for yet — the cashier releases it once the bill is settled.`
+    `${order.order_no} has not been paid for yet — settle at the cash counter before verifying or printing the report.`
   );
 }
 
@@ -302,13 +302,12 @@ router.post('/walk-in', requireRole('reception', 'cashier', 'lab'), wrap((req, r
   });
 }));
 
-/** Sample collection — generates the barcode the tube is labelled with. */
+/** Sample collection — generates the barcode the tube is labelled with. Allowed before payment; report verification and printing stay gated until paid. */
 router.post('/orders/:id/collect', requireRole('lab', 'nurse'), wrap((req, res) => {
   const id = int(req.params.id);
   const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
   if (!order) throw notFound('Order not found');
-  if (order.status !== 'ordered') throw conflict(`Order is already at "${order.status}".`);
-  assertReleased(order);
+  if (order.status && order.status !== 'ordered') throw conflict(`Order is already at "${order.status}".`);
 
   const barcode = generate('sample');
   db.prepare('INSERT INTO lab_samples (order_id, barcode, sample_type, collected_by) VALUES (?, ?, ?, ?)')
@@ -323,7 +322,6 @@ router.post('/orders/:id/start', requireRole('lab'), wrap((req, res) => {
   const id = int(req.params.id);
   const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
   if (!order) throw notFound('Order not found');
-  assertReleased(order);
   db.prepare("UPDATE lab_orders SET status = 'in_process' WHERE id = ? AND status = 'sample_collected'").run(id);
   db.prepare("UPDATE lab_order_items SET status = 'in_process' WHERE order_id = ? AND status = 'sample_collected'").run(id);
   res.json(db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id));
@@ -334,7 +332,6 @@ router.post('/orders/:id/results', requireRole('lab'), wrap((req, res) => {
   const id = int(req.params.id);
   const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
   if (!order) throw notFound('Order not found');
-  assertReleased(order);
   const results = Array.isArray(req.body.results) ? req.body.results : [];
   if (!results.length) throw badRequest('Provide at least one result.');
 
@@ -456,7 +453,7 @@ router.delete('/orders/:id', requireRole('lab', 'doctor', 'admin'), wrap((req, r
   const id = int(req.params.id);
   const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
   if (!order) throw notFound('Order not found');
-  if (order.released_at || order.status === 'reported' || order.status === 'sample_collected') {
+  if (order.released_at || ['sample_collected', 'in_process', 'result_entered', 'reported'].includes(order.status)) {
     throw conflict('Cannot delete an order that has already been processed or billed.');
   }
   db.transaction(() => {
@@ -471,7 +468,7 @@ router.put('/orders/:id', requireRole('lab', 'doctor', 'admin'), wrap((req, res)
   const id = int(req.params.id);
   const order = db.prepare('SELECT * FROM lab_orders WHERE id = ?').get(id);
   if (!order) throw notFound('Order not found');
-  if (order.released_at || order.status === 'reported' || order.status === 'sample_collected') {
+  if (order.released_at || ['sample_collected', 'in_process', 'result_entered', 'reported'].includes(order.status)) {
     throw conflict('Cannot modify an order that has already been processed or billed.');
   }
   const tests = req.body.tests;
@@ -533,6 +530,7 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
       WHERE o.id = ?`
   ).get(id);
   if (!order) throw notFound('Order not found');
+  assertReleased(order);
   if (!['result_entered', 'verified', 'reported'].includes(order.status)) {
     throw conflict('Results are not ready for this order yet.');
   }

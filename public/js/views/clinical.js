@@ -702,6 +702,12 @@
               <button class="btn ghost sm" id="add-rx">+ Add medicine</button></div>
             <div class="card-body" id="rx-list"></div>
           </div>
+
+          <div class="card">
+            <div class="card-head"><h3>External Referrals</h3>
+              <span class="muted small">MRI, CT, scan centres, outside labs &amp; specialists</span></div>
+            <div class="card-body" id="ref-box"></div>
+          </div>
         </div>
 
         <div>
@@ -1226,7 +1232,7 @@
       }
       const isSigned = !!(c && c.signed_at);
       host.innerHTML = active.map((o) => {
-        const canModify = !isSigned && !o.released_at && o.status !== 'reported' && o.status !== 'sample_collected';
+        const canModify = !isSigned && !o.released_at && !['sample_collected', 'in_process', 'result_entered', 'reported'].includes(o.status);
         return `
           <div class="mb small" style="border-bottom:1px solid var(--line);padding-bottom:8px">
             <div class="row-between">
@@ -1292,26 +1298,67 @@
       },
     }));
 
+    // ---- external referrals ----------------------------------------------
+    const refWidget = window.ReferralUI ? ReferralUI.mount(
+      el.querySelector('#ref-box'),
+      c && c.referrals ? c.referrals : [],
+      {
+        onPrint: (refs) => {
+          const formVals = UI.formValues(el.querySelector('#c-form'));
+          ReferralUI.printReferralSlip({
+            patient: {
+              first_name: visit.patient_name,
+              uhid: visit.uhid,
+              age_years: visit.age_years,
+              gender: visit.gender,
+              phone: visit.phone,
+              allergies: visit.allergies,
+            },
+            doctorName: visit.doctor_name || APP.user.name,
+            vitals: visit.vitals && visit.vitals[0] ? visit.vitals[0] : null,
+            diagnoses,
+            referrals: refs,
+            chiefComplaint: formVals.chiefComplaint || (c && c.chief_complaint) || visit.reason_for_visit || '',
+            date: visit.arrived_at || new Date(),
+            docNo: visit.visit_no || '',
+          });
+        },
+      }
+    ) : null;
+
     // ---- save / sign -----------------------------------------------------
-    const collect = () => ({ ...UI.formValues(el.querySelector('#c-form')), diagnoses, prescriptions });
+    const collect = () => {
+      const refs = refWidget ? refWidget.collect() : [];
+      if (refs === null) return null;
+      return { ...UI.formValues(el.querySelector('#c-form')), diagnoses, prescriptions, referrals: refs };
+    };
 
     el.querySelector('#save-note').addEventListener('click', async (e) => {
+      const payload = collect();
+      if (!payload) return;
       e.target.disabled = true;
       try {
-        const res = await API.post(`/api/visits/${visitId}/consultation`, collect());
+        const res = await API.post(`/api/visits/${visitId}/consultation`, payload);
+        if (window.ReferralUI) ReferralUI.clearFacilitiesCache();
         UI.ok('Clinical note saved.');
         if (res && Array.isArray(res.prescriptions)) {
           prescriptions = res.prescriptions.map((p) => rxMapItem(p));
           drawRx();
         }
+        if (refWidget && res && Array.isArray(res.referrals)) {
+          refWidget.setItems(res.referrals);
+        }
       } catch (err) { UI.err(err.message); } finally { e.target.disabled = false; }
     });
 
     el.querySelector('#sign-note').addEventListener('click', async (e) => {
+      const payload = collect();
+      if (!payload) return;
       if (!(await UI.confirm('Sign this note and send the patient to the next step?'))) return;
       e.target.disabled = true;
       try {
-        await API.post(`/api/visits/${visitId}/consultation`, collect());
+        await API.post(`/api/visits/${visitId}/consultation`, payload);
+        if (window.ReferralUI) ReferralUI.clearFacilitiesCache();
         const res = await API.post(`/api/visits/${visitId}/consultation/sign`);
         UI.ok(`Signed. Next: ${UI.titleise(res.nextStep)}${res.labsOpen ? ` (${res.labsOpen} lab order open)` : ''}.`);
         APP.navigate('consult');

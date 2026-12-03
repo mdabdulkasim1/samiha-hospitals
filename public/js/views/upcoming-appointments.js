@@ -289,7 +289,7 @@
         host.innerHTML = UI.table([
           {
             label: 'When',
-            render: (a) => `<b>${UI.esc(UI.date(a.scheduled_at))}</b><div class="muted small">${UI.esc(UI.time(a.scheduled_at))}</div>`,
+            render: (a) => `<b>${UI.esc(UI.date(a.scheduled_at))}</b><div class="muted small">${UI.esc(a.has_time === 0 ? 'Anytime' : UI.time(a.scheduled_at))}</div>`,
           },
           {
             label: 'Token',
@@ -441,7 +441,7 @@
                     ${dayAppts.length ? dayAppts.map((a) => `
                       <div class="diary-card status-${a.status}" data-appt-id="${a.id}">
                         <div class="diary-card-head">
-                          <span class="diary-card-time">${UI.esc(a.time || UI.time(a.scheduled_at))}</span>
+                          <span class="diary-card-time">${UI.esc(a.has_time === 0 ? 'Anytime' : (a.time || UI.time(a.scheduled_at)))}</span>
                           <span class="badge crimson sm">#${UI.esc(a.token_no || '—')}</span>
                         </div>
                         <div class="diary-card-patient">${UI.esc(a.display_name)}</div>
@@ -616,7 +616,7 @@
                     <div class="month-cell-appts">
                       ${shownAppts.map((a) => `
                         <div class="month-chip status-${a.status}" title="${UI.esc(a.display_name)} · ${UI.esc(a.service_label || a.service_name || 'Consultation')}">
-                          <b>${UI.esc(a.time || UI.time(a.scheduled_at))}</b> ${UI.esc(a.display_name.split(' ')[0])}
+                          <b>${UI.esc(a.has_time === 0 ? 'Anytime' : (a.time || UI.time(a.scheduled_at)))}</b> ${UI.esc(a.display_name.split(' ')[0])}
                           <span class="muted">· ${UI.esc((a.service_label || a.service_name || '').split(' ')[0])}</span>
                         </div>
                       `).join('')}
@@ -650,7 +650,7 @@
               <button type="button" class="btn teal sm" id="md-book-day">+ Book appointment on this day</button>
             </div>
             ${appts.length ? UI.table([
-              { label: 'Time', render: (a) => `<b>${UI.esc(a.time || UI.time(a.scheduled_at))}</b>` },
+              { label: 'Time', render: (a) => `<b>${UI.esc(a.has_time === 0 ? 'Anytime' : (a.time || UI.time(a.scheduled_at)))}</b>` },
               { label: 'Token', render: (a) => `<span class="badge crimson">#${UI.esc(a.token_no || '—')}</span>` },
               { label: 'Ref', render: (a) => `<code>${UI.esc(a.appt_no)}</code>` },
               { label: 'Patient', render: (a) => `<b>${UI.esc(a.display_name)}</b><div class="muted small">${UI.esc(a.patient_phone || a.guest_phone || '—')}</div>` },

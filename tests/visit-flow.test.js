@@ -174,9 +174,13 @@ test('tests ordered: back to the cashier, and paying is what reaches the bench',
   assert.strictEqual(signed.body.nextStep, 'billing', 'the counter, not the bench');
   assert.strictEqual(stage(visitId), 'billing_pending');
 
-  // The bench cannot start, and the visit does not move, until it is paid.
+  // Sample collection is allowed before payment, but verifying/report printing waits until paid.
   assert.strictEqual(
-    (await api('POST', `/api/lab/orders/${order.id}/collect`, {}, 'lab')).status, 409);
+    (await api('POST', `/api/lab/orders/${order.id}/collect`, {}, 'lab')).status, 200);
+  assert.strictEqual(
+    (await api('POST', `/api/lab/orders/${order.id}/verify`, {}, 'lab')).status, 409);
+  assert.strictEqual(
+    (await api('GET', `/api/lab/orders/${order.id}/report`, undefined, 'lab')).status, 409);
   assert.strictEqual(stage(visitId), 'billing_pending');
 
   const queued = (await api('GET', '/api/billing/diagnostics/pending', undefined, 'cashier')).body;
@@ -193,7 +197,7 @@ test('tests ordered: back to the cashier, and paying is what reaches the bench',
   assert.strictEqual(stage(visitId), 'labs_pending',
     'the receipt is what walks them from the counter to the bench');
   assert.strictEqual(
-    (await api('POST', `/api/lab/orders/${order.id}/collect`, {}, 'lab')).status, 200);
+    (await api('POST', `/api/lab/orders/${order.id}/start`, {}, 'lab')).status, 200);
 });
 
 test('arriving uninsured flags the counsellor and diverts nobody', async () => {

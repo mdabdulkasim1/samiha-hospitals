@@ -295,6 +295,24 @@ async function run() {
         \`section\` VARCHAR(255) NULL,
         \`sort_order\` INT NOT NULL DEFAULT 0
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`external_referrals\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`patient_id\` INT NOT NULL,
+        \`visit_id\` INT NULL,
+        \`consultation_id\` INT NULL,
+        \`sheet_id\` INT NULL,
+        \`doctor_id\` INT NULL,
+        \`modality\` VARCHAR(64) NOT NULL DEFAULT 'MRI',
+        \`test_name\` VARCHAR(255) NOT NULL,
+        \`facility_name\` VARCHAR(255) NOT NULL,
+        \`priority\` VARCHAR(32) NOT NULL DEFAULT 'routine',
+        \`clinical_notes\` TEXT NULL,
+        \`facility_contact\` VARCHAR(255) NULL,
+        \`referred_on\` VARCHAR(20) NULL,
+        \`sort_order\` INT NOT NULL DEFAULT 0,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
 
     for (const q of tableQueries) {
@@ -422,6 +440,7 @@ async function run() {
       ['vitals', 'amended_by', 'INT NULL'],
 
       ['appointments', 'service_id', 'INT NULL'],
+      ['appointments', 'has_time', 'TINYINT(1) NOT NULL DEFAULT 1'],
 
       ['services', 'bill_group', 'VARCHAR(100) NULL'],
       ['services', 'directory_code', 'VARCHAR(100) NULL'],
@@ -480,6 +499,10 @@ async function run() {
       ['doctor_profiles', 'idx_doctor_code', 'CREATE UNIQUE INDEX idx_doctor_code ON doctor_profiles(doctor_code)'],
       ['services', 'idx_services_dircode', 'CREATE INDEX idx_services_dircode ON services(directory_code)'],
       ['lab_tests', 'idx_lab_tests_dircode', 'CREATE INDEX idx_lab_tests_dircode ON lab_tests(directory_code)'],
+      ['external_referrals', 'idx_ext_ref_patient', 'CREATE INDEX idx_ext_ref_patient ON external_referrals(patient_id)'],
+      ['external_referrals', 'idx_ext_ref_consult', 'CREATE INDEX idx_ext_ref_consult ON external_referrals(consultation_id)'],
+      ['external_referrals', 'idx_ext_ref_sheet', 'CREATE INDEX idx_ext_ref_sheet ON external_referrals(sheet_id)'],
+      ['external_referrals', 'idx_ext_ref_visit', 'CREATE INDEX idx_ext_ref_visit ON external_referrals(visit_id)'],
     ];
 
     for (const [table, idxName, sql] of indexes) {

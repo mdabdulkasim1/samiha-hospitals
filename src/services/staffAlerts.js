@@ -56,7 +56,7 @@ function appointmentBooked(appointment, { patientName, bookedBy } = {}) {
     const doctor = doctorContact(appointment.doctor_id);
     if (!doctor) return;
 
-    const when = scheduling.humanDateTime(appointment.scheduled_at);
+    const when = scheduling.humanDateTime(appointment.scheduled_at, appointment.has_time);
     const dateStr = appointment.scheduled_at.slice(0, 10);
     const name = patientName || appointment.guest_name || 'A patient';
     const total = dayLoad(appointment.doctor_id, dateStr);
@@ -109,7 +109,7 @@ function appointmentChanged(appointment, { patientName, kind = 'appointment_chan
   try {
     const doctor = doctorContact(appointment.doctor_id);
     if (!doctor) return;
-    const when = scheduling.humanDateTime(appointment.scheduled_at);
+    const when = scheduling.humanDateTime(appointment.scheduled_at, appointment.has_time);
     const name = patientName || appointment.guest_name || 'A patient';
     const title = headline || `Appointment changed — ${name}`;
 

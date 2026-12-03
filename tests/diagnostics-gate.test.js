@@ -96,15 +96,24 @@ test('an order the doctor places is held at the counter, not sent to the bench',
   assert.strictEqual(order.body.released_at, null, 'not released on the doctor\'s say-so');
   assert.strictEqual(order.body.billing_status, 'pending');
 
-  // The bench can see it exists but cannot lay a hand on it.
+  // The bench can collect the sample and enter results, but cannot verify or print the report until paid.
   const collect = await api('POST', `/api/lab/orders/${order.body.id}/collect`, { sampleType: 'blood' }, 'lab');
-  assert.strictEqual(collect.status, 409, JSON.stringify(collect.body));
-  assert.match(collect.body.error, /has not been paid for yet/);
+  assert.strictEqual(collect.status, 200, JSON.stringify(collect.body));
+  assert.ok(collect.body.barcode);
 
+  const items = (await api('GET', `/api/lab/orders/${order.body.id}`, undefined, 'lab')).body.items;
   const results = await api('POST', `/api/lab/orders/${order.body.id}/results`, {
-    results: [{ itemId: 1, value: '5' }],
+    results: [{ itemId: items[0].id, value: '5' }],
   }, 'lab');
-  assert.strictEqual(results.status, 409, 'nor can it skip ahead and enter a result');
+  assert.strictEqual(results.status, 200, JSON.stringify(results.body));
+
+  const verify = await api('POST', `/api/lab/orders/${order.body.id}/verify`, {}, 'lab');
+  assert.strictEqual(verify.status, 409, JSON.stringify(verify.body));
+  assert.match(verify.body.error, /has not been paid for yet/);
+
+  const report = await api('GET', `/api/lab/orders/${order.body.id}/report`, undefined, 'lab');
+  assert.strictEqual(report.status, 409, JSON.stringify(report.body));
+  assert.match(report.body.error, /has not been paid for yet/);
 });
 
 test('the whole journey: ordered → priced by the cashier → paid → on the bench', async () => {
@@ -141,8 +150,9 @@ test('the whole journey: ordered → priced by the cashier → paid → on the b
   assert.strictEqual(labLines.length, 2, 'both tests reached the bill');
   assert.ok(labLines.some((l) => l.unit_price === 250), 'including the rate the cashier keyed');
 
-  // Still barred.
-  assert.strictEqual((await api('POST', `/api/lab/orders/${order.id}/collect`, {}, 'lab')).status, 409);
+  // Still barred from releasing/printing report before payment.
+  assert.strictEqual((await api('POST', `/api/lab/orders/${order.id}/verify`, {}, 'lab')).status, 409);
+  assert.strictEqual((await api('GET', `/api/lab/orders/${order.id}/report`, undefined, 'lab')).status, 409);
 
   // 3. Payment. Settling the bill is what opens the gate.
   const pay = await api('POST', `/api/billing/invoices/${invoice.id}/payments`, {

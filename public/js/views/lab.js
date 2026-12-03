@@ -73,7 +73,7 @@
               : (o.doctor_name ? UI.esc(o.doctor_name)
                 : `<span class="muted">${UI.esc(o.referral || '—')}</span>`)
           },
-          { label: 'Status', render: (o) => UI.statusBadge(o.status) },
+          { label: 'Status', render: (o) => UI.statusBadge(o.status || 'ordered') },
           { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
           ...(APP.seesPrices() ? [{ label: 'Amount', num: true, render: (o) => UI.money(o.total_price) }] : []),
         ], work, { emptyText: 'Nothing paid for is waiting to be run.' });
@@ -85,9 +85,9 @@
         heldHost.innerHTML = `
           <div class="card">
           <div class="card-head"><h3>At the cash counter</h3>
-            <span class="muted small">${UI.num(waiting.length)} order(s) ordered but not yet paid —
-              the bench cannot start these</span></div>
-          <div class="card-body tight" style="opacity:.62">${UI.table([
+            <span class="muted small">${UI.num(waiting.length)} order(s) ordered and not yet paid —
+              sample collection &amp; processing allowed; report printing locked until paid</span></div>
+          <div class="card-body tight">${UI.table([
           {
             label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
               (o.priority && o.priority !== 'routine'
@@ -99,9 +99,11 @@
           },
           { label: 'Tests', render: (o) => `<div class="small">${UI.esc(o.tests || '')}</div>` },
           { label: 'Ordered by', render: (o) => UI.esc(o.doctor_code || o.doctor_name || o.referral || '—') },
+          { label: 'Status', render: (o) => UI.statusBadge(o.status || 'ordered') },
           { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
-          { label: '', render: () => UI.badge('Awaiting payment', 'warn') },
+          { label: 'Payment', render: () => UI.badge('Awaiting payment', 'warn') },
         ], waiting, {})}</div></div>`;
+        UI.bindRows(heldHost, waiting, (o) => openOrder(o.id));
       };
 
       const showOrders = () => {
@@ -688,12 +690,14 @@
       size: 'wide',
       body: `
         <div class="row-between mb">
-          <div>${UI.statusBadge(o.status)}
+          <div>${UI.statusBadge(o.status || 'ordered')}
             ${o.priority && o.priority !== 'routine' ? UI.badge(o.priority.toUpperCase(), o.priority === 'stat' ? 'danger' : 'warn') : ''}
             ${UI.badge(o.uhid, 'teal')}</div>
           <span class="muted small">Ordered ${UI.dateTime(o.ordered_at)} by
             ${o.doctor_code ? `<code>${UI.esc(o.doctor_code)}</code> ` : ''}${UI.esc(o.doctor_name || '—')}</span>
         </div>
+        ${!o.released ? `<div class="alert warn"><b>Awaiting payment at the cash counter</b> —
+          sample collection and result entry are allowed, but the report cannot be verified, printed, or given to the patient until paid.</div>` : ''}
         ${o.clinical_notes ? `<div class="alert info"><b>Clinical notes:</b> ${UI.esc(o.clinical_notes)}</div>` : ''}
         ${o.samples.length ? `<div class="alert ok"><b>Sample:</b> <code>${UI.esc(o.samples[0].barcode)}</code>
           collected ${UI.esc(UI.dateTime(o.samples[0].collected_at))}</div>` : ''}
@@ -704,14 +708,28 @@
         ${imaging}`,
       footer: `<button class="btn ghost" data-act="__close">Close</button>
         <button class="btn ghost" data-act="requisition">Print the order</button>
-        ${['result_entered', 'verified', 'reported'].includes(o.status) ? '<button class="btn ghost" data-act="print">Print report</button>' : ''}
-        ${canEdit && o.status === 'ordered' ? '<button class="btn teal" data-act="collect">Collect sample</button>' : ''}
+        ${['result_entered', 'verified', 'reported'].includes(o.status)
+          ? (o.released
+            ? '<button class="btn ghost" data-act="print">Print report</button>'
+            : '<button class="btn ghost" disabled title="Payment required at the cash counter before printing or handing over the report">Print report (unpaid)</button>')
+          : ''}
+        ${canEdit && (!o.status || o.status === 'ordered') ? '<button class="btn teal" data-act="collect">Collect sample</button>' : ''}
         ${canEdit && o.status === 'sample_collected' ? '<button class="btn teal" data-act="start">Start processing</button>' : ''}
         ${canEdit && ['in_process', 'sample_collected', 'result_entered'].includes(o.status) ? '<button class="btn" data-act="save">Save results</button>' : ''}
-        ${APP.can(['lab', 'doctor']) && o.status === 'result_entered' ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>' : ''}`,
+        ${APP.can(['lab', 'doctor']) && o.status === 'result_entered'
+          ? (o.released
+            ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>'
+            : '<button class="btn ok" disabled title="Payment required at the cash counter before verifying and releasing the report">Verify &amp; release (unpaid)</button>')
+          : ''}`,
 
       async onAction(act, modal) {
-        if (act === 'print') return printReport(o);
+        if (act === 'print') {
+          if (!o.released) {
+            UI.warn('Payment is required at the cash counter before printing or giving the report to the patient.');
+            return 'keep';
+          }
+          return printReport(o);
+        }
         if (act === 'requisition') { printRequisition(o); return 'keep'; }
         if (act === 'collect') {
           const r = await API.post(`/api/lab/orders/${id}/collect`, { sampleType: 'blood' });
@@ -739,6 +757,10 @@
           await API.post(`/api/lab/orders/${id}/results`, { results });
           UI.ok(`${results.length} result(s) saved.`);
         } else if (act === 'verify') {
+          if (!o.released) {
+            UI.warn('Payment is required at the cash counter before verifying and releasing the report.');
+            return 'keep';
+          }
           const r = await API.post(`/api/lab/orders/${id}/verify`);
           UI.ok('Report verified and released — the patient has been notified on WhatsApp.');
           if (r.criticalResults.length) {
@@ -844,6 +866,11 @@
    * and on to a pharmacist.)
    */
   async function printReport(order, windowRef = null) {
+    if (order && order.released === false) {
+      UI.err(`${order.order_no || 'This order'} has not been paid for yet — settle at the cash counter before printing the report.`);
+      if (windowRef) windowRef.close();
+      return;
+    }
     /*
      * The window is claimed before the report is fetched — a browser only
      * allows a popup while it can still see the click that asked for it, and

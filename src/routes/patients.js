@@ -8,6 +8,7 @@ const { generate } = require('../lib/ids');
 const audit = require('../lib/audit');
 
 const vitalsService = require('../services/vitals');
+const referrals = require('../services/referrals');
 
 const router = express.Router();
 const deskRoles = requireRole('reception', 'nurse', 'doctor', 'counselor', 'cashier', 'lab', 'pharmacy', 'ward');
@@ -451,6 +452,7 @@ router.get('/:id', deskRoles, wrap((req, res) => {
   patient.prescriptions = db.prepare(
     'SELECT * FROM prescriptions WHERE patient_id = ? ORDER BY id DESC'
   ).all(id);
+  patient.referrals = referrals.forPatient(id);
   /*
    * Diagnostics, for the life of the file.
    *

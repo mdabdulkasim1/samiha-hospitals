@@ -41,6 +41,7 @@ CREATE TABLE `appointments` (
   `doctor_id` INT NULL,
   `department_id` INT NULL,
   `scheduled_at` DATETIME NULL,
+  `has_time` TINYINT(1) NOT NULL DEFAULT 1,
   `slot_minutes` INT NULL,
   `token_no` INT NULL,
   `visit_kind` VARCHAR(255) NULL,
@@ -1086,6 +1087,25 @@ CREATE TABLE `preauths` (
   `created_at` DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+DROP TABLE IF EXISTS `external_referrals`;
+CREATE TABLE `external_referrals` (
+  `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `patient_id` INT NOT NULL,
+  `visit_id` INT NULL,
+  `consultation_id` INT NULL,
+  `sheet_id` INT NULL,
+  `doctor_id` INT NULL,
+  `modality` VARCHAR(64) NOT NULL DEFAULT 'MRI',
+  `test_name` VARCHAR(255) NOT NULL,
+  `facility_name` VARCHAR(255) NOT NULL,
+  `priority` VARCHAR(32) NOT NULL DEFAULT 'routine',
+  `clinical_notes` TEXT NULL,
+  `facility_contact` VARCHAR(255) NULL,
+  `referred_on` VARCHAR(20) NULL,
+  `sort_order` INT NOT NULL DEFAULT 0,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `prescription_diagnoses`;
 CREATE TABLE `prescription_diagnoses` (
   `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1506,6 +1526,10 @@ CREATE INDEX `idx_payroll` ON `payroll_lines` (`period`);
 CREATE INDEX `idx_preauth_patient` ON `preauths` (`patient_id`);
 CREATE INDEX `idx_preauth_status` ON `preauths` (`status`);
 CREATE INDEX `idx_rx_dx_sheet` ON `prescription_diagnoses` (`sheet_id`, `sort_order`);
+CREATE INDEX `idx_ext_ref_patient` ON `external_referrals` (`patient_id`);
+CREATE INDEX `idx_ext_ref_consult` ON `external_referrals` (`consultation_id`);
+CREATE INDEX `idx_ext_ref_sheet` ON `external_referrals` (`sheet_id`);
+CREATE INDEX `idx_ext_ref_visit` ON `external_referrals` (`visit_id`);
 CREATE INDEX `idx_rx_sheet_doctor` ON `prescription_sheets` (`doctor_id`, `created_at`);
 CREATE INDEX `idx_rx_sheet_patient` ON `prescription_sheets` (`patient_id`);
 CREATE INDEX `idx_rx_visit` ON `prescriptions` (`visit_id`);

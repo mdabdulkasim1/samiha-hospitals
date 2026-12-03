@@ -251,11 +251,13 @@ test('full OPD journey: arrive → check-in → fee → vitals → consult → p
     assert.strictEqual(resultsPage.body.labOrders.length, 1);
     assert.ok(resultsPage.body.timeline.length >= 4);
 
-    // ---- the cash counter, before the bench ------------------------------
-    // The doctor ordered the tests and named no price. The cashier prices them
-    // and takes the money; only a settled bill lets the lab start.
-    const barred = await api('POST', `/api/lab/orders/${orderId}/collect`, { sampleType: 'blood' }, 'lab');
-    assert.strictEqual(barred.status, 409, 'an unpaid order is not the bench\'s to start');
+    // ---- sample collection before payment; report verification/print gated ----
+    const unpaidCollect = await api('POST', `/api/lab/orders/${orderId}/collect`, { sampleType: 'blood' }, 'lab');
+    assert.strictEqual(unpaidCollect.status, 200, 'sample collection allowed before payment');
+    assert.ok(unpaidCollect.body.barcode);
+
+    const unpaidVerify = await api('POST', `/api/lab/orders/${orderId}/verify`, {}, 'lab');
+    assert.strictEqual(unpaidVerify.status, 409, 'report verification blocked until paid or waived');
 
     const dxQueue = (await api('GET', '/api/billing/diagnostics/pending', undefined, 'cashier')).body;
     const dxOrder = dxQueue.rows.find((r) => r.id === orderId);
@@ -279,10 +281,6 @@ test('full OPD journey: arrive → check-in → fee → vitals → consult → p
     assert.strictEqual(waived.body.billing_status, 'waived');
 
     // ---- lab processing --------------------------------------------------
-    const collect = await api('POST', `/api/lab/orders/${orderId}/collect`, { sampleType: 'blood' }, 'lab');
-    assert.strictEqual(collect.status, 200, JSON.stringify(collect.body));
-    assert.ok(collect.body.barcode);
-
     await api('POST', `/api/lab/orders/${orderId}/start`, {}, 'lab');
     const items = (await api('GET', `/api/lab/orders/${orderId}`, undefined, 'lab')).body.items;
 

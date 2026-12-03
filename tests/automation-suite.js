@@ -675,14 +675,37 @@ async function run() {
       assert.strictEqual(res.body.released_at, null, 'Unreleased until paid');
     });
 
-    await step('TC-LAB-002: Diagnostic Gate: Unpaid Test Sample Collection MUST FAIL (409 Conflict)', async () => {
-      const res = await api('POST', `/api/lab/orders/${testLabOrderId}/collect`, {
+    await step('TC-LAB-002: Unpaid Sample Collection Allowed; Verify & Report Print Blocked (409 Conflict)', async () => {
+      const collectRes = await api('POST', `/api/lab/orders/${testLabOrderId}/collect`, {
         sampleType: 'blood',
       }, 'lab');
+      assert.strictEqual(collectRes.status, 200, 'Sample collection must be allowed before payment: ' + JSON.stringify(collectRes.body));
+      assert.ok(collectRes.body.barcode, 'Barcode must be returned');
+      assert.strictEqual(collectRes.body.order.status, 'sample_collected');
 
-      assert.strictEqual(res.status, 409, 'Must reject collection for unreleased lab order');
-      assert.ok(res.body.error && res.body.error.includes('has not been paid for yet'));
-      recordDbCheck('Gate Enforced: Sample draw rejected (HTTP 409) because lab order released_at is NULL (bill unpaid)');
+      const [items] = await sql.query(
+        'SELECT id FROM lab_order_items WHERE order_id = ? AND id NOT IN (SELECT COALESCE(parent_item_id, 0) FROM lab_order_items WHERE order_id = ?)',
+        [testLabOrderId, testLabOrderId]
+      );
+      assert.ok(items.length > 0);
+      const results = items.map(it => ({
+        itemId: it.id,
+        value: '13.5',
+        notes: 'Normal adult range',
+      }));
+      const resEntry = await api('POST', `/api/lab/orders/${testLabOrderId}/results`, { results }, 'lab');
+      assert.strictEqual(resEntry.status, 200);
+
+      const verifyBlocked = await api('POST', `/api/lab/orders/${testLabOrderId}/verify`, {
+        notes: 'Attempt before payment',
+      }, 'doctor');
+      assert.strictEqual(verifyBlocked.status, 409, 'Must reject verification for unpaid lab order');
+      assert.ok(verifyBlocked.body.error && verifyBlocked.body.error.includes('has not been paid for yet'));
+
+      const reportBlocked = await api('GET', `/api/lab/orders/${testLabOrderId}/report`, undefined, 'lab');
+      assert.strictEqual(reportBlocked.status, 409, 'Must reject report print for unpaid lab order');
+      assert.ok(reportBlocked.body.error && reportBlocked.body.error.includes('has not been paid for yet'));
+      recordDbCheck('Gate Enforced: Sample draw & results allowed unpaid; verify/report print rejected (HTTP 409) until paid');
     });
 
     await step('TC-LAB-003: Cashier Releases Diagnostic Order', async () => {
@@ -695,40 +718,16 @@ async function run() {
       recordDbCheck(`Verified cashier settlement stamped released_at timestamp in table lab_orders for order ${testLabOrderId}`);
     });
 
-    await step('TC-LAB-004: Sample Collection & Barcode Tube Generation', async () => {
-      const res = await api('POST', `/api/lab/orders/${testLabOrderId}/collect`, {
-        sampleType: 'blood',
-      }, 'lab');
-
-      assert.strictEqual(res.status, 200, 'Collect sample failed: ' + JSON.stringify(res.body));
-      assert.ok(res.body.barcode, 'Barcode must be returned');
-      assert.strictEqual(res.body.order.status, 'sample_collected');
-    });
-
-    await step('TC-LAB-005: Result Entry & Pathologist Verification', async () => {
-      // Get all leaf test item ids
-      const [items] = await sql.query(
-        'SELECT id FROM lab_order_items WHERE order_id = ? AND id NOT IN (SELECT COALESCE(parent_item_id, 0) FROM lab_order_items WHERE order_id = ?)',
-        [testLabOrderId, testLabOrderId]
-      );
-      assert.ok(items.length > 0);
-
-      const results = items.map(it => ({
-        itemId: it.id,
-        value: '13.5',
-        notes: 'Normal adult range',
-      }));
-
-      const resEntry = await api('POST', `/api/lab/orders/${testLabOrderId}/results`, { results }, 'lab');
-      assert.strictEqual(resEntry.status, 200);
-
-      // Verification by Pathologist / Doctor
+    await step('TC-LAB-004: Pathologist Verification & Printable Report After Payment', async () => {
       const verifyRes = await api('POST', `/api/lab/orders/${testLabOrderId}/verify`, {
         notes: 'Results verified by Duty Pathologist',
       }, 'doctor');
       assert.strictEqual(verifyRes.status, 200);
       assert.strictEqual(verifyRes.body.ok, true);
       assert.strictEqual(verifyRes.body.order.status, 'reported');
+
+      const reportOk = await api('GET', `/api/lab/orders/${testLabOrderId}/report`, undefined, 'lab');
+      assert.strictEqual(reportOk.status, 200, 'Report must be printable once released');
       recordDbCheck(`Verified lab test values recorded and order status updated to "reported" in table lab_orders`);
     });
 
