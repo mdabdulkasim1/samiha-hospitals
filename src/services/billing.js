@@ -88,15 +88,47 @@ function recalc(invoiceId) {
     catch (err) { console.error('[billing] could not raise the lab order:', err.message); }
 
     /*
+     * When an OPD bill that includes a consultation charge is settled before
+     * vitals/consultation (e.g. via Billing → Assemble bill → Pay instead of
+     * the Patient Queue's Consultation fee button), mark consultation_fee_paid
+     * and move the visit to checked_in so the Nurse Station sees the patient.
+     */
+    if (inv.visit_id && inv.kind !== 'pharmacy') {
+      const visit = db.prepare('SELECT * FROM visits WHERE id = ?').get(inv.visit_id);
+      const hasConsultItem = items.some(
+        (it) => it.ref_type === 'consultation' || /consult/i.test(String(it.description || ''))
+      );
+      if (visit && !['checked_out', 'cancelled'].includes(visit.status) && hasConsultItem) {
+        const hasEvent = db.prepare(
+          "SELECT 1 FROM visit_events WHERE visit_id = ? AND stage = 'consultation_fee_paid' LIMIT 1"
+        ).get(visit.id);
+        if (!hasEvent) {
+          db.prepare(
+            "INSERT INTO visit_events (visit_id, stage, detail, actor_id) VALUES (?, 'consultation_fee_paid', ?, ?)"
+          ).run(visit.id, `Invoice ${inv.invoice_no} settled`, inv.created_by || null);
+        }
+        if (!visit.vitals_at && !visit.consult_start_at && ['waiting_room', 'billing_pending'].includes(visit.status)) {
+          db.prepare(
+            `UPDATE visits
+                SET status = 'checked_in',
+                    checked_in_at = COALESCE(checked_in_at, datetime('now'))
+              WHERE id = ?`
+          ).run(visit.id);
+        }
+      }
+    }
+
+    /*
      * And the patient walks from the counter to the bench. Only forward, and
-     * only from the two lanes that sit before the lab — settling a bill weeks
-     * later must not drag a finished visit back onto the board.
+     * only after the consultation has started (or vitals were done) — settling
+     * a bill before vitals must not skip the nurse station.
      */
     if (released) {
       db.prepare(
         `UPDATE visits SET status = 'labs_pending'
           WHERE id = (SELECT visit_id FROM invoices WHERE id = ?)
-            AND status IN ('with_provider', 'billing_pending')`
+            AND status IN ('with_provider', 'billing_pending')
+            AND (consult_start_at IS NOT NULL OR vitals_at IS NOT NULL OR status = 'with_provider')`
       ).run(invoiceId);
     }
   }
@@ -106,8 +138,8 @@ function recalc(invoiceId) {
 
 function createInvoice({ patientId, visitId = null, admissionId = null, kind = 'opd', createdBy = null, notes = null }) {
   const info = db.prepare(
-    `INSERT INTO invoices (invoice_no, patient_id, visit_id, admission_id, kind, created_by, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO invoices (invoice_no, patient_id, visit_id, admission_id, kind, status, created_by, notes)
+     VALUES (?, ?, ?, ?, ?, 'unpaid', ?, ?)`
   ).run(generate('invoice'), patientId, visitId, admissionId, kind, createdBy, notes);
   return db.prepare('SELECT * FROM invoices WHERE id = ?').get(info.lastInsertRowid);
 }

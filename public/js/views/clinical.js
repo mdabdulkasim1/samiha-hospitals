@@ -146,7 +146,8 @@
             <div id="vs-results"></div>
           </div>
         </div>
-        <div id="vs-queue"></div>`;
+        <div id="vs-queue"></div>
+        ${APP.can(['nurse', 'cashier']) ? '<div id="vs-bills" class="mt"></div>' : ''}`;
 
       let t;
       const results = el.querySelector('#vs-results');
@@ -159,21 +160,75 @@
           try { rows = (await API.get('/api/patients' + API.qs({ q, limit: 8 }))).rows; }
           catch (err) { return void (results.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`); }
           results.innerHTML = rows.length ? rows.map((p) => `
-            <button type="button" class="btn ghost sm block mb" data-pt="${p.id}"
-              style="justify-content:space-between">
-              <span><b>${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}</b>
+            <div class="row-between mb" style="gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg-card,#fff)">
+              <div>
+                <b>${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}</b>
                 <span class="muted small"> ${UI.esc(p.uhid)} · ${UI.esc(p.age_years || '—')}${
-                  UI.esc((p.gender || '').charAt(0).toUpperCase())}</span></span>
-              <span class="muted small">${UI.esc(p.phone || '')}</span>
-            </button>`).join('')
+                  UI.esc((p.gender || '').charAt(0).toUpperCase())}</span>
+                ${p.phone ? `<div class="muted small">${UI.esc(p.phone)}</div>` : ''}
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn ghost sm" data-pt="${p.id}">Vitals / chart</button>
+                ${APP.can(['nurse', 'cashier']) ? `<button type="button" class="btn teal sm" data-raise-pt="${p.id}">Raise service bill</button>` : ''}
+              </div>
+            </div>`).join('')
             : '<div class="muted small">Nobody matched. Register them at the front desk first.</div>';
           results.querySelectorAll('[data-pt]').forEach((b) => b.addEventListener('click', () =>
             APP.navigate('vitals', { patientId: b.dataset.pt })));
+          results.querySelectorAll('[data-raise-pt]').forEach((b) => b.addEventListener('click', () => {
+            const patient = rows.find((r) => r.id === Number(b.dataset.raisePt));
+            if (patient) {
+              openNurseServiceBill({
+                patient,
+                onRaised: () => APP.reload(),
+              });
+            }
+          }));
         }, 220);
       });
 
       await pickVisit(el.querySelector('#vs-queue'), ['checked_in', 'vitals_done'],
         'Patients ready for vitals', (id) => APP.navigate('vitals', { visitId: id }));
+
+      const billsHost = el.querySelector('#vs-bills');
+      if (billsHost) {
+        try {
+          const nb = await API.get('/api/billing/nurse-bills?limit=50');
+          const rows = nb.rows || [];
+          billsHost.innerHTML = `
+            <div class="card">
+              <div class="card-head"><h3>Bills raised at Nurse Station</h3>
+                <span class="muted small">${UI.num(rows.length)} bill(s)</span></div>
+              <div class="card-body tight" id="vs-bills-table"></div>
+            </div>`;
+          const tblHost = billsHost.querySelector('#vs-bills-table');
+          tblHost.innerHTML = UI.table([
+            { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoice_no)}</code>` },
+            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid || '')}${r.visit_no ? ' · ' + UI.esc(r.visit_no) : ' · Walk-in'}</div>` },
+            { label: 'Services', render: (r) => `<div class="small">${UI.esc(r.items_summary || r.notes || '—')}</div>` },
+            { label: 'Total', num: true, render: (r) => `<b>${UI.money(r.net)}</b>` },
+            { label: 'Status', render: (r) => UI.statusBadge(r.status) },
+            { label: 'Raised', render: (r) => UI.esc(UI.ago(r.created_at)) },
+            { label: '', render: (r) => `<div class="btn-row"><button type="button" class="btn ghost sm" data-nb-view="${r.id}">View</button><button type="button" class="btn ghost sm" data-nb-print="${r.id}">Print</button></div>` },
+          ], rows, { emptyText: 'No service bills raised from Nurse Station yet.' });
+          UI.bindRows(tblHost, rows, (r) => openNurseBillView(r.id));
+          tblHost.querySelectorAll('[data-nb-view]').forEach((b) => b.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openNurseBillView(Number(b.dataset.nbView));
+          }));
+          tblHost.querySelectorAll('[data-nb-print]').forEach((b) => b.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const win = UI.openPrintWindow();
+            try {
+              const inv = await API.get(`/api/billing/invoices/${b.dataset.nbPrint}`);
+              if (APP.printInvoice) await APP.printInvoice(inv, win);
+              else { if (win) win.close(); UI.err('Print helper unavailable.'); }
+            } catch (err) { if (win) win.close(); UI.err(err.message); }
+          }));
+        } catch (err) {
+          billsHost.innerHTML = '';
+        }
+      }
     },
   });
 
@@ -187,19 +242,19 @@
    * follows the Indian cut-offs the rest of the system uses.
    */
   const VITAL_FIELDS = [
-    { name: 'bpSystolic', label: 'BP systolic', unit: 'mmHg', hint: 'under 120' },
-    { name: 'bpDiastolic', label: 'BP diastolic', unit: 'mmHg', hint: 'under 80' },
-    { name: 'pulse', label: 'Pulse', unit: 'bpm', hint: '60 – 100' },
-    { name: 'respRate', label: 'Respiratory rate', unit: '/min', hint: '12 – 20' },
-    { name: 'tempC', label: 'Temperature', unit: '°C', step: '0.1', hint: '36.1 – 37.2' },
-    { name: 'spo2', label: 'SpO₂', unit: '%', hint: '95 – 100', min: 0, max: 100 },
-    { name: 'heightCm', label: 'Height', unit: 'cm', step: '0.1', hint: 'for BMI' },
-    { name: 'weightKg', label: 'Weight', unit: 'kg', step: '0.1', hint: 'each visit' },
-    { name: 'bloodSugar', label: 'Blood sugar', unit: 'mg/dL', step: '0.1', hint: 'fasting 70 – 100' },
-    { name: 'painScore', label: 'Pain score', unit: '0–10', hint: '0 is none', min: 0, max: 10 },
+    { name: 'bpSystolic', col: 'bp_systolic', label: 'BP systolic', unit: 'mmHg', hint: 'under 120' },
+    { name: 'bpDiastolic', col: 'bp_diastolic', label: 'BP diastolic', unit: 'mmHg', hint: 'under 80' },
+    { name: 'pulse', col: 'pulse', label: 'Pulse', unit: 'bpm', hint: '60 – 100' },
+    { name: 'respRate', col: 'resp_rate', label: 'Respiratory rate', unit: '/min', hint: '12 – 20' },
+    { name: 'tempC', col: 'temp_c', label: 'Temperature', unit: '°C', step: '0.1', hint: '36.1 – 37.2' },
+    { name: 'spo2', col: 'spo2', label: 'SpO₂', unit: '%', hint: '95 – 100', min: 0, max: 100 },
+    { name: 'heightCm', col: 'height_cm', label: 'Height', unit: 'cm', step: '0.1', hint: 'for BMI' },
+    { name: 'weightKg', col: 'weight_kg', label: 'Weight', unit: 'kg', step: '0.1', hint: 'each visit' },
+    { name: 'bloodSugar', col: 'blood_sugar', label: 'Blood sugar', unit: 'mg/dL', step: '0.1', hint: 'fasting 70 – 100' },
+    { name: 'painScore', col: 'pain_score', label: 'Pain score', unit: '0–10', hint: '0 is none', min: 0, max: 10 },
   ];
 
-  const vitalsFields = (last = null) => `
+  const vitalsFields = (last = null, existing = null) => `
     <div class="grid c4">
       ${VITAL_FIELDS.map((f) => UI.field({
         name: f.name,
@@ -211,7 +266,9 @@
         hint: f.hint,
         // Height is the one reading that barely moves, so it is carried
         // forward — the counter should not have to measure it every time.
-        value: f.name === 'heightCm' && last ? (last.height_cm || '') : '',
+        value: existing
+          ? (existing[f.col] ?? '')
+          : (f.name === 'heightCm' && last ? (last.height_cm || '') : ''),
       })).join('')}
     </div>`;
 
@@ -245,24 +302,240 @@
     }
   }
 
+  async function openNurseBillView(invoiceId) {
+    let inv;
+    try { inv = await API.get(`/api/billing/invoices/${invoiceId}`); }
+    catch (err) { return void UI.err(err.message); }
+    const ptName = `${inv.first_name || ''} ${inv.last_name || ''}`.trim() || 'Patient';
+    UI.modal({
+      title: `${inv.invoice_no} — ${ptName}`,
+      size: 'wide',
+      body: `
+        <div class="row-between mb">
+          <div>${UI.statusBadge(inv.status)}
+            ${inv.uhid ? UI.badge(inv.uhid, 'teal') : ''}
+            ${inv.visit_no ? UI.badge(inv.visit_no, 'info') : UI.badge('Walk-in', 'ghost')}</div>
+          <span class="muted small">Raised ${UI.esc(UI.dateTime(inv.created_at))}</span>
+        </div>
+        ${inv.notes ? `<div class="alert info mb"><b>Note:</b> ${UI.esc(inv.notes)}</div>` : ''}
+        <div class="table-wrap"><table class="table tight">
+          <thead><tr><th>Service / Item</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>
+          <tbody>${(inv.items || []).map((it) => `
+            <tr>
+              <td><b>${UI.esc(it.description)}</b></td>
+              <td class="num">${UI.num(it.qty)}</td>
+              <td class="num">${UI.money(it.unit_price)}</td>
+              <td class="num">${UI.money(it.amount)}</td>
+            </tr>`).join('') || '<tr><td colspan="4" class="muted">No items on this bill.</td></tr>'}</tbody>
+        </table></div>
+        <div class="mt" style="max-width:260px;margin-left:auto">
+          <div class="row-between"><span>Total</span><b>${UI.money(inv.net)}</b></div>
+          <div class="row-between muted small"><span>Paid</span><span>${UI.money(inv.paid)}</span></div>
+          <div class="row-between" style="border-top:1px solid var(--line);margin-top:4px;padding-top:4px">
+            <b>Balance due</b><b>${UI.money(inv.balance)}</b>
+          </div>
+        </div>`,
+      footer: `<button type="button" class="btn ghost" data-act="__close">Close</button>
+               <button type="button" class="btn teal" data-act="print">Print bill</button>`,
+      async onAction(act) {
+        if (act === 'print') {
+          const win = UI.openPrintWindow();
+          if (APP.printInvoice) await APP.printInvoice(inv, win);
+          else { if (win) win.close(); UI.err('Print helper unavailable.'); }
+          return 'keep';
+        }
+      },
+    });
+  }
+
+  /**
+   * Raise a service bill from Nurse Station (walk-in bandage, dressing, injection,
+   * or extra nursing service on an active visit) to be settled at the cash counter.
+   */
+  function openNurseServiceBill({ patient, visitId = null, existingInvoices = [], onRaised = null }) {
+    const draft = []; // { kind, id, name, price, taxPct, qty }
+    const ptName = `${patient.first_name || patient.patient_name || ''} ${patient.last_name || ''}`.trim();
+
+    UI.modal({
+      title: `Raise service bill — ${ptName || patient.uhid}`,
+      size: 'wide',
+      body: `
+        <div class="alert info mb">
+          <b>${UI.esc(ptName)}</b>${patient.uhid ? ` · ${UI.esc(patient.uhid)}` : ''}
+          ${visitId ? ' · <span class="muted">Adding charges to this visit bill</span>'
+            : ' · <span class="muted">Walk-in service bill (patient pays at the cash counter)</span>'}
+        </div>
+        <div class="grid sidebar-right">
+          <div>
+            <div class="card">
+              <div class="card-head"><h3>Select services</h3>
+                <span class="muted small">Bandage, injection, dressing, nursing</span></div>
+              <div class="card-body" id="nsb-board">${UI.loading()}</div>
+            </div>
+            <div class="card mt">
+              <div class="card-head"><h3>Or enter custom service</h3></div>
+              <div class="card-body">
+                <div class="grid c3">
+                  ${UI.field({ name: 'customName', label: 'Service / procedure', placeholder: 'e.g. Wound bandage / IM Injection' })}
+                  ${UI.field({ name: 'customRate', label: 'Rate (₹)', type: 'number', min: '0.01', step: '0.01', placeholder: '0.00' })}
+                  ${UI.field({ name: 'customQty', label: 'Qty', type: 'number', min: '1', step: '1', value: 1 })}
+                </div>
+                <button type="button" class="btn ghost sm" id="nsb-add-custom">+ Add to bill</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-head"><h3>Bill lines</h3>
+                <button type="button" class="btn ghost sm" id="nsb-clear">Clear</button></div>
+              <div class="card-body tight" id="nsb-lines"></div>
+              <div class="card-body">
+                <div id="nsb-total"></div>
+                ${UI.field({ name: 'billNotes', label: 'Note for cash counter (optional)', placeholder: 'e.g. Dressing & tetanus injection given' })}
+              </div>
+            </div>
+          </div>
+        </div>`,
+      footer: `<button type="button" class="btn ghost" data-act="__close">Cancel</button>
+               <button type="button" class="btn teal" data-act="submit" disabled>Raise bill for cash counter</button>`,
+      onMount(modal) {
+        const submitBtn = modal.querySelector('[data-act=submit]');
+        const lineTotal = (l) => UI.round2(Number(l.price || 0) * Number(l.qty || 1));
+
+        const refresh = () => {
+          modal.querySelector('#nsb-lines').innerHTML = draft.length
+            ? `<div style="max-height:240px;overflow-y:auto"><table class="table tight">
+                <thead><tr><th>Service</th><th class="num">Rate</th><th class="num">Qty</th><th class="num">Amt</th><th></th></tr></thead>
+                <tbody>${draft.map((l, i) => `
+                  <tr>
+                    <td><b>${UI.esc(l.name)}</b></td>
+                    <td class="num"><input type="number" min="0" step="0.01" data-p="${i}" value="${l.price}" style="width:66px;text-align:right;padding:3px 5px"></td>
+                    <td class="num"><input type="number" min="1" step="1" data-q="${i}" value="${l.qty}" style="width:46px;text-align:right;padding:3px 5px"></td>
+                    <td class="num">${UI.money(lineTotal(l))}</td>
+                    <td><button type="button" class="btn ghost sm" data-rm="${i}" style="padding:2px 6px">×</button></td>
+                  </tr>`).join('')}</tbody>
+              </table></div>`
+            : '<div class="muted small" style="padding:12px">Select a service on the left or add a custom service.</div>';
+
+          const gross = UI.round2(draft.reduce((s, l) => s + lineTotal(l), 0));
+          const tax = UI.round2(draft.reduce((s, l) => s + lineTotal(l) * ((Number(l.taxPct) || 0) / 100), 0));
+          const total = UI.round2(gross + tax);
+          modal.querySelector('#nsb-total').innerHTML = `
+            ${tax ? `<div class="row-between muted small"><span>Tax</span><span>${UI.money(tax)}</span></div>` : ''}
+            <div class="row-between mb" style="font-size:16px;padding-top:4px">
+              <b>To collect at cash counter</b><b>${UI.money(total)}</b>
+            </div>`;
+
+          modal.querySelectorAll('[data-p]').forEach((inp) => inp.addEventListener('input', () => {
+            draft[Number(inp.dataset.p)].price = Math.max(Number(inp.value) || 0, 0);
+            refresh();
+          }));
+          modal.querySelectorAll('[data-q]').forEach((inp) => inp.addEventListener('input', () => {
+            draft[Number(inp.dataset.q)].qty = Math.max(Number(inp.value) || 1, 1);
+            refresh();
+          }));
+          modal.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
+            draft.splice(Number(b.dataset.rm), 1);
+            refresh();
+          }));
+
+          submitBtn.disabled = !(draft.length && draft.every((l) => Number(l.price) >= 0));
+        };
+
+        BillingTools.quickAdd(modal.querySelector('#nsb-board'), {
+          defaultGroup: 'Procedures & treatment',
+          searchable: true,
+          allowQuote: true,
+          async onAdd(item) {
+            const existing = draft.find((l) => l.id && l.kind === item.kind && l.id === item.id && Number(l.price) === Number(item.price));
+            if (existing) existing.qty += 1;
+            else draft.push({ ...item, qty: 1 });
+            refresh();
+          },
+        });
+
+        modal.querySelector('#nsb-add-custom').addEventListener('click', () => {
+          const nameEl = modal.querySelector('[name=customName]');
+          const rateEl = modal.querySelector('[name=customRate]');
+          const qtyEl = modal.querySelector('[name=customQty]');
+          const name = nameEl.value.trim();
+          const price = Number(rateEl.value);
+          const qty = Math.max(Number(qtyEl.value) || 1, 1);
+          if (!name) return UI.warn('Enter a service name.');
+          if (!Number.isFinite(price) || price <= 0) return UI.warn('Enter a valid rate greater than zero.');
+          draft.push({ kind: 'custom', id: null, name, price: Math.round(price * 100) / 100, taxPct: 0, qty });
+          nameEl.value = '';
+          rateEl.value = '';
+          qtyEl.value = 1;
+          refresh();
+        });
+
+        modal.querySelector('#nsb-clear').addEventListener('click', () => {
+          draft.length = 0;
+          refresh();
+        });
+
+        refresh();
+      },
+      async onAction(act, modal) {
+        if (act !== 'submit') return;
+        if (!draft.length) { UI.warn('Add at least one service first.'); return 'keep'; }
+        const notes = modal.querySelector('[name=billNotes]').value.trim() || undefined;
+        let inv = visitId
+          ? (existingInvoices || []).find((i) => !['cancelled', 'paid'].includes(i.status) && i.kind !== 'pharmacy')
+          : null;
+        if (!inv) {
+          inv = await API.post('/api/billing/invoices', {
+            patientId: patient.id,
+            visitId: visitId || undefined,
+            kind: 'opd',
+            notes,
+          });
+        }
+        let latest = inv;
+        for (const l of draft) {
+          latest = await API.post(`/api/billing/invoices/${inv.id}/items`, {
+            refType: l.id ? (l.kind === 'test' ? 'test' : 'service') : 'custom',
+            refId: l.id || undefined,
+            description: l.name,
+            qty: l.qty,
+            unitPrice: l.price,
+            taxPct: l.taxPct || 0,
+          });
+        }
+        UI.ok(`Bill ${latest.invoice_no} raised (${UI.money(latest.net)}) — patient can settle at the cash counter.`);
+        if (onRaised) onRaised(latest);
+      },
+    });
+  }
+
   /**
    * Vitals for somebody who is not in a queue: a blood-pressure check at the
-   * counter, a sugar reading, an observation between rounds. It writes to the
-   * patient's own chart, which is where the dated readings live anyway.
+   * counter, a sugar reading, an observation between rounds, or walk-in nursing
+   * services (bandage, dressing, injection).
    */
   async function renderWalkInVitals(el, patientId) {
     const patient = await API.get(`/api/patients/${patientId}`);
     APP.setSubtitle(`${patient.first_name} ${patient.last_name || ''} · ${patient.uhid}`);
-    APP.actions([{ id: 'back', label: '← Nurse station', onClick: () => APP.navigate('vitals') }]);
+    const actions = [{ id: 'back', label: '← Nurse station', onClick: () => APP.navigate('vitals') }];
+    if (APP.can(['nurse', 'cashier'])) {
+      actions.push({
+        id: 'raise-bill',
+        label: '+ Raise service bill',
+        kind: 'teal',
+        onClick: () => openNurseServiceBill({ patient, onRaised: () => APP.reload() }),
+      });
+    }
+    APP.actions(actions);
 
     const chart = patient.vitals || [];
     const last = chart[0] || null;
+    const walkinInvoices = patient.walkinInvoices || [];
 
     el.innerHTML = `
       ${patient.allergies ? `<div class="alert danger">⚠ <b>Allergies:</b> ${UI.esc(patient.allergies)}</div>` : ''}
-      <div class="alert info">No visit is open for this patient, so this goes onto their chart
-        as a dated reading. If they are here to see a doctor, book them in at the front desk
-        instead so the reading joins the consultation.</div>
+      <div class="alert info">No doctor visit is open for this patient. Record walk-in vitals on their chart,
+        or raise a service bill (bandage, dressing, injection) for the cash counter.</div>
 
       <div class="grid sidebar-right">
         <div class="card">
@@ -285,6 +558,20 @@
         </div>
 
         <div>
+          ${APP.can(['nurse', 'cashier']) ? `
+          <div class="card mb">
+            <div class="card-head"><h3>Walk-in services &amp; bills</h3>
+              <button type="button" class="btn teal sm" id="vs-raise-bill">+ Raise service bill</button></div>
+            <div class="card-body tight" id="vs-walkin-bills">
+              ${walkinInvoices.length ? UI.table([
+                { label: 'Bill', render: (i) => `<code>${UI.esc(i.invoice_no)}</code><div class="muted small">${UI.esc(UI.dateShort(i.created_at))}</div>` },
+                { label: 'Total', num: true, render: (i) => UI.money(i.net) },
+                { label: 'Status', render: (i) => UI.statusBadge(i.status) },
+                { label: '', render: (i) => `<div class="btn-row"><button type="button" class="btn ghost sm" data-view-inv="${i.id}">View</button><button type="button" class="btn ghost sm" data-print-inv="${i.id}">Print</button></div>` },
+              ], walkinInvoices) : '<div class="muted small" style="padding:12px">No walk-in service bills raised yet. Click <b>+ Raise service bill</b> for bandage, injection or dressing.</div>'}
+            </div>
+          </div>` : ''}
+
           ${chart.length ? `<div class="card"><div class="card-head"><h3>Previous readings</h3></div>
             <div class="card-body tight">${UI.table([
               { label: 'When', render: (v) => UI.esc(UI.dateShort(v.recorded_at)) },
@@ -299,6 +586,34 @@
               UI.empty('No readings on this chart yet.', '📋')}</div></div>`}
         </div>
       </div>`;
+
+    const raiseBtn = el.querySelector('#vs-raise-bill');
+    if (raiseBtn) {
+      raiseBtn.addEventListener('click', () => openNurseServiceBill({
+        patient,
+        onRaised: () => APP.reload(),
+      }));
+    }
+    const wiHost = el.querySelector('#vs-walkin-bills');
+    if (wiHost && walkinInvoices.length) {
+      UI.bindRows(wiHost, walkinInvoices, (i) => openNurseBillView(i.id));
+      wiHost.querySelectorAll('[data-view-inv]').forEach((b) => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNurseBillView(Number(b.dataset.viewInv));
+      }));
+    }
+    el.querySelectorAll('[data-print-inv]').forEach((b) => b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const win = UI.openPrintWindow();
+      try {
+        const inv = await API.get(`/api/billing/invoices/${b.dataset.printInv}`);
+        if (APP.printInvoice) await APP.printInvoice(inv, win);
+        else { if (win) win.close(); UI.err('Print helper unavailable.'); }
+      } catch (err) {
+        if (win) win.close();
+        UI.err(err.message);
+      }
+    }));
 
     const form = el.querySelector('#v-form');
     wireBmi(form, el.querySelector('#bmi-out'));
@@ -322,7 +637,22 @@
   async function renderVitalsForm(el, visitId) {
     const visit = await API.get(`/api/visits/${visitId}`);
     APP.setSubtitle(`${visit.patient_name} · ${visit.uhid} · token #${visit.token_no || '—'}`);
-    APP.actions([{ id: 'back', label: '← Vitals queue', onClick: () => APP.navigate('vitals') }]);
+    const actions = [{ id: 'back', label: '← Vitals queue', onClick: () => APP.navigate('vitals') }];
+    const visitInvoices = (visit.invoices || []).filter((i) => i.status !== 'cancelled' && i.kind !== 'pharmacy');
+    if (APP.can(['nurse', 'cashier'])) {
+      actions.push({
+        id: 'add-svc',
+        label: '+ Add service bill',
+        kind: 'teal',
+        onClick: () => openNurseServiceBill({
+          patient: { id: visit.patient_id, patient_name: visit.patient_name, uhid: visit.uhid },
+          visitId: visit.id,
+          existingInvoices: visitInvoices,
+          onRaised: () => APP.reload(),
+        }),
+      });
+    }
+    APP.actions(actions);
 
     const last = visit.vitals[0];
     el.innerHTML = `
@@ -344,6 +674,20 @@
         </div>
 
         <div>
+          ${APP.can(['nurse', 'cashier']) ? `
+          <div class="card mb">
+            <div class="card-head"><h3>Services &amp; bills</h3>
+              <button type="button" class="btn teal sm" id="vf-add-svc">+ Add service bill</button></div>
+            <div class="card-body tight" id="vf-bills">
+              ${visitInvoices.length ? UI.table([
+                { label: 'Bill', render: (i) => `<code>${UI.esc(i.invoice_no)}</code>` },
+                { label: 'Total', num: true, render: (i) => UI.money(i.net) },
+                { label: 'Status', render: (i) => UI.statusBadge(i.status) },
+                { label: '', render: (i) => `<div class="btn-row"><button type="button" class="btn ghost sm" data-vf-view="${i.id}">View</button><button type="button" class="btn ghost sm" data-vf-print="${i.id}">Print</button></div>` },
+              ], visitInvoices) : '<div class="muted small" style="padding:12px">No service bills raised on this visit yet.</div>'}
+            </div>
+          </div>` : ''}
+
           <div class="card"><div class="card-head"><h3>Update pharmacy details</h3></div>
             <div class="card-body">
               <div class="muted small mb">Workflow step: “Update patient pharmacy information”.</div>
@@ -387,6 +731,33 @@
       await API.patch(`/api/patients/${visit.patient_id}`, UI.formValues(e.target));
       UI.ok('Pharmacy details updated.');
     });
+
+    const vfAdd = el.querySelector('#vf-add-svc');
+    if (vfAdd) {
+      vfAdd.addEventListener('click', () => openNurseServiceBill({
+        patient: { id: visit.patient_id, patient_name: visit.patient_name, uhid: visit.uhid },
+        visitId: visit.id,
+        existingInvoices: visitInvoices,
+        onRaised: () => APP.reload(),
+      }));
+    }
+    const vfHost = el.querySelector('#vf-bills');
+    if (vfHost && visitInvoices.length) {
+      UI.bindRows(vfHost, visitInvoices, (i) => openNurseBillView(i.id));
+      vfHost.querySelectorAll('[data-vf-view]').forEach((b) => b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNurseBillView(Number(b.dataset.vfView));
+      }));
+      vfHost.querySelectorAll('[data-vf-print]').forEach((b) => b.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const win = UI.openPrintWindow();
+        try {
+          const inv = await API.get(`/api/billing/invoices/${b.dataset.vfPrint}`);
+          if (APP.printInvoice) await APP.printInvoice(inv, win);
+          else { if (win) win.close(); UI.err('Print helper unavailable.'); }
+        } catch (err) { if (win) win.close(); UI.err(err.message); }
+      }));
+    }
   }
 
   // ------------------------------------------------------------ consultation
@@ -711,20 +1082,10 @@
         </div>
 
         <div>
-          <div class="card"><div class="card-head"><h3>Vitals today</h3></div>
-            <div class="card-body">${v ? `
-              <div class="muted small mb" style="display:flex;justify-content:space-between">
-                <span>Taken ${UI.esc(UI.time(v.recorded_at))}</span>
-                ${v.purpose ? `<span class="badge ghost">${UI.esc(v.purpose)}</span>` : ''}
-              </div>
-              <dl class="kv">
-                <dt>BP</dt><dd><b>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')}</b> mmHg</dd>
-                <dt>Pulse</dt><dd>${UI.esc(v.pulse || '—')} bpm</dd>
-                <dt>Temp</dt><dd>${UI.esc(v.temp_c || '—')}${v.temp_c ? (Number(v.temp_c) > 45 ? ' °F' : ' °C') : ''}</dd>
-                <dt>SpO₂</dt><dd>${UI.esc(v.spo2 || '—')}%</dd>
-                <dt>Wt / BMI</dt><dd>${UI.esc(v.weight_kg || '—')} kg / ${UI.esc(v.bmi || '—')}</dd>
-                <dt>Sugar</dt><dd>${UI.esc(v.blood_sugar || '—')}${v.blood_sugar ? ' mg/dL' : ''}</dd>
-              </dl>` : '<div class="alert warn">No vitals recorded yet.</div>'}</div>
+          <div class="card">
+            <div class="card-head"><h3>Vitals today</h3>
+              <button type="button" class="btn ghost sm" id="edit-vitals">${v ? 'Update' : '+ Add vitals'}</button></div>
+            <div class="card-body" id="consult-vitals-body"></div>
           </div>
 
           <div class="card"><div class="card-head"><h3>Diagnostic orders</h3>
@@ -741,6 +1102,75 @@
           </div>
         </div>
       </div>`;
+
+    // ---- vitals today (add or update in place without losing unsaved notes)
+    let currentVitals = v;
+    const drawConsultVitals = () => {
+      const btn = el.querySelector('#edit-vitals');
+      const host = el.querySelector('#consult-vitals-body');
+      if (btn) btn.textContent = currentVitals ? 'Update' : '+ Add vitals';
+      if (!host) return;
+      if (!currentVitals) {
+        host.innerHTML = '<div class="alert warn">No vitals recorded yet.</div>';
+        return;
+      }
+      const cv = currentVitals;
+      host.innerHTML = `
+        <div class="muted small mb" style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap">
+          <span>Taken ${UI.esc(UI.time(cv.recorded_at))}${cv.amended_at ? ' · updated' : ''}</span>
+          ${cv.purpose ? `<span class="badge ghost">${UI.esc(cv.purpose)}</span>` : ''}
+        </div>
+        <dl class="kv">
+          <dt>BP</dt><dd><b>${UI.esc(cv.bp_systolic || '—')}/${UI.esc(cv.bp_diastolic || '—')}</b> mmHg</dd>
+          <dt>Pulse</dt><dd>${UI.esc(cv.pulse || '—')} bpm</dd>
+          ${cv.resp_rate ? `<dt>Resp rate</dt><dd>${UI.esc(cv.resp_rate)} /min</dd>` : ''}
+          <dt>Temp</dt><dd>${UI.esc(cv.temp_c || '—')}${cv.temp_c ? (Number(cv.temp_c) > 45 ? ' °F' : ' °C') : ''}</dd>
+          <dt>SpO₂</dt><dd>${UI.esc(cv.spo2 || '—')}%</dd>
+          <dt>Wt / BMI</dt><dd>${UI.esc(cv.weight_kg || '—')} kg / ${UI.esc(cv.bmi || '—')}</dd>
+          <dt>Sugar</dt><dd>${UI.esc(cv.blood_sugar || '—')}${cv.blood_sugar ? ' mg/dL' : ''}</dd>
+          ${cv.pain_score != null ? `<dt>Pain</dt><dd>${UI.esc(cv.pain_score)}/10</dd>` : ''}
+          ${cv.notes ? `<dt>Notes</dt><dd>${UI.esc(cv.notes)}</dd>` : ''}
+        </dl>`;
+    };
+    drawConsultVitals();
+
+    el.querySelector('#edit-vitals').addEventListener('click', () => {
+      const existing = currentVitals;
+      UI.modal({
+        title: `${existing ? 'Update vitals' : 'Add vitals'} — ${visit.patient_name}`,
+        size: 'wide',
+        body: `
+          <form id="cv-form">
+            ${vitalsFields(existing, existing)}
+            <div id="cv-bmi" class="mb"></div>
+            ${UI.field({ name: 'notes', label: 'Clinical notes', value: existing ? existing.notes || '' : '', placeholder: 'Observations…' })}
+          </form>`,
+        footer: `<button type="button" class="btn ghost" data-act="__close">Cancel</button>
+                 <button type="button" class="btn teal" data-act="save">${existing ? 'Update vitals' : 'Save vitals'}</button>`,
+        onMount(modal) {
+          wireBmi(modal.querySelector('#cv-form'), modal.querySelector('#cv-bmi'));
+        },
+        async onAction(act, modal) {
+          if (act !== 'save') return;
+          const form = modal.querySelector('#cv-form');
+          if (!form.reportValidity()) return 'keep';
+          const values = UI.formValues(form);
+          let res;
+          if (existing) {
+            res = await API.patch(`/api/patients/${visit.patient_id}/vitals/${existing.id}`, values);
+            UI.ok('Vitals updated.');
+          } else {
+            res = await API.post(`/api/patients/${visit.patient_id}/vitals`, { ...values, visitId: visit.id });
+            UI.ok('Vitals saved.');
+          }
+          currentVitals = res;
+          drawConsultVitals();
+          if ((res.alerts || []).some((a) => a.level === 'critical')) {
+            UI.err('Critical reading flagged in vitals.');
+          }
+        },
+      });
+    });
 
     // ---- diagnoses -------------------------------------------------------
     let diagnoses = c && c.diagnoses ? c.diagnoses.map((d) => ({ icdCode: d.icd_code, title: d.title, kind: d.kind })) : [];

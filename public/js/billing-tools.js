@@ -31,7 +31,7 @@
    * A desk keys in the same half-dozen charges all day, and hunting for each
    * one through a dropdown of a hundred was the slow part of the screen.
    */
-  async function quickAdd(host, { onAdd, note } = {}) {
+  async function quickAdd(host, { onAdd, note, defaultGroup = null, searchable = true, allowQuote = false } = {}) {
     let groups;
     try { groups = await loadCatalogue(); }
     catch (err) { host.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`; return; }
@@ -41,14 +41,24 @@
       return;
     }
 
-    let open = groups[0].group;
+    let open = (defaultGroup && groups.some((g) => g.group === defaultGroup)) ? defaultGroup : groups[0].group;
+    let query = '';
 
     const paint = () => {
+      const q = query.trim().toLowerCase();
       const group = groups.find((g) => g.group === open) || groups[0];
+      const shownItems = q
+        ? groups.flatMap((g) => g.items.filter((i) =>
+            `${i.name} ${i.code || ''} ${g.group || ''}`.toLowerCase().includes(q)))
+        : group.items;
+      const sorted = [...shownItems].sort((a, b) => Number(Boolean(b.priced)) - Number(Boolean(a.priced)));
+
       host.innerHTML = `
         ${note ? `<div class="muted small mb">${note}</div>` : ''}
+        ${searchable ? `<div class="search-row mb"><input type="search" class="qa-q" value="${UI.esc(query)}"
+          placeholder="Search service, injection, dressing, bandage…" autocomplete="off"></div>` : ''}
         <div class="chip-row mb">
-          ${groups.map((g) => `<button type="button" class="chip${g.group === open ? ' on' : ''}"
+          ${groups.map((g) => `<button type="button" class="chip${!q && g.group === open ? ' on' : ''}"
             data-group="${UI.esc(g.group)}">${UI.esc(g.group)}
             <span class="chip-n">${UI.num(g.items.length)}</span></button>`).join('')}
         </div>
@@ -62,16 +72,27 @@
               were asked for exists and why they cannot charge for it — but
               they sit at the end, greyed, and say so.
             */''}
-          ${[...group.items].sort((a, b) => Number(Boolean(b.priced)) - Number(Boolean(a.priced)))
-    .map((i) => `<button type="button" class="item-btn${i.priced ? '' : ' unpriced'}"
+          ${sorted.length ? sorted.map((i) => `<button type="button" class="item-btn${i.priced ? '' : ' unpriced'}"
               data-kind="${i.kind}" data-id="${i.id}" data-priced="${i.priced ? 1 : 0}"
               data-name="${UI.esc(i.name)}" data-price="${i.price || 0}" data-tax="${i.tax_pct || 0}">
             <span class="item-name">${UI.esc(i.name)}</span>
-            <span class="item-rate">${i.priced ? UI.money(i.price) : 'no rate set'}</span>
-          </button>`).join('')}
+            <span class="item-rate">${i.priced ? UI.money(i.price) : (allowQuote ? 'enter rate' : 'no rate set')}</span>
+          </button>`).join('') : '<div class="muted small">No service matched that search.</div>'}
         </div>`;
 
+      const qInput = host.querySelector('.qa-q');
+      if (qInput) {
+        qInput.addEventListener('input', () => {
+          const caret = qInput.selectionStart;
+          query = qInput.value;
+          paint();
+          const next = host.querySelector('.qa-q');
+          if (next) { next.focus(); next.setSelectionRange(caret, caret); }
+        });
+      }
+
       host.querySelectorAll('[data-group]').forEach((b) => b.addEventListener('click', () => {
+        query = '';
         open = b.dataset.group;
         paint();
       }));
@@ -92,7 +113,16 @@
          * whether it happens to be more than nothing.
          */
         if (b.dataset.priced !== '1') {
-          return UI.warn(`${item.name} has no rate set. Set one under Services & Rates first.`);
+          if (!allowQuote) {
+            return UI.warn(`${item.name} has no rate set. Set one under Services & Rates first.`);
+          }
+          const raw = window.prompt(`Enter rate (₹) for "${item.name}":`);
+          if (raw === null) return;
+          const quoted = Number(raw);
+          if (!Number.isFinite(quoted) || quoted <= 0) {
+            return UI.warn('Enter a valid amount greater than zero.');
+          }
+          item.price = Math.round(quoted * 100) / 100;
         }
         /*
          * Held down only while the charge is being put on the bill, so a slow

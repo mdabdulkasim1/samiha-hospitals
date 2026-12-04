@@ -61,8 +61,15 @@ const STAGES = ['waiting_room', 'checked_in', 'vitals_done', 'with_provider',
  * question is simply whether it happened.
  */
 function consultationPaid(visitId) {
-  return Boolean(db.prepare(
+  if (db.prepare(
     "SELECT 1 FROM visit_events WHERE visit_id = ? AND stage = 'consultation_fee_paid' LIMIT 1"
+  ).get(visitId)) return true;
+  return Boolean(db.prepare(
+    `SELECT 1 FROM invoices i
+       JOIN invoice_items ii ON ii.invoice_id = i.id
+      WHERE i.visit_id = ? AND i.status = 'paid' AND i.kind != 'pharmacy'
+        AND (ii.ref_type = 'consultation' OR LOWER(ii.description) LIKE '%consult%')
+      LIMIT 1`
   ).get(visitId));
 }
 
@@ -103,8 +110,12 @@ router.get('/board', clinicalRoles, wrap((req, res) => {
             (SELECT fs.status FROM financial_screenings fs WHERE fs.visit_id = v.id ORDER BY fs.id DESC LIMIT 1) AS screening_status,
             -- Which side of the first counter they are on: the board shows the
             -- patient waiting to pay apart from the one waiting for the nurse.
-            EXISTS (SELECT 1 FROM visit_events ve
-                     WHERE ve.visit_id = v.id AND ve.stage = 'consultation_fee_paid') AS consultation_paid
+            (EXISTS (SELECT 1 FROM visit_events ve
+                      WHERE ve.visit_id = v.id AND ve.stage = 'consultation_fee_paid')
+             OR EXISTS (SELECT 1 FROM invoices i
+                          JOIN invoice_items ii ON ii.invoice_id = i.id
+                         WHERE i.visit_id = v.id AND i.status = 'paid' AND i.kind != 'pharmacy'
+                           AND (ii.ref_type = 'consultation' OR LOWER(ii.description) LIKE '%consult%'))) AS consultation_paid
        FROM visits v
        JOIN patients p ON p.id = v.patient_id
        LEFT JOIN users u ON u.id = v.doctor_id
@@ -797,7 +808,11 @@ router.post('/:id/prepare-bill', requireRole('cashier'), wrap((req, res) => {
   }
 
   db.prepare("UPDATE visits SET billing_at = datetime('now') WHERE id = ?").run(id);
-  advance(id, 'billing_pending');
+  // Only move to check-out billing once the patient has seen the doctor (or had vitals);
+  // preparing a pre-payment bill on arrival must not jump past the nurse station.
+  if (visit.consult_start_at || ['vitals_done', 'with_provider'].includes(visit.status)) {
+    advance(id, 'billing_pending');
+  }
   recordEvent(id, 'bill_prepared', `Invoice ${invoice.invoice_no}`, req.user.id);
   audit.log(req, 'prepare_bill', 'invoice', invoice.id, { visitId: id });
 

@@ -775,6 +775,12 @@ code,
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
 }
 
+.modal .item-grid {
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
 .item-btn {
   font: inherit;
   cursor: pointer;

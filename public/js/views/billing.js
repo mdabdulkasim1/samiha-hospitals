@@ -49,7 +49,8 @@
           <button data-tab="raise">Raise a bill</button>
           ${APP.can(['cashier']) ? `<button data-tab="diagnostics">Tests to price${
             diagnostics.count ? ` <span class="pill">${UI.num(diagnostics.count)}</span>` : ''}</button>` : ''}
-          <button data-tab="invoices">Invoices</button>
+          <button data-tab="invoices">Invoices${
+            invoices.totals && invoices.totals.unpaidCount ? ` <span class="pill">${UI.num(invoices.totals.unpaidCount)}</span>` : ''}</button>
           <button data-tab="plans">Payment plans</button>
         </div>
         <div id="b-body"></div>`;
@@ -102,9 +103,12 @@
             { label: '', render: (r) => (r.visit_id
               ? `<button class="btn sm" data-visit="${r.visit_id}">${
                   r.state === 'to_collect' ? 'Collect' : 'Open'}</button>`
-              : (r.patient_id
-                ? `<button class="btn ghost sm" data-bill-for="${r.patient_id}">Raise bill</button>`
-                : '')) },
+              : (r.invoice_id
+                ? `<button class="btn sm" data-invoice="${r.invoice_id}">${
+                    r.state === 'to_collect' ? 'Collect' : 'Open'}</button>`
+                : (r.patient_id
+                  ? `<button class="btn ghost sm" data-bill-for="${r.patient_id}">Raise bill</button>`
+                  : ''))) },
           ], pending.rows, {
             emptyText: 'Nobody is booked and nobody has walked in today.',
             exportName: 'billing-pending',
@@ -114,6 +118,8 @@
             host.addEventListener('click', (e) => {
               const v = e.target.closest('[data-visit]');
               if (v) { APP.navigate('billing', { visitId: v.dataset.visit }); return; }
+              const invBtn = e.target.closest('[data-invoice]');
+              if (invBtn) { APP.navigate('billing', { invoiceId: invBtn.dataset.invoice }); return; }
               const bf = e.target.closest('[data-bill-for]');
               if (bf) startBill(Number(bf.dataset.billFor));
             });
@@ -1251,6 +1257,7 @@
     });
   }
   APP.deliverInvoice = deliverInvoice;
+  APP.printInvoice = printInvoice;
 
   // ---------------------------------------------------------- printable docs
   /**

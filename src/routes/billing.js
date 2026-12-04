@@ -26,7 +26,30 @@ const router = express.Router();
  * being chosen is a thumb on that scale.
  */
 const cashRoles = requireRole('cashier');
+const raiseRoles = requireRole('cashier', 'nurse');
+const billReadRoles = requireRole('cashier', 'counselor', 'ward', 'nurse');
 const viewRoles = requireRole('cashier', 'counselor', 'ward');
+
+router.get('/nurse-bills', raiseRoles, wrap((req, res) => {
+  const { limit, offset, page } = paging(req.query, 50);
+  const rows = db.prepare(
+    `SELECT i.id, i.invoice_no, i.patient_id, i.visit_id, i.kind, i.status,
+            i.gross, i.net, i.paid, i.balance, i.notes, i.created_at,
+            p.uhid, (p.first_name || ' ' || COALESCE(p.last_name, '')) AS patient_name, p.phone,
+            v.visit_no, u.name AS created_by_name, u.role AS created_by_role,
+            (SELECT GROUP_CONCAT(ii.description, ', ')
+               FROM invoice_items ii WHERE ii.invoice_id = i.id) AS items_summary
+       FROM invoices i
+       JOIN patients p ON p.id = i.patient_id
+       LEFT JOIN visits v ON v.id = i.visit_id
+       LEFT JOIN users u ON u.id = i.created_by
+      WHERE i.status != 'cancelled'
+        AND i.kind != 'pharmacy'
+        AND (u.role = 'nurse' OR i.created_by = ?)
+      ORDER BY i.id DESC LIMIT ? OFFSET ?`
+  ).all(req.user.id, limit, offset);
+  res.json({ rows, page, limit });
+}));
 
 router.get('/invoices', viewRoles, wrap((req, res) => {
   const status = str(req.query.status);
@@ -42,7 +65,8 @@ router.get('/invoices', viewRoles, wrap((req, res) => {
   ).all(status, status, patientId, patientId, limit, offset);
   const totals = db.prepare(
     `SELECT COALESCE(SUM(net),0) AS billed, COALESCE(SUM(paid),0) AS collected,
-            COALESCE(SUM(CASE WHEN status IN ('unpaid','partial') THEN balance ELSE 0 END),0) AS outstanding
+            COALESCE(SUM(CASE WHEN status IN ('unpaid','partial') THEN balance ELSE 0 END),0) AS outstanding,
+            COALESCE(SUM(CASE WHEN status IN ('unpaid','partial') THEN 1 ELSE 0 END),0) AS unpaidCount
        FROM invoices WHERE status != 'cancelled'`
   ).get();
   res.json({ rows, totals, page, limit });
@@ -85,17 +109,25 @@ router.get('/pending', deskRoles, wrap((req, res) => {
                 WHERE (v.appointment_id = a.id
                        OR (v.patient_id = a.patient_id AND date(v.arrived_at) = ?))
                   AND v.status != 'cancelled'
-                ORDER BY v.id DESC LIMIT 1) AS visit_id
+                ORDER BY v.id DESC LIMIT 1) AS visit_id,
+              NULL AS standalone_invoice_id
          FROM appointments a
         WHERE date(a.scheduled_at) = ? AND a.status != 'cancelled'
        UNION ALL
        -- ...and everyone who simply walked in.
-       SELECT NULL, v.patient_id, v.arrived_at, NULL, v.doctor_id, NULL, NULL, v.id
+       SELECT NULL, v.patient_id, v.arrived_at, NULL, v.doctor_id, NULL, NULL, v.id, NULL
          FROM visits v
         WHERE date(v.arrived_at) = ? AND v.status != 'cancelled'
           AND (v.appointment_id IS NULL OR NOT EXISTS (
                 SELECT 1 FROM appointments a2
                  WHERE a2.id = v.appointment_id AND date(a2.scheduled_at) = ?))
+       UNION ALL
+       -- ...and standalone walk-in bills raised without a visit (e.g. nurse dressing/injection).
+       SELECT NULL, i.patient_id, i.created_at, NULL, NULL, NULL, NULL, NULL, i.id
+         FROM invoices i
+        WHERE i.visit_id IS NULL AND i.admission_id IS NULL
+          AND i.kind != 'pharmacy' AND i.status != 'cancelled'
+          AND date(i.created_at) = ?
      )
      SELECT day.appointment_id, day.visit_id, day.at, day.appt_status,
             COALESCE(TRIM(p.first_name || ' ' || COALESCE(p.last_name, '')), day.guest_name) AS patient_name,
@@ -110,13 +142,13 @@ router.get('/pending', deskRoles, wrap((req, res) => {
        LEFT JOIN visits v ON v.id = day.visit_id
        -- The hospital bill, never the pharmacy's: the pharmacy collects at its
        -- own counter, so its bill is not what this desk is waiting on.
-       LEFT JOIN invoices i ON i.id = (
+       LEFT JOIN invoices i ON i.id = COALESCE(day.standalone_invoice_id, (
          SELECT i2.id FROM invoices i2
           WHERE i2.visit_id = day.visit_id AND i2.status != 'cancelled'
             AND i2.kind != 'pharmacy'
-          ORDER BY i2.id DESC LIMIT 1)
+          ORDER BY i2.id DESC LIMIT 1))
       ORDER BY day.at`
-  ).all(date, date, date, date);
+  ).all(date, date, date, date, date);
 
   for (const r of rows) {
     if (r.invoice_id && r.balance > 0.009) r.state = 'to_collect';
@@ -329,7 +361,7 @@ router.post('/tariff/reprice', requireRole('admin'), wrap((req, res) => {
   res.json(done);
 }));
 
-router.get('/invoices/:id', viewRoles, wrap((req, res) => {
+router.get('/invoices/:id', billReadRoles, wrap((req, res) => {
   const inv = billing.fullInvoice(int(req.params.id));
   if (!inv) throw notFound('Invoice not found');
   res.json(inv);
@@ -344,7 +376,7 @@ router.get('/invoices/:id', viewRoles, wrap((req, res) => {
  * when the clinic has not set a collection account — a QR pointing nowhere is
  * worse on a bill than no QR at all.
  */
-router.get('/invoices/:id/upi', viewRoles, wrap((req, res) => {
+router.get('/invoices/:id/upi', billReadRoles, wrap((req, res) => {
   const inv = billing.fullInvoice(int(req.params.id));
   if (!inv) throw notFound('Invoice not found');
 
@@ -375,7 +407,7 @@ router.get('/invoices/:id/upi', viewRoles, wrap((req, res) => {
  */
 
 /** The bill as a PDF — the identical document that would have been sent. */
-router.get('/invoices/:id/pdf', viewRoles, wrap((req, res) => {
+router.get('/invoices/:id/pdf', billReadRoles, wrap((req, res) => {
   const doc = billShare.build('invoice', int(req.params.id));
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${doc.filename}"`);
@@ -419,7 +451,7 @@ router.get('/invoices/:id/shares', viewRoles, wrap((req, res) => {
   res.json(billShare.history('invoice', int(req.params.id)));
 }));
 
-router.post('/invoices', cashRoles, wrap((req, res) => {
+router.post('/invoices', raiseRoles, wrap((req, res) => {
   required(req.body, ['patientId']);
   const inv = billing.createInvoice({
     patientId: int(req.body.patientId), visitId: int(req.body.visitId) || null,
@@ -430,7 +462,7 @@ router.post('/invoices', cashRoles, wrap((req, res) => {
   res.status(201).json(billing.fullInvoice(inv.id));
 }));
 
-router.post('/invoices/:id/items', cashRoles, wrap((req, res) => {
+router.post('/invoices/:id/items', raiseRoles, wrap((req, res) => {
   const id = int(req.params.id);
   const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(id);
   if (!inv) throw notFound('Invoice not found');

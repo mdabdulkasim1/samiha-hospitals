@@ -453,6 +453,13 @@ router.get('/:id', deskRoles, wrap((req, res) => {
     'SELECT * FROM prescriptions WHERE patient_id = ? ORDER BY id DESC'
   ).all(id);
   patient.referrals = referrals.forPatient(id);
+  patient.walkinInvoices = db.prepare(
+    `SELECT id, invoice_no, status, net, paid, balance, notes, created_at
+       FROM invoices
+      WHERE patient_id = ? AND visit_id IS NULL AND admission_id IS NULL
+        AND kind != 'pharmacy' AND status != 'cancelled'
+      ORDER BY id DESC LIMIT 10`
+  ).all(id);
   /*
    * Diagnostics, for the life of the file.
    *
@@ -755,6 +762,8 @@ router.post('/:id/vitals', requireRole('reception', 'nurse', 'doctor'), wrap((re
         db.prepare("UPDATE visits SET status = 'vitals_done', updated_at = datetime('now') WHERE id = ?").run(visitId);
       }
     }
+  } else {
+    db.prepare("UPDATE visits SET vitals_at = COALESCE(vitals_at, datetime('now')) WHERE id = ?").run(visitId);
   }
 
   const info = db.prepare(
