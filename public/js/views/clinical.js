@@ -1850,13 +1850,16 @@
         };
         const draw = (filter = '') => {
           const rows = catalogue.filter((t) => !filter
-            || t.name.toLowerCase().includes(filter) || t.code.toLowerCase().includes(filter));
+            || `${t.name || ''} ${t.code || ''} ${t.sub_group || ''} ${t.bill_group || ''} ${t.sample_type || ''}`
+              .toLowerCase().includes(filter));
           modal.querySelector('#lt-list').innerHTML = `<table><thead><tr>
-            <th></th><th>Test</th><th>Category</th><th>Sample</th>${
+            <th></th><th>Test</th><th>Category / Sub-group</th><th>Sample</th>${
               prices ? '<th class="num">Price</th>' : ''}<th class="num">TAT</th></tr></thead><tbody>
             ${rows.map((t) => `<tr><td><input type="checkbox" data-test="${t.id}"${chosen.has(t.id) ? ' checked' : ''}></td>
               <td><b>${UI.esc(t.name)}</b><div class="muted small">${UI.esc(t.code)}</div></td>
-              <td>${UI.esc(UI.titleise(t.category))}</td><td>${UI.esc(t.sample_type || '—')}</td>
+              <td><div>${UI.esc(t.sub_group || t.bill_group || UI.titleise(t.category))}</div>
+                  ${t.bill_group && t.sub_group && t.bill_group !== t.sub_group ? `<div class="muted small">${UI.esc(t.bill_group)}</div>` : ''}</td>
+              <td>${UI.esc(t.sample_type || '—')}</td>
               ${prices ? `<td class="num">${UI.money(t.price)}</td>` : ''}<td class="num">${UI.esc(t.tat_hours)}h</td></tr>`).join('')}
             </tbody></table>`;
           modal.querySelectorAll('[data-test]').forEach((cb) => cb.addEventListener('change', () => {

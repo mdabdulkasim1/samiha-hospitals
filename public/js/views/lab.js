@@ -227,8 +227,9 @@
 
     // Grouped the way the department works rather than alphabetically: the
     // bench first, then the couch, then the scanner.
-    const ORDER = ['Health packages', 'Blood tests', 'Urine & stool', 'X-ray',
-      'Ultrasound & Doppler', 'ECG & heart'];
+    const ORDER = ['Health packages', 'Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+      'Microbiology & Cultures', 'Molecular Biology', 'Clinical Pathology', 'Blood tests',
+      'Urine & stool', 'Histopathology & cytology', 'X-ray', 'Ultrasound & Doppler', 'ECG & heart'];
     const groups = [];
     for (const t of tests) {
       const label = t.bill_group || 'Other';
@@ -242,6 +243,7 @@
     const picked = [];
     let patient = null;
     let open = groups.length ? groups[0].group : null;
+    let query = '';
 
     body.innerHTML = `
       <div class="grid sidebar-right">
@@ -249,7 +251,12 @@
           <div class="card">
             <div class="card-head"><h3>What did you run?</h3>
               <span class="muted small">Press a test to add it — press again for another</span></div>
-            <div class="card-body" id="lr-board"></div>
+            <div class="card-body">
+              ${groups.length ? `<div class="search-row mb">
+                <input type="search" id="lr-test-q" placeholder="Search test by name, code, sample or category…" autocomplete="off">
+              </div>` : ''}
+              <div id="lr-board"></div>
+            </div>
           </div>
         </div>
         <div>
@@ -276,23 +283,55 @@
 
     // ---- the board
     const paintBoard = () => {
+      const q = query.trim().toLowerCase();
       const g = groups.find((x) => x.group === open) || groups[0];
+      const list = q
+        ? tests.filter((t) =>
+          `${t.name || ''} ${t.code || ''} ${t.sample_type || ''} ${t.bill_group || ''} ${t.sub_group || ''}`
+            .toLowerCase().includes(q))
+        : (g ? g.items : []);
+
+      const renderItemGrid = (items) => `<div class="item-grid">
+        ${items.map((t) => `<button type="button" class="item-btn" data-test="${t.id}">
+          <span class="item-name">${UI.esc(t.name)}</span>
+          <span class="item-rate">${q && t.sub_group ? `${UI.esc(t.sub_group)} · ` : ''}${UI.esc(t.sample_type || UI.titleise(t.category))}${APP.seesPrices() && !t.price ? ' · no rate set' : ''}</span>
+        </button>`).join('')}
+      </div>`;
+
+      const renderList = (items) => {
+        if (!items.length) return UI.empty(`No tests match "${query.trim()}".`, '🔍');
+        const subMap = new Map();
+        for (const t of items) {
+          const key = q ? (t.bill_group || 'Other') : (t.sub_group || t.bill_group || 'Other');
+          if (!subMap.has(key)) subMap.set(key, []);
+          subMap.get(key).push(t);
+        }
+        const entries = [...subMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        if (entries.length === 1 && !q) return renderItemGrid(items);
+        return entries.map(([label, subItems]) => `
+          <div style="margin-bottom:0.9rem">
+            <div style="font-size:0.8rem;font-weight:700;color:#176B7C;letter-spacing:0.3px;text-transform:uppercase;margin:0.35rem 0 0.4rem;border-bottom:1px solid #E2ECEF;padding-bottom:0.2rem">
+              ${UI.esc(label)} <span class="muted" style="font-weight:500">(${subItems.length})</span>
+            </div>
+            ${renderItemGrid(subItems)}
+          </div>`).join('');
+      };
+
       body.querySelector('#lr-board').innerHTML = groups.length ? `
         <div class="chip-row mb">
-          ${groups.map((x) => `<button type="button" class="chip${x.group === open ? ' on' : ''}"
+          ${groups.map((x) => `<button type="button" class="chip${!q && x.group === open ? ' on' : ''}"
             data-group="${UI.esc(x.group)}">${UI.esc(x.group)}
             <span class="chip-n">${UI.num(x.items.length)}</span></button>`).join('')}
         </div>
-        <div class="item-grid">
-          ${g.items.map((t) => `<button type="button" class="item-btn" data-test="${t.id}">
-            <span class="item-name">${UI.esc(t.name)}</span>
-            <span class="item-rate">${UI.esc(t.sample_type || UI.titleise(t.category))}${APP.seesPrices() && !t.price ? ' · no rate set' : ''}</span>
-          </button>`).join('')}
-        </div>`
+        ${q ? `<div class="muted small mb">${UI.num(list.length)} matching test(s) across all categories</div>` : ''}
+        ${renderList(list)}`
         : UI.empty('No diagnostics are set up yet.', '🧪');
 
       body.querySelectorAll('[data-group]').forEach((b) => b.addEventListener('click', () => {
         open = b.dataset.group;
+        query = '';
+        const qInput = body.querySelector('#lr-test-q');
+        if (qInput) qInput.value = '';
         paintBoard();
       }));
       body.querySelectorAll('[data-test]').forEach((b) => b.addEventListener('click', () => {
@@ -301,6 +340,14 @@
         paintPicked();
       }));
     };
+
+    const testSearch = body.querySelector('#lr-test-q');
+    if (testSearch) {
+      testSearch.addEventListener('input', () => {
+        query = testSearch.value;
+        paintBoard();
+      });
+    }
 
     // ---- what has been picked
     const paintPicked = () => {
@@ -448,40 +495,79 @@
 
   const isImaging = (item) => ['radiology', 'cardiology'].includes(String(item.category || '').toLowerCase());
 
-  /*
-   * The measured tests, printed the way a laboratory prints them: a panel as a
-   * heading with its parameters indented below it, so a Complete Blood Count
-   * reads as one investigation of twenty-three lines rather than as
-   * twenty-three unrelated ones. A test ordered on its own keeps its single
-   * row. The panel heading carries no result — the parameters hold those.
-   */
-  function printRows(measured) {
-    const kids = new Map();
-    for (const i of measured) {
-      if (!i.parent_item_id) continue;
-      if (!kids.has(i.parent_item_id)) kids.set(i.parent_item_id, []);
-      kids.get(i.parent_item_id).push(i);
-    }
+  const escLines = (s) => UI.esc(s || '').replace(/\r?\n/g, '<br>');
+  const byTestOrder = (a, b) =>
+    ((a.test_sort_order ?? a.sort_order ?? 0) - (b.test_sort_order ?? b.sort_order ?? 0))
+    || (a.id - b.id);
+  const distinctSubGroup = (child, parent) => {
+    const sg = String((child && child.sub_group) || '').trim();
+    if (!sg) return '';
+    if (parent && (sg === parent.sub_group || sg === parent.name || sg === parent.discipline)) return '';
+    return sg;
+  };
 
+  /*
+   * The measured tests, printed the way a laboratory prints them: a panel as an
+   * underlined heading with category sub-groups and parameters indented below
+   * it, so a Complete Blood Count reads as one investigation organised by
+   * Haematology sub-groups (Haemoglobin & RBC Indices, WBC & Differential,
+   * Absolute Count, Platelets) rather than twenty-three flat lines.
+   */
+  function printRows(items, kidsMap) {
     const line = (i, indent) => {
       const flag = String(i.abnormal_flag || '').toLowerCase();
       const cls = flag === 'high' || flag === 'critical' ? 'lr-high' : (flag === 'low' ? 'lr-low' : '');
+      const hasVal = i.result_value !== null && i.result_value !== undefined && String(i.result_value).trim() !== '';
       return `<tr>
-        <td class="lr-test"${indent ? ' style="padding-left:16px;font-weight:400"' : ''}>${UI.esc(i.test_name)}${i.method ? `<div class="lr-method">${UI.esc(i.method)}</div>` : ''}</td>
-        <td class="num lr-val ${cls}">${UI.esc(i.result_value || '—')}</td>
+        <td class="lr-test"${indent ? ' style="padding-left:16px;font-weight:500"' : ''}>
+          ${UI.esc(i.test_name)}
+          ${i.method ? `<div class="lr-method">Method: ${UI.esc(i.method)}</div>` : ''}
+        </td>
+        <td class="num lr-val ${cls}">${hasVal ? UI.esc(i.result_value) : '—'}</td>
         <td>${UI.esc(i.unit || '')}</td>
-        <td>${UI.esc(i.ref_range || '')}</td>
-        <td class="num ${cls}" style="font-weight:800;font-size:12px">${flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
+        <td>${escLines(i.ref_range || '')}</td>
+        <td class="num ${cls}" style="font-weight:800;font-size:11.5px">${flag && flag !== 'normal' ? UI.esc(flag.toUpperCase()) : ''}</td>
       </tr>`;
     };
 
-    return measured.filter((i) => !i.parent_item_id).map((i) => {
-      const under = kids.get(i.id) || [];
+    const renderGroup = (panel, under) => {
+      let lastGrp = '';
+      let out = '';
+      for (const k of under) {
+        const subKids = kidsMap.get(k.id) || [];
+        if (subKids.length) {
+          out += renderNode(k);
+          continue;
+        }
+        const grp = distinctSubGroup(k, panel);
+        if (grp && grp !== lastGrp) {
+          out += `<tr class="lr-subgrp-row"><td class="lr-subgrp" colspan="5">${UI.esc(grp)}</td></tr>`;
+          lastGrp = grp;
+        }
+        out += line(k, true);
+      }
+      return out;
+    };
+
+    const renderNode = (i) => {
+      const under = (kidsMap.get(i.id) || []).slice().sort(byTestOrder);
       if (!under.length) return line(i, false);
-      if (i.result_value) return line(i, false) + under.map((k) => line(k, true)).join('');
-      return `<tr><td class="lr-panel" colspan="5">${UI.esc(i.test_name)}</td></tr>`
-        + under.map((k) => line(k, true)).join('');
-    }).join('');
+      const isPkg = under.some((k) => (kidsMap.get(k.id) || []).length > 0)
+        || i.bill_group === 'Health packages';
+      if (isPkg) {
+        return `<tr class="lr-panel-row"><td class="lr-panel" colspan="5">${UI.esc(i.test_name)}</td></tr>`
+          + under.map(renderNode).join('');
+      }
+      const head = i.result_value
+        ? line(i, false)
+        : `<tr class="lr-panel-row"><td class="lr-panel" colspan="5">${UI.esc(i.test_name)}</td></tr>`;
+      const sampleFooter = i.sample_type
+        ? `<tr class="lr-sample-row"><td class="lr-sample-cell" colspan="5"><b>Sample Type:</b> ${UI.esc(i.sample_type)}</td></tr>`
+        : '';
+      return head + renderGroup(i, under) + sampleFooter;
+    };
+
+    return items.map(renderNode).join('');
   }
 
   /**
@@ -492,14 +578,35 @@
     'Cardiology', 'Radiology'];
 
   function printSections(measured) {
-    const parentOf = new Map(measured.map((i) => [i.id, i]));
-    const head = (i) => (i.parent_item_id ? parentOf.get(i.parent_item_id) || i : i);
+    const byId = new Map(measured.map((i) => [i.id, i]));
+    const kidsMap = new Map();
+    for (const i of measured) {
+      if (!i.parent_item_id) continue;
+      if (!kidsMap.has(i.parent_item_id)) kidsMap.set(i.parent_item_id, []);
+      kidsMap.get(i.parent_item_id).push(i);
+    }
+    for (const arr of kidsMap.values()) arr.sort(byTestOrder);
+
+    // Top-level blocks per section: unwrap health-check packages into their member
+    // tests so CBC goes under Haematology and LFT/Lipid go under Clinical Biochemistry.
+    const topItems = [];
+    for (const i of measured) {
+      if (i.parent_item_id) continue;
+      const kids = kidsMap.get(i.id) || [];
+      const isPkg = kids.length && (i.bill_group === 'Health packages'
+        || kids.some((k) => (kidsMap.get(k.id) || []).length > 0));
+      if (isPkg) {
+        for (const k of kids) topItems.push(k);
+      } else {
+        topItems.push(i);
+      }
+    }
 
     const groups = new Map();
-    for (const i of measured) {
-      const key = head(i).discipline || 'Laboratory';
+    for (const block of topItems) {
+      const key = block.discipline || 'Laboratory';
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(i);
+      groups.get(key).push(block);
     }
     const order = [...groups.keys()].sort((a, b) => {
       const ia = DISCIPLINE_ORDER.indexOf(a);
@@ -508,38 +615,50 @@
     });
 
     return order.map((name) => {
-      const rows = groups.get(name);
-      const samples = [...new Set(rows.map((i) => i.sample_type).filter(Boolean))];
+      const blocks = groups.get(name);
+      const standaloneSamples = [...new Set(
+        blocks.filter((b) => !(kidsMap.get(b.id) || []).length && b.sample_type).map((b) => b.sample_type)
+      )];
       return `
         <div class="lr-sec">
           <h3>${UI.esc(name)}</h3>
           <table class="lr-tbl">
             <colgroup><col class="c-test"><col class="c-val"><col class="c-unit">
               <col class="c-ref"><col class="c-flag"></colgroup>
-            <thead><tr><th>Test description</th><th class="num">Observed value</th>
-              <th>Unit</th><th>Biological reference interval</th><th class="num">Flag</th></tr></thead>
-            <tbody>${printRows(rows)}</tbody>
+            <thead><tr><th>Test description</th><th class="num">Observed value(s)</th>
+              <th>Unit(s)</th><th>Biological reference interval</th><th class="num">Flag</th></tr></thead>
+            <tbody>${printRows(blocks, kidsMap)}</tbody>
           </table>
-          ${samples.length ? `<div class="lr-sample"><b>Sample type:</b> ${UI.esc(samples.join(', '))}</div>` : ''}
+          ${standaloneSamples.length ? `<div class="lr-sample"><b>Sample type:</b> ${UI.esc(standaloneSamples.join(', '))}</div>` : ''}
         </div>`;
     }).join('');
   }
 
   /**
-   * What the result means, for the tests that carry it.
+   * What the result means, for the tests (and panels) that carry it.
    */
   function printNotes(measured) {
+    const kidsMap = new Map();
+    for (const i of measured) {
+      if (!i.parent_item_id) continue;
+      if (!kidsMap.has(i.parent_item_id)) kidsMap.set(i.parent_item_id, []);
+      kidsMap.get(i.parent_item_id).push(i);
+    }
+    const hasEnteredData = (item) => {
+      if (item.result_value !== null && item.result_value !== undefined && String(item.result_value).trim() !== '') return true;
+      return (kidsMap.get(item.id) || []).some(hasEnteredData);
+    };
     const seen = new Set();
     const blocks = [];
     for (const i of measured) {
-      if (!i.result_value || seen.has(i.test_id)) continue;
+      if (!hasEnteredData(i) || seen.has(i.test_id)) continue;
       if (!i.interpretation && !i.low_note && !i.high_note) continue;
       seen.add(i.test_id);
       const flag = String(i.abnormal_flag || '').toLowerCase();
       blocks.push(`
         <div class="lr-note">
-          <div class="lr-note-h">${UI.esc(i.test_name)} — interpretation</div>
-          ${i.interpretation ? `<p>${UI.esc(i.interpretation)}</p>` : ''}
+          <div class="lr-note-h">${UI.esc(i.test_name)} — Clinical Interpretation</div>
+          ${i.interpretation ? `<p>${escLines(i.interpretation)}</p>` : ''}
           ${i.low_note ? `<p${flag === 'low' ? ' class="strong"' : ''}><b>Low values:</b> ${UI.esc(i.low_note)}</p>` : ''}
           ${i.high_note ? `<p${flag === 'high' || flag === 'critical' ? ' class="strong"' : ''}><b>High values:</b> ${UI.esc(i.high_note)}</p>` : ''}
         </div>`);
@@ -603,6 +722,7 @@
       if (!childrenOf.has(i.parent_item_id)) childrenOf.set(i.parent_item_id, []);
       childrenOf.get(i.parent_item_id).push(i);
     }
+    for (const arr of childrenOf.values()) arr.sort(byTestOrder);
 
     const flagCell = (i) => i.abnormal_flag
       ? UI.badge(UI.titleise(i.abnormal_flag),
@@ -616,15 +736,24 @@
     const valueRow = (i, depth) => `<tr>
       <td${indent(depth)}>
         <b>${UI.esc(i.test_name)}</b>
-        ${depth ? '' : `<div class="muted small">${UI.esc(i.ref_range || '')} ${UI.esc(i.unit || '')}</div>`}</td>
+        ${i.method ? `<div class="muted small">Method: ${UI.esc(i.method)}</div>` : ''}
+        ${!depth && !i.method ? `<div class="muted small">${UI.esc(i.ref_range || '')} ${UI.esc(i.unit || '')}</div>` : ''}
+      </td>
       <td>${open(i)
-        ? `<input type="text" data-item="${i.id}" value="${UI.esc(i.result_value || '')}"
+        ? `<input type="text" data-item="${i.id}" data-code="${UI.esc(i.code || '')}" data-parent-id="${i.parent_item_id || ''}"
+             value="${UI.esc(i.result_value || '')}"
              placeholder="${UI.esc(i.unit || 'value')}" autocomplete="off">`
         : `<b>${UI.esc(i.result_value || '—')}</b>`}</td>
       <td>${UI.esc(i.unit || '')}</td>
-      <td class="muted small">${UI.esc(i.ref_range || '—')}</td>
+      <td class="muted small" style="white-space:pre-line">${escLines(i.ref_range || '—')}</td>
       <td>${flagCell(i)}</td>
       <td>${UI.statusBadge(i.status)}</td>
+    </tr>`;
+
+    const subGrpRow = (title, depth) => `<tr class="subgrp-head" style="background:#F1F6F8">
+      <td colspan="6" style="padding:0.45rem ${0.8 + depth * 1.1}rem;font-weight:700;font-size:0.82rem;color:#176B7C;letter-spacing:0.3px;border-top:1px solid #D5E0E5;border-bottom:1px solid #D5E0E5">
+        ${UI.esc(title)}
+      </td>
     </tr>`;
 
     /*
@@ -647,22 +776,38 @@
         : plural(leaves.length, 'parameter');
       return `<tr class="panel-head${depth ? ' panel-sub' : ''}">
         <td colspan="4"${indent(depth)}><b>${UI.esc(i.test_name)}</b>
-          <span class="muted small"> · ${what}</span></td>
+          <span class="muted small"> · ${what}${i.sample_type ? ` · ${UI.esc(i.sample_type)}` : ''}</span></td>
         <td colspan="2" class="num muted small">${done} of ${leaves.length} entered</td>
       </tr>`;
     };
 
     /*
      * Three levels, because three things nest: a health-check package holds
-     * tests, a panel holds parameters, and a single test holds itself. Written
-     * as a walk rather than as two loops so the depth is the data's business
-     * and not this function's.
+     * tests, a panel holds parameters, and a single test holds itself. Within
+     * each panel, parameters are grouped under their category sub-heading.
      */
     const render = (item, depth) => {
       const kids = childrenOf.get(item.id) || [];
       if (!kids.length) return valueRow(item, depth);
-      return panelRow(item, kids, depth)
-        + kids.map((k) => render(k, depth + 1)).join('');
+      const hasNestedPanels = kids.some((k) => (childrenOf.get(k.id) || []).length > 0);
+      if (hasNestedPanels) {
+        return panelRow(item, kids, depth) + kids.map((k) => render(k, depth + 1)).join('');
+      }
+      const headHtml = (item.code === 'HBA1C' || (item.result_value != null && item.result_value !== ''))
+        ? valueRow(item, depth)
+        : panelRow(item, kids, depth);
+      let lastGrp = '';
+      const childHtml = kids.map((k) => {
+        const grp = distinctSubGroup(k, item);
+        let h = '';
+        if (grp && grp !== lastGrp) {
+          h += subGrpRow(grp, depth + 1);
+          lastGrp = grp;
+        }
+        h += render(k, depth + 1);
+        return h;
+      }).join('');
+      return headHtml + childHtml;
     };
     const rows = measured.filter((i) => !i.parent_item_id)
       .map((i) => render(i, 0)).join('');
@@ -703,9 +848,144 @@
           collected ${UI.esc(UI.dateTime(o.samples[0].collected_at))}</div>` : ''}
 
         ${rows ? `<div class="table-wrap"><table><thead><tr>
-          <th>Test</th><th>Result</th><th>Unit</th><th>Reference</th><th>Flag</th><th>Status</th>
+          <th>Test / Parameter</th><th>Result</th><th>Unit</th><th>Biological Reference</th><th>Flag</th><th>Status</th>
         </tr></thead><tbody>${rows}</tbody></table></div>` : ''}
         ${imaging}`,
+      onMount(modal) {
+        const autoInputs = [...modal.querySelectorAll('input[data-code]')];
+        const byCode = (code, parentId) => autoInputs.find((el) =>
+          el.dataset.code === code && (!parentId || el.dataset.parentId === String(parentId)));
+        const numVal = (el) => {
+          if (!el) return NaN;
+          const n = Number(el.value);
+          return el.value.trim() !== '' && Number.isFinite(n) ? n : NaN;
+        };
+        const setAuto = (el, val) => {
+          if (!el || el.dataset.manual === '1') return;
+          if (!el.value.trim() || el.dataset.auto === '1') {
+            el.value = val;
+            el.dataset.auto = '1';
+          }
+        };
+        const DERIVED_CODES = new Set([
+          'HBA1C-EAG', 'BIL-I', 'GLOB', 'AGRATIO',
+          'LIP-VLDL', 'LIP-NONHDL', 'LIP-LDL', 'LIP-CHDL', 'LIP-HLDL', 'LIP-LHDL', 'LIP-THDL',
+          'BUN', 'BUNCR', 'EGFR',
+          'TIBC', 'TRFSAT',
+          'CBC-MCV', 'CBC-MCH', 'CBC-MCHC',
+          'CBC-ANEUT', 'CBC-ALYMP', 'CBC-AEOS', 'CBC-AMONO', 'CBC-ABASO',
+        ]);
+        modal.addEventListener('input', (ev) => {
+          const t = ev.target;
+          if (!t || !t.matches('input[data-code]')) return;
+          if (DERIVED_CODES.has(t.dataset.code)) {
+            t.dataset.auto = '';
+            t.dataset.manual = t.value.trim() ? '1' : '';
+          }
+          const pid = t.dataset.parentId;
+          // 1. HbA1c -> eAG
+          if (t.dataset.code === 'HBA1C') {
+            const a1c = numVal(t);
+            const eag = modal.querySelector(`input[data-code="HBA1C-EAG"][data-parent-id="${t.dataset.item}"]`);
+            if (eag && !Number.isNaN(a1c) && a1c > 0) setAuto(eag, (28.7 * a1c - 46.7).toFixed(1));
+          }
+          // 2. LFT Bilirubin Indirect & Globulin / A:G
+          const bilT = numVal(byCode('BIL-T', pid));
+          const bilD = numVal(byCode('BIL-D', pid));
+          if (!Number.isNaN(bilT) && !Number.isNaN(bilD) && bilT >= bilD) {
+            setAuto(byCode('BIL-I', pid), (bilT - bilD).toFixed(2));
+          }
+          const protT = numVal(byCode('PROT-T', pid));
+          const alb = numVal(byCode('ALB', pid));
+          if (!Number.isNaN(protT) && !Number.isNaN(alb) && protT >= alb) {
+            const globVal = protT - alb;
+            setAuto(byCode('GLOB', pid), globVal.toFixed(2));
+            if (globVal > 0) setAuto(byCode('AGRATIO', pid), (alb / globVal).toFixed(2));
+          }
+          // 3. Lipid calculated values & ratios (from Total Cholesterol, Triglycerides, HDL)
+          const fmtNum = (n) => Number(n.toFixed(1)).toString();
+          const chol = numVal(byCode('LIP-CHOL', pid));
+          const tg = numVal(byCode('LIP-TG', pid));
+          const hdl = numVal(byCode('LIP-HDL', pid));
+          if (!Number.isNaN(tg) && tg > 0 && tg < 400) {
+            setAuto(byCode('LIP-VLDL', pid), fmtNum(tg / 5));
+          }
+          if (!Number.isNaN(tg) && !Number.isNaN(hdl) && hdl > 0) {
+            setAuto(byCode('LIP-THDL', pid), (tg / hdl).toFixed(2));
+          }
+          if (!Number.isNaN(chol) && !Number.isNaN(hdl)) {
+            setAuto(byCode('LIP-NONHDL', pid), fmtNum(chol - hdl));
+            if (hdl > 0) setAuto(byCode('LIP-CHDL', pid), (chol / hdl).toFixed(2));
+            if (!Number.isNaN(tg) && tg > 0 && tg < 400) {
+              setAuto(byCode('LIP-LDL', pid), fmtNum(Math.max(0, chol - hdl - tg / 5)));
+            }
+          }
+          const ldl = numVal(byCode('LIP-LDL', pid));
+          if (!Number.isNaN(ldl) && !Number.isNaN(hdl) && hdl > 0) {
+            setAuto(byCode('LIP-LHDL', pid), (ldl / hdl).toFixed(2));
+            if (ldl > 0) setAuto(byCode('LIP-HLDL', pid), (hdl / ldl).toFixed(2));
+          }
+          // 4. RFT BUN, BUN/Creatinine ratio & CKD-EPI eGFR
+          const urea = numVal(byCode('RFT-UREA', pid));
+          const creat = numVal(byCode('RFT-CREAT', pid));
+          if (!Number.isNaN(urea) && urea >= 0) {
+            const bunVal = urea / 2.1428;
+            setAuto(byCode('BUN', pid), bunVal.toFixed(1));
+            if (!Number.isNaN(creat) && creat > 0) {
+              setAuto(byCode('BUNCR', pid), (bunVal / creat).toFixed(1));
+            }
+          }
+          if (!Number.isNaN(creat) && creat > 0 && o.age_years > 0) {
+            const isF = /^f/i.test(String(o.gender || '').trim());
+            const k = isF ? 0.7 : 0.9;
+            const alpha = isF ? -0.241 : -0.302;
+            const egfr = 142
+              * Math.pow(Math.min(creat / k, 1), alpha)
+              * Math.pow(Math.max(creat / k, 1), -1.200)
+              * Math.pow(0.9938, Number(o.age_years))
+              * (isF ? 1.012 : 1);
+            setAuto(byCode('EGFR', pid), Math.round(egfr).toString());
+          }
+          // 5. Iron Deficiency Profile (TIBC = Iron + UIBC, Transferrin Sat = Iron / TIBC * 100)
+          const iron = numVal(byCode('IRON', pid));
+          const uibc = numVal(byCode('UIBC', pid));
+          if (!Number.isNaN(iron) && !Number.isNaN(uibc)) {
+            setAuto(byCode('TIBC', pid), fmtNum(iron + uibc));
+          }
+          const tibc = numVal(byCode('TIBC', pid));
+          if (!Number.isNaN(iron) && !Number.isNaN(tibc) && tibc > 0) {
+            setAuto(byCode('TRFSAT', pid), ((iron / tibc) * 100).toFixed(1));
+          }
+          // 6. CBC RBC Indices (MCV, MCH, MCHC) & Absolute WBC Counts
+          const hb = numVal(byCode('CBC-HB', pid));
+          const rbc = numVal(byCode('CBC-RBC', pid));
+          const hct = numVal(byCode('CBC-HCT', pid));
+          if (!Number.isNaN(hct) && !Number.isNaN(rbc) && rbc > 0) {
+            setAuto(byCode('CBC-MCV', pid), ((hct * 10) / rbc).toFixed(1));
+          }
+          if (!Number.isNaN(hb) && !Number.isNaN(rbc) && rbc > 0) {
+            setAuto(byCode('CBC-MCH', pid), ((hb * 10) / rbc).toFixed(1));
+          }
+          if (!Number.isNaN(hb) && !Number.isNaN(hct) && hct > 0) {
+            setAuto(byCode('CBC-MCHC', pid), ((hb * 100) / hct).toFixed(1));
+          }
+          const tlc = numVal(byCode('CBC-TLC', pid));
+          if (!Number.isNaN(tlc) && tlc >= 0) {
+            for (const [pctCode, absCode] of [
+              ['CBC-NEUTP', 'CBC-ANEUT'],
+              ['CBC-LYMPP', 'CBC-ALYMP'],
+              ['CBC-EOSP', 'CBC-AEOS'],
+              ['CBC-MONOP', 'CBC-AMONO'],
+              ['CBC-BASOP', 'CBC-ABASO'],
+            ]) {
+              const pct = numVal(byCode(pctCode, pid));
+              if (!Number.isNaN(pct) && pct >= 0) {
+                setAuto(byCode(absCode, pid), ((tlc * pct) / 100).toFixed(2));
+              }
+            }
+          }
+        });
+      },
       footer: `<button class="btn ghost" data-act="__close">Close</button>
         <button class="btn ghost" data-act="requisition">Print the order</button>
         ${['result_entered', 'verified', 'reported'].includes(o.status)
@@ -1117,18 +1397,30 @@
           margin-top: 8px; border-top: 1px solid #E4EAED; padding-top: 4px;
           font-size: 9.5px; color: #78909C; text-align: center; line-height: 1.35;
         }
-        .lr-sec { margin-top: 12px; page-break-inside: avoid; }
+        .lr-sec { margin-top: 12px; }
         .lr-sec h3 {
           margin: 0 0 4px; font-size: 13px; letter-spacing: 1.2px; text-transform: uppercase;
           color: #9E1B34; font-weight: 800; text-align: center;
           border-bottom: 1.5px solid #C9D4D9; padding-bottom: 3px;
+          page-break-after: avoid;
         }
+        .lr-tbl thead { display: table-header-group; }
+        .lr-panel-row, .lr-subgrp-row { page-break-after: avoid; }
         .lr-panel {
-          padding-top: 8px; padding-bottom: 4px; font-weight: 800; font-size: 14px;
+          padding-top: 9px; padding-bottom: 4px; font-weight: 800; font-size: 13.5px;
           color: #176B7C; text-decoration: underline;
-          border-bottom: 1.5px solid #B0BEC5; letter-spacing: 0.6px;
+          border-bottom: 1.5px solid #B0BEC5; letter-spacing: 0.4px;
         }
-        .lr-method { font-size: 10.5px; color: #64748B; font-weight: 400; letter-spacing: .2px; margin-top: 1px; }
+        .lr-subgrp {
+          padding: 6px 8px 3px 10px; font-weight: 700; font-size: 12px;
+          color: #16232B; text-decoration: underline; background: #F8FAFB;
+          border-bottom: 1px solid #D5DEE2; letter-spacing: 0.2px;
+        }
+        .lr-sample-cell {
+          padding: 4px 8px 8px; font-size: 11px; color: #4A5A62;
+          border-bottom: 1.5px solid #D5DEE2; background: transparent;
+        }
+        .lr-method { font-size: 10px; color: #64748B; font-weight: 400; letter-spacing: .15px; margin-top: 1px; }
         .lr-sample { font-size: 11px; color: #4A5A62; margin-top: 4px; }
         .lr-note { margin-top: 10px; page-break-inside: avoid; }
         .lr-note-h {

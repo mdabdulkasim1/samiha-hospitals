@@ -62,7 +62,8 @@ function billGroupFor(deptCode, subGroup) {
   if (deptCode === 'USG') return 'Ultrasound & Doppler';
   if (deptCode === 'ECG') return 'ECG & heart';
   if (deptCode === 'ADM') return 'Front office & records';
-  if (deptCode === 'DCR') return 'Nursing & ward';
+  if (deptCode === 'DCR' || subGroup === 'Nursing') return 'Nursing & ward';
+  if (deptCode === 'PHA') return 'Pharmacy services';
   if (subGroup === 'Consultation') return 'Consultation';
   return 'Procedures & treatment';
 }

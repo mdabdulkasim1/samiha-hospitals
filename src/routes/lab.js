@@ -173,12 +173,15 @@ router.get('/orders/:id', viewRoles, wrap((req, res) => {
   // requisition to know which tube to draw.
   order.items = db.prepare(
     `SELECT i.*, t.code, t.sample_type, t.category, t.tat_hours,
+            t.discipline, t.sub_group, t.method, t.result_kind,
+            t.interpretation, t.low_note, t.high_note, t.sort_order AS test_sort_order,
+            COALESCE(NULLIF(t.ref_text, ''), i.ref_range) AS ref_range,
             ru.name AS result_by_name, vu.name AS verified_by_name
        FROM lab_order_items i
        LEFT JOIN lab_tests t ON t.id = i.test_id
        LEFT JOIN users ru ON ru.id = i.result_by
        LEFT JOIN users vu ON vu.id = i.verified_by
-      WHERE i.order_id = ? ORDER BY i.id`
+      WHERE i.order_id = ? ORDER BY COALESCE(i.parent_item_id, i.id), COALESCE(t.sort_order, i.sort_order, 0), i.id`
   ).all(id);
   order.samples = db.prepare('SELECT * FROM lab_samples WHERE order_id = ?').all(id);
   order.released = Boolean(order.released_at);
@@ -539,8 +542,10 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
   // An X-ray or a scan is a narrative, not a number, and the printed report has
   // to know which it is holding.
   order.items = db.prepare(
-    `SELECT i.*, t.category, t.sample_type, t.discipline, t.method, t.result_kind,
-            t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
+    `SELECT i.*, t.code, t.category, t.bill_group, t.sample_type, t.discipline, t.sub_group, t.method,
+            t.result_kind, t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
+            t.sort_order AS test_sort_order,
+            COALESCE(NULLIF(t.ref_text, ''), i.ref_range) AS ref_range,
             ru.name AS result_by_name, vu.name AS verified_by_name
        FROM lab_order_items i
        LEFT JOIN lab_tests t ON t.id = i.test_id
@@ -548,7 +553,7 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
        LEFT JOIN users vu ON vu.id = i.verified_by
       -- A panel keeps its parameters directly beneath it on the printed sheet.
       WHERE i.order_id = ?
-      ORDER BY COALESCE(i.parent_item_id, i.id), i.sort_order, i.id`
+      ORDER BY COALESCE(i.parent_item_id, i.id), COALESCE(t.sort_order, i.sort_order, 0), i.id`
   ).all(id);
 
   /*

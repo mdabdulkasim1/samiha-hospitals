@@ -68,24 +68,182 @@
 
         <div class="tabs" id="rt-tabs">
           <button data-tab="groups" class="active">By bill group</button>
+          <button data-tab="diagnostics">Diagnostics</button>
           <button data-tab="directory">The clinic's directory</button>
         </div>
 
         <div class="search-row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <input type="search" id="rt-q" placeholder="Search by name or code — X-ray, CBC, dressing…" style="flex:1;min-width:220px">
+          <input type="search" id="rt-q" placeholder="Search by name, code, sub-group, method or sample…" style="flex:1;min-width:220px">
+          <select id="rt-bill-filter" style="min-width:190px">
+            <option value="">All groups</option>
+          </select>
+          <select id="rt-sub-filter" style="min-width:190px">
+            <option value="">All medical sub-groups</option>
+          </select>
+          ${mayEditRanges ? '<button type="button" class="btn sm" id="rt-add-test" hidden>+ Add lab test</button>' : ''}
           <button type="button" class="btn ghost sm" id="rt-export-all">⤓ Export full catalogue</button>
         </div>
         <div id="rt-groups"></div>
         <div id="rt-directory" hidden></div>`;
 
       const host = el.querySelector('#rt-groups');
+      const billSelect = el.querySelector('#rt-bill-filter');
+      const subSelect = el.querySelector('#rt-sub-filter');
+      const addTestBtn = el.querySelector('#rt-add-test');
+      let activeTab = 'groups';
+
+      const tabGroups = () => groups
+        .map((g) => ({
+          ...g,
+          items: g.items.filter((i) => (activeTab === 'diagnostics' ? i.kind === 'test' : i.kind !== 'test')),
+        }))
+        .filter((g) => g.items.length);
+
+      const populateBillFilter = () => {
+        const list = tabGroups();
+        const prev = billSelect.value;
+        billSelect.innerHTML = `<option value="">All groups (${UI.num(list.length)})</option>`
+          + list.map((g) => `<option value="${UI.esc(g.group)}">${UI.esc(g.group)} (${UI.num(g.items.length)})</option>`).join('');
+        billSelect.value = list.some((g) => g.group === prev) ? prev : '';
+      };
+
+      const populateSubFilter = () => {
+        const bg = billSelect.value;
+        const prevSub = subSelect.value;
+        const list = tabGroups();
+        const pool = bg ? list.filter((g) => g.group === bg).flatMap((g) => g.items) : list.flatMap((g) => g.items);
+        const subs = [...new Set(pool.map((i) => i.sub_group).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+        subSelect.innerHTML = `<option value="">All sub-groups (${subs.length})</option>`
+          + subs.map((s) => `<option value="${UI.esc(s)}">${UI.esc(s)}</option>`).join('');
+        subSelect.value = subs.includes(prevSub) ? prevSub : '';
+      };
+
+      const renderGroupBody = (g) => {
+        const cols = [
+          { label: 'Code', render: (i) => `<code>${UI.esc(i.code)}</code>` },
+          {
+            label: 'Item', render: (i) => `<b>${UI.esc(i.name)}</b>` +
+              (i.component_of || i.sample_type || i.method
+                ? `<div class="muted small">${[
+                  i.component_of ? `part of ${panelName(groups, i.component_of)}` : '',
+                  i.sample_type || '',
+                  i.method ? `Method: ${i.method}` : '',
+                ].filter(Boolean).map(UI.esc).join(' · ')}</div>`
+                : '')
+          },
+          {
+            label: 'Kind', render: (i) => (i.component_of && !i.price
+              ? UI.badge('Reported', 'warn')
+              : UI.badge(i.kind === 'test' ? 'Diagnostic' : 'Service',
+                i.kind === 'test' ? 'teal' : 'info'))
+          },
+          ...(showPrices ? [{
+            label: 'Rate', num: true, render: (i) => (mayEdit
+              ? `<input class="rate-input" type="number" min="0" step="1"
+                 value="${i.price != null ? i.price : ''}" placeholder="not set"
+                 data-kind="${i.kind}" data-id="${i.id}" data-was="${i.price}">`
+              : (i.price ? UI.money(i.price) : '<span class="muted">not set</span>'))
+          }] : []),
+          {
+            label: 'Offered', render: (i) => (mayEdit
+              ? `<input type="checkbox" class="offer-input" title="Does the clinic do this?"
+                 data-kind="${i.kind}" data-id="${i.id}"${i.active ? ' checked' : ''}>`
+              : (i.active ? UI.badge('Yes', 'ok') : UI.badge('No', 'warn')))
+          },
+          {
+            label: 'Reference range', render: (i) => (i.kind !== 'test' ? '' : (mayEditRanges
+              ? `<button class="btn ghost sm" data-range="${i.id}" title="${UI.esc(i.ref_text || '')}">${UI.esc(rangeLabel(i))}</button>`
+              : UI.esc(rangeLabel(i))))
+          },
+          ...(mayEditRanges ? [{
+            label: '', render: (i) => (i.kind === 'test'
+              ? `<button class="btn ghost sm" data-edit-test="${i.id}">Edit</button>`
+              : '')
+          }] : []),
+        ];
+
+        const hasTests = g.items.some((i) => i.kind === 'test');
+        if (!hasTests) return `<div class="card-body tight">${UI.table(cols, g.items)}</div>`;
+
+        // Group component parameters directly under their parent panel (e.g. CBC -> 4 sub-groups)
+        const panelKids = new Map();
+        for (const it of g.items) {
+          if (!it.component_of) continue;
+          if (!panelKids.has(it.component_of)) panelKids.set(it.component_of, []);
+          panelKids.get(it.component_of).push(it);
+        }
+        const panels = g.items.filter((i) => !i.component_of && panelKids.has(i.code));
+        const panelCodes = new Set(panels.map((p) => p.code));
+        const standalone = g.items.filter((i) => !panelCodes.has(i.code) && (!i.component_of || !panelCodes.has(i.component_of)));
+
+        const renderPanelBlock = (p) => {
+          const kids = (panelKids.get(p.code) || []).slice().sort((a, b) =>
+            ((a.sort_order || 0) - (b.sort_order || 0)) || a.name.localeCompare(b.name));
+          const kidSubMap = new Map();
+          for (const k of kids) {
+            const sg = k.sub_group || p.sub_group || 'Parameters';
+            if (!kidSubMap.has(sg)) kidSubMap.set(sg, []);
+            kidSubMap.get(sg).push(k);
+          }
+          const subBlocks = [...kidSubMap.entries()].map(([sg, subItems]) => `
+            <div style="padding:5px 14px 5px 26px;background:#F8FAFB;border-top:1px solid #E2ECEF;border-bottom:1px solid #E2ECEF;font-size:11.5px;font-weight:700;color:#176B7C;display:flex;justify-content:space-between;align-items:center">
+              <span>${UI.esc(sg)}</span>
+              <span class="muted small" style="font-weight:500">${UI.num(subItems.length)} parameter(s)</span>
+            </div>
+            <div class="card-body tight" style="padding-left:12px">${UI.table(cols, subItems)}</div>
+          `).join('');
+          return `
+            <div style="border-top:2px solid #D5E2E6">
+              <div class="card-body tight" style="background:#F1F6F8">${UI.table(cols, [p])}</div>
+              <details open style="margin:0">
+                <summary style="cursor:pointer;padding:5px 14px;font-size:11.5px;font-weight:600;color:#546E7A;background:#FAFDFE;border-bottom:1px solid #E2ECEF">
+                  ${UI.num(kids.length)} individual parameter(s) under ${UI.esc(p.name)} (${UI.num(kidSubMap.size)} sub-group${kidSubMap.size === 1 ? '' : 's'})
+                </summary>
+                ${subBlocks}
+              </details>
+            </div>`;
+        };
+
+        let html = panels.map(renderPanelBlock).join('');
+        if (standalone.length) {
+          const subMap = new Map();
+          for (const it of standalone) {
+            const sg = it.sub_group || g.group;
+            if (!subMap.has(sg)) subMap.set(sg, []);
+            subMap.get(sg).push(it);
+          }
+          const entries = [...subMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+          if (entries.length === 1 && entries[0][0] === g.group && !panels.length) {
+            html += `<div class="card-body tight">${UI.table(cols, standalone)}</div>`;
+          } else {
+            html += entries.map(([sg, subItems]) => `
+              <details open style="border-top:1px solid #DCE6EA">
+                <summary style="cursor:pointer;padding:7px 14px;background:#F3F8FA;border-bottom:1px solid #DCE6EA;font-size:12px;font-weight:700;color:#176B7C;letter-spacing:0.3px;display:flex;justify-content:space-between;align-items:center">
+                  <span>${UI.esc(sg)}</span>
+                  <span class="muted small" style="font-weight:500">${UI.num(subItems.length)} test(s)</span>
+                </summary>
+                <div class="card-body tight">${UI.table(cols, subItems)}</div>
+              </details>
+            `).join('');
+          }
+        }
+        return html;
+      };
 
       const draw = (needle) => {
         const q = String(needle || '').trim().toLowerCase();
-        const shown = groups
+        const bg = billSelect.value;
+        const sg = subSelect.value;
+        const shown = tabGroups()
+          .filter((g) => !bg || g.group === bg)
           .map((g) => ({
-            ...g, items: g.items.filter((i) =>
-              !q || i.name.toLowerCase().includes(q) || String(i.code).toLowerCase().includes(q))
+            ...g,
+            items: g.items.filter((i) => {
+              if (sg && (i.sub_group || '') !== sg) return false;
+              if (!q) return true;
+              return `${i.name || ''} ${i.code || ''} ${i.sub_group || ''} ${i.method || ''} ${i.sample_type || ''} ${i.bill_group || ''}`
+                .toLowerCase().includes(q);
+            }),
           }))
           .filter((g) => g.items.length);
 
@@ -95,73 +253,51 @@
               <span class="muted small">${UI.num(g.items.length)} item(s)</span>
               ${mayEdit && g.group === 'Health packages'
             ? '<button class="btn sm" id="rt-add-pkg" style="margin-left:auto">+ Build a package</button>'
-            : ''}</div>
-            <div class="card-body tight">${UI.table([
-              { label: 'Code', render: (i) => `<code>${UI.esc(i.code)}</code>` },
-              {
-                label: 'Item', render: (i) => `<b>${UI.esc(i.name)}</b>` +
-                  (i.component_of ? `<div class="muted small">part of ${UI.esc(
-                    panelName(groups, i.component_of))}</div>` : '')
-              },
-              {
-                label: 'Kind', render: (i) => (i.component_of && !i.price
-                  ? UI.badge('Reported', 'warn')
-                  : UI.badge(i.kind === 'test' ? 'Diagnostic' : 'Service',
-                    i.kind === 'test' ? 'teal' : 'info'))
-              },
-              ...(showPrices ? [{
-                label: 'Rate', num: true, render: (i) => (mayEdit
-                  ? `<input class="rate-input" type="number" min="0" step="1"
-                     value="${i.price != null ? i.price : ''}" placeholder="not set"
-                     data-kind="${i.kind}" data-id="${i.id}" data-was="${i.price}">`
-                  : (i.price ? UI.money(i.price) : '<span class="muted">not set</span>'))
-              }] : []),
-              /*
-               * Whether the clinic does this at all. A catalogue is written for
-               * every clinic and no clinic does all of it — a department with
-               * no fluoroscopy switches the barium studies off and they leave
-               * the order form and the charge board, without being deleted:
-               * bills already raised still name what they charged for.
-               */
-              {
-                label: 'Offered', render: (i) => (mayEdit
-                  ? `<input type="checkbox" class="offer-input" title="Does the clinic do this?"
-                     data-kind="${i.kind}" data-id="${i.id}"${i.active ? ' checked' : ''}>`
-                  : (i.active ? UI.badge('Yes', 'ok') : UI.badge('No', 'warn')))
-              },
-              /*
-               * The reference range, which is the laboratory's to set. NABH
-               * asks a lab to verify its own intervals against its own
-               * analysers and have the pathologist authorise them, and a range
-               * moves with the kit — so what ships here is a starting point
-               * and the clinic has to be able to correct it.
-               */
-              {
-                label: 'Reference range', render: (i) => (i.kind !== 'test' ? '' : (mayEditRanges
-                  ? `<button class="btn ghost sm" data-range="${i.id}">${rangeLabel(i)}</button>`
-                  : UI.esc(rangeLabel(i))))
-              },
-            ], g.items)}</div>
+            : (mayEditRanges && g.items.some((i) => i.kind === 'test')
+              ? `<button class="btn ghost sm" data-add-in="${UI.esc(g.group)}" style="margin-left:auto">+ Add test</button>`
+              : '')}</div>
+            ${renderGroupBody(g)}
           </div>`).join('')
           : UI.empty('Nothing matches that.', '🔍');
 
         if (mayEdit) { wireRates(host, groups); wireOffered(host, groups); }
-        if (mayEditRanges) { wireRanges(host, groups); }
+        if (mayEditRanges) {
+          wireRanges(host, groups);
+          wireEditTests(host, groups, allItems, mayEdit, () => {
+            populateSubFilter();
+            draw(el.querySelector('#rt-q').value);
+          });
+        }
         const addPkg = host.querySelector('#rt-add-pkg');
         if (addPkg) addPkg.addEventListener('click', () => openPackage(null, () => APP.reload()));
+        host.querySelectorAll('[data-add-in]').forEach((b) => b.addEventListener('click', () => {
+          openLabTestModal(null, b.dataset.addIn, groups, allItems, mayEdit, () => APP.reload());
+        }));
       };
 
+      populateBillFilter();
+      populateSubFilter();
       el.querySelector('#rt-q').addEventListener('input', (e) => draw(e.target.value));
+      billSelect.addEventListener('change', () => { populateSubFilter(); draw(el.querySelector('#rt-q').value); });
+      subSelect.addEventListener('change', () => draw(el.querySelector('#rt-q').value));
+      if (addTestBtn) {
+        addTestBtn.addEventListener('click', () => {
+          openLabTestModal(null, billSelect.value || 'Clinical Biochemistry', groups, allItems, mayEdit, () => APP.reload());
+        });
+      }
       el.querySelector('#rt-export-all').addEventListener('click', () => {
         const allRows = groups.flatMap((g) => g.items.map((i) => ({ ...i, _group: g.group })));
         UI.exportCsv([
           { label: 'Bill group', key: '_group' },
+          { label: 'Sub-group', render: (i) => i.sub_group || '' },
           { label: 'Code', key: 'code' },
           { label: 'Name', key: 'name' },
+          { label: 'Sample type', render: (i) => i.sample_type || '' },
+          { label: 'Method', render: (i) => i.method || '' },
           { label: 'Kind', render: (i) => i.kind === 'test' ? 'Test' : 'Service' },
           ...(showPrices ? [{ label: 'Rate', num: true, render: (i) => i.priced ? String(i.price) : '' }] : []),
           { label: 'Offered', render: (i) => i.active ? 'Yes' : 'No' },
-          { label: 'Reference range', render: (i) => i.kind === 'test' ? rangeLabel(i) : '' },
+          { label: 'Reference range', render: (i) => i.kind === 'test' ? (i.ref_text || rangeLabel(i)) : '' },
         ], allRows, 'services-and-rates');
       });
       draw('');
@@ -172,13 +308,24 @@
       let dirLoaded = false;
       el.querySelectorAll('#rt-tabs button').forEach((b) => b.addEventListener('click', async () => {
         el.querySelectorAll('#rt-tabs button').forEach((x) => x.classList.toggle('active', x === b));
-        const dir = b.dataset.tab === 'directory';
+        const tab = b.dataset.tab;
+        const dir = tab === 'directory';
         groupHost.hidden = dir;
         dirHost.hidden = !dir;
         el.querySelector('.search-row').hidden = dir;
         const reprice = el.querySelector('#rt-reprice');
         if (reprice) reprice.hidden = dir;
-        if (dir && !dirLoaded) { dirLoaded = true; await drawDirectory(dirHost, mayEdit, showPrices); }
+        if (addTestBtn) addTestBtn.hidden = tab !== 'diagnostics';
+        if (dir) {
+          if (!dirLoaded) { dirLoaded = true; await drawDirectory(dirHost, mayEdit, showPrices); }
+        } else {
+          activeTab = tab;
+          billSelect.value = '';
+          subSelect.value = '';
+          populateBillFilter();
+          populateSubFilter();
+          draw(el.querySelector('#rt-q').value);
+        }
       }));
     },
   });
@@ -467,6 +614,275 @@
           } catch (err) { UI.err(err.message); return 'keep'; }
         },
       });
+    });
+  }
+
+  /** Add a new diagnostic test/parameter, or edit an existing one with medical grouping. */
+  function wireEditTests(host, groups, allItems, mayEdit, onRedraw) {
+    host._rtEditState = { groups, allItems, mayEdit, onRedraw };
+    if (host._rtEditBound) return;
+    host._rtEditBound = true;
+    host.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-edit-test]');
+      if (!btn) return;
+      const st = host._rtEditState;
+      const id = btn.dataset.editTest;
+      let item = null;
+      for (const g of (st.groups || [])) {
+        const hit = g.items.find((i) => i.kind === 'test' && String(i.id) === id);
+        if (hit) { item = hit; break; }
+      }
+      if (!item) return;
+      openLabTestModal(item, item.bill_group, st.groups, st.allItems, st.mayEdit, st.onRedraw);
+    });
+  }
+
+  function openLabTestModal(existing, defaultBillGroup, groups, allItems, mayEdit, onDone) {
+    const isEdit = Boolean(existing);
+    const BILL_GROUPS = [
+      'Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+      'Microbiology & Cultures', 'Molecular Biology', 'Clinical Pathology',
+      'Urine & stool', 'Histopathology & cytology', 'X-ray', 'Ultrasound & Doppler', 'ECG & heart',
+    ];
+    const DISCIPLINES = [
+      'Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+      'Microbiology', 'Molecular Biology', 'Clinical Pathology',
+      'Histopathology & Cytology', 'Radiology', 'Cardiology',
+    ];
+    const billGroup = (existing && existing.bill_group) || defaultBillGroup || 'Clinical Biochemistry';
+    const allSubs = [...new Set(allItems.map((i) => i.sub_group).filter(Boolean))].sort();
+    const panels = allItems
+      .filter((i) => i.kind === 'test' && !i.component_of && (!existing || i.code !== existing.code))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const samples = [
+      'Serum', 'EDTA Blood', 'Fluoride Plasma', 'Citrate Plasma', 'EDTA Plasma (Chilled)',
+      'Capillary Blood', 'Heparinized Whole Blood', 'Urine', 'Stool', 'Sputum',
+      'Body Fluid (CSF / Ascitic / Pleural)', 'Pus / Wound Swab', 'Tissue', 'Cervical Smear',
+      'Aspirate Smear', 'Semen', 'Imaging', 'Cardiology / Tracing',
+    ];
+    const methods = [
+      'Photometry', 'Impedance', 'Calculated', 'Flowcytometry', 'Flowcytometry / Calculated',
+      'DC Detection', 'Hexokinase', 'HPLC', 'CHOD-PAP', 'GPO-PAP', 'Direct Enzymatic',
+      'Diazo / DPD', 'IFCC without P5P', 'Kinetic (PNPP)', 'Enzymatic (GCPA)', 'Biuret', 'BCG',
+      'Urease', "Jaffe's Kinetic", 'Uricase', 'CKD-EPI Calculated', 'ISE', 'Arsenazo III',
+      'CLIA', 'CMIA / CLIA', 'ELISA', 'Immunoturbidimetry', 'Coagulometry',
+      'Column Agglutination / Slide', 'Rapid Immunochromatography', 'Slide / Tube Agglutination',
+      'Visual', 'Refractometry / Dipstick', 'Dipstick / Colorimetric', 'Microscopy',
+      'Culture & Sensitivity', 'Ziehl-Neelsen Stain', 'Real-time PCR', 'Paraffin section, H&E',
+    ];
+
+    UI.modal({
+      title: isEdit ? `Edit test — ${existing.name}` : 'Add lab / diagnostic test',
+      size: 'wide',
+      body: `<form id="lt-edit-form">
+        <div class="grid c2">
+          <div class="field">
+            <label>Test code <span class="muted small">(uppercase, unique)</span></label>
+            <input name="code" required value="${UI.esc(existing ? existing.code : '')}"
+              placeholder="e.g. FERRITIN or CBC-NRBC" ${isEdit ? 'disabled' : ''}>
+          </div>
+          <div class="field">
+            <label>Test / parameter name</label>
+            <input name="name" required value="${UI.esc(existing ? existing.name : '')}"
+              placeholder="e.g. Ferritin, serum" ${isEdit && !mayEdit ? 'disabled' : ''}>
+          </div>
+        </div>
+
+        <div class="grid c3">
+          <div class="field">
+            <label>Bill group / category</label>
+            <select name="billGroup" ${isEdit && !mayEdit ? 'disabled' : ''}>
+              ${BILL_GROUPS.concat(BILL_GROUPS.includes(billGroup) ? [] : [billGroup]).map((bg) =>
+                `<option value="${UI.esc(bg)}"${bg === billGroup ? ' selected' : ''}>${UI.esc(bg)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Medical sub-group</label>
+            <input name="subGroup" list="rt-datalist-sub" value="${UI.esc((existing && existing.sub_group) || '')}"
+              placeholder="e.g. Tumour Markers, Haemoglobin and RBC Indices">
+            <datalist id="rt-datalist-sub">
+              ${allSubs.map((s) => `<option value="${UI.esc(s)}">`).join('')}
+            </datalist>
+          </div>
+          <div class="field">
+            <label>Report discipline</label>
+            <select name="discipline">
+              ${DISCIPLINES.map((d) => `<option value="${UI.esc(d)}"${
+                (existing && existing.discipline) === d ? ' selected' : ''}>${UI.esc(d)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+
+        <div class="grid c3">
+          <div class="field">
+            <label>Part of panel <span class="muted small">(optional)</span></label>
+            <select name="componentOf">
+              <option value="">Standalone test or panel</option>
+              ${panels.map((p) => `<option value="${UI.esc(p.code)}"${
+                existing && existing.component_of === p.code ? ' selected' : ''}>${UI.esc(p.name)} (${UI.esc(p.code)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Sample type</label>
+            <input name="sampleType" list="rt-datalist-sample"
+              value="${UI.esc((existing && existing.sample_type) || '')}" placeholder="e.g. Serum, EDTA Blood">
+            <datalist id="rt-datalist-sample">
+              ${samples.map((s) => `<option value="${UI.esc(s)}">`).join('')}
+            </datalist>
+          </div>
+          <div class="field">
+            <label>Test method</label>
+            <input name="method" list="rt-datalist-method"
+              value="${UI.esc((existing && existing.method) || '')}" placeholder="e.g. Photometry, CLIA">
+            <datalist id="rt-datalist-method">
+              ${methods.map((m) => `<option value="${UI.esc(m)}">`).join('')}
+            </datalist>
+          </div>
+        </div>
+
+        <div class="grid c4">
+          <div class="field">
+            <label>Result type</label>
+            <select name="resultKind">
+              ${[
+                ['numeric', 'Numeric (low/high flagged)'],
+                ['qualitative', 'Qualitative (Neg / Pos)'],
+                ['descriptive', 'Descriptive (words)'],
+              ].map(([v, lbl]) => `<option value="${v}"${
+                ((existing && existing.result_kind) || 'numeric') === v ? ' selected' : ''}>${lbl}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Unit</label>
+            <input name="unit" value="${UI.esc((existing && existing.unit) || '')}" placeholder="mg/dL, g/dL, U/L…">
+          </div>
+          <div class="field">
+            <label>Ref low <span class="muted small">(numeric flag)</span></label>
+            <input name="refLow" type="number" step="any"
+              value="${existing && existing.ref_low != null ? existing.ref_low : ''}" placeholder="optional">
+          </div>
+          <div class="field">
+            <label>Ref high <span class="muted small">(numeric flag)</span></label>
+            <input name="refHigh" type="number" step="any"
+              value="${existing && existing.ref_high != null ? existing.ref_high : ''}" placeholder="optional">
+          </div>
+        </div>
+
+        <div class="grid c2">
+          <div class="field">
+            <label>Biological reference interval <span class="muted small">(printed on report, multi-line supported)</span></label>
+            <textarea name="refText" rows="3" placeholder="e.g.&#10;Normal: 70 – 100 mg/dL&#10;Pre-diabetes: 100 – 125 mg/dL">${UI.esc((existing && existing.ref_text) || '')}</textarea>
+          </div>
+          <div class="field">
+            <label>Clinical interpretation <span class="muted small">(optional note printed below report)</span></label>
+            <textarea name="interpretation" rows="3" placeholder="Clinical guidance printed on the lab report">${UI.esc((existing && existing.interpretation) || '')}</textarea>
+          </div>
+        </div>
+
+        <div class="grid c3">
+          <div class="field">
+            <label>Sort order inside panel</label>
+            <input name="sortOrder" type="number" step="1" value="${existing ? (existing.sort_order || 0) : 0}">
+          </div>
+          <div class="field">
+            <label>Turnaround time (hours)</label>
+            <input name="tatHours" type="number" min="1" step="1" value="${existing ? (existing.tat_hours || 24) : 24}">
+          </div>
+          ${mayEdit ? `<div class="field">
+            <label>Rate (₹)</label>
+            <input name="price" type="number" min="0" step="1"
+              value="${existing && existing.price != null ? existing.price : ''}" placeholder="leave blank if unpriced / component">
+          </div>` : '<div></div>'}
+        </div>
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+        <button class="btn" data-act="save">${isEdit ? 'Update test' : 'Add test'}</button>`,
+      onMount(modal) {
+        if (!isEdit) {
+          const bgEl = modal.querySelector('[name="billGroup"]');
+          const discEl = modal.querySelector('[name="discipline"]');
+          const syncDisc = () => {
+            const bg = bgEl.value;
+            if (DISCIPLINES.includes(bg)) discEl.value = bg;
+            else if (bg === 'Microbiology & Cultures') discEl.value = 'Microbiology';
+            else if (bg === 'Histopathology & cytology') discEl.value = 'Histopathology & Cytology';
+            else if (bg === 'Urine & stool') discEl.value = 'Clinical Pathology';
+            else if (/x-ray|ultrasound/i.test(bg)) discEl.value = 'Radiology';
+            else if (/ecg/i.test(bg)) discEl.value = 'Cardiology';
+          };
+          syncDisc();
+          bgEl.addEventListener('change', syncDisc);
+        }
+      },
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const v = UI.formValues(modal);
+        if (!v.name || !String(v.name).trim()) { UI.err('Test name is required.'); return 'keep'; }
+        if (!isEdit && (!v.code || !String(v.code).trim())) { UI.err('Test code is required.'); return 'keep'; }
+        const refLow = v.refLow === '' ? null : Number(v.refLow);
+        const refHigh = v.refHigh === '' ? null : Number(v.refHigh);
+        if (refLow !== null && refHigh !== null && refLow > refHigh) {
+          UI.err('The low end cannot be above the high end.');
+          return 'keep';
+        }
+        try {
+          if (!isEdit) {
+            const payload = {
+              code: String(v.code).trim().toUpperCase(),
+              name: String(v.name).trim(),
+              billGroup: v.billGroup,
+              subGroup: v.subGroup,
+              discipline: v.discipline,
+              componentOf: v.componentOf || null,
+              sampleType: v.sampleType,
+              method: v.method,
+              resultKind: v.resultKind,
+              unit: v.unit,
+              refLow,
+              refHigh,
+              refText: v.refText,
+              interpretation: v.interpretation,
+              sortOrder: Number(v.sortOrder || 0),
+              tatHours: Number(v.tatHours || 24),
+              ...(mayEdit && v.price !== '' ? { price: Number(v.price) } : {}),
+            };
+            const created = await API.post('/api/masters/lab-tests', payload);
+            UI.ok(`${created.name} added to ${created.bill_group}.`);
+            onDone(created);
+          } else {
+            const groupMoved = mayEdit && v.billGroup && v.billGroup !== existing.bill_group;
+            const payload = {
+              subGroup: v.subGroup,
+              discipline: v.discipline,
+              componentOf: v.componentOf || null,
+              sampleType: v.sampleType,
+              method: v.method,
+              resultKind: v.resultKind,
+              unit: v.unit,
+              refLow,
+              refHigh,
+              refText: v.refText,
+              interpretation: v.interpretation,
+              sortOrder: Number(v.sortOrder || 0),
+              tatHours: Number(v.tatHours || 24),
+              ...(mayEdit ? {
+                name: String(v.name).trim(),
+                billGroup: v.billGroup,
+                ...(v.price !== '' ? { price: Number(v.price) } : {}),
+              } : {}),
+            };
+            const saved = await API.patch(`/api/masters/lab-tests/${existing.id}`, payload);
+            UI.ok(`${saved.name} updated.`);
+            if (groupMoved) { APP.reload(); return; }
+            Object.assign(existing, saved);
+            if (mayEdit && v.price !== '') existing.priced = 1;
+            onDone(saved);
+          }
+        } catch (err) {
+          UI.err(err.message);
+          return 'keep';
+        }
+      },
     });
   }
 

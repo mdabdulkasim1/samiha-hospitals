@@ -469,16 +469,19 @@ router.get('/catalogue', wrap((req, res) => {
       // reviews and corrects it.
       `SELECT id, code, name, bill_group, price, 0 AS tax_pct, 'test' AS kind, category,
               component_of, active, unit, ref_low, ref_high, ref_text,
-              result_kind, discipline, method, sample_type, ref_verified_at, ${DIRECTORY}
+              result_kind, discipline, method, sample_type, interpretation,
+              low_note, high_note, sort_order, tat_hours, ref_verified_at, ${DIRECTORY}
          FROM lab_tests ${all ? '' : `WHERE active = 1 AND ${SELLABLE}`}`
     ).all(),
   ];
 
   // Group order is the order of a visit, not the alphabet: what a patient is
   // charged for first comes first.
-  const ORDER = ['Consultation', 'Health packages', 'Procedures & treatment', 'Blood tests',
-    'Urine & stool', 'X-ray', 'Ultrasound & Doppler', 'ECG & heart', 'Nursing & ward',
-    'Ambulance & other'];
+  const ORDER = ['Consultation', 'Health packages', 'Procedures & treatment', 'Nursing & ward',
+    'Pharmacy services', 'Haematology', 'Clinical Biochemistry', 'Serology & Immunology',
+    'Microbiology & Cultures', 'Molecular Biology', 'Clinical Pathology', 'Blood tests',
+    'Urine & stool', 'Histopathology & cytology', 'X-ray', 'Ultrasound & Doppler',
+    'ECG & heart', 'Front office & records', 'Ambulance & other'];
   const rank = (g) => { const i = ORDER.indexOf(g); return i === -1 ? ORDER.length : i; };
 
   const byGroup = new Map();
@@ -490,7 +493,13 @@ router.get('/catalogue', wrap((req, res) => {
   if (!seesPrices(req.user)) for (const it of items) it.price = null;
 
   res.json([...byGroup.entries()]
-    .map(([group, rows]) => ({ group, items: rows.sort((a, b) => a.name.localeCompare(b.name)) }))
+    .map(([group, rows]) => ({
+      group,
+      items: rows.sort((a, b) =>
+        String(a.sub_group || '').localeCompare(String(b.sub_group || ''))
+        || ((a.sort_order || 0) - (b.sort_order || 0))
+        || a.name.localeCompare(b.name)),
+    }))
     .sort((a, b) => rank(a.group) - rank(b.group) || a.group.localeCompare(b.group)));
 }));
 
@@ -640,29 +649,55 @@ router.patch('/lab-tests/:id', requireRole('admin', 'lab'), wrap((req, res) => {
     throw badRequest('The low end of the range cannot be above the high end.');
   }
 
+  const optStr = (key, cur) => (req.body[key] === undefined ? cur : (str(req.body[key]) || null));
+  const nextBillGroup = str(req.body.billGroup, row.bill_group);
+  const nextDiscipline = req.body.discipline === undefined
+    ? row.discipline
+    : (str(req.body.discipline) || row.discipline);
+
   // As above: the rate carries the stamp that says somebody decided it,
   // and reference edits stamp ref_verified_at / ref_verified_by for NABH.
   const pricedTest = req.body.price !== undefined;
   const rangeTouched = req.body.unit !== undefined || req.body.refLow !== undefined
-    || req.body.refHigh !== undefined || req.body.refText !== undefined;
+    || req.body.refHigh !== undefined || req.body.refText !== undefined
+    || req.body.method !== undefined;
   db.prepare(
     `UPDATE lab_tests
-        SET name = ?, price = ?, bill_group = ?, active = ?,
-            unit = ?, ref_low = ?, ref_high = ?, ref_text = ?,
+        SET name = ?, price = ?, bill_group = ?, category = ?, sub_group = ?, discipline = ?,
+            sample_type = ?, method = ?, result_kind = ?, component_of = ?, sort_order = ?,
+            tat_hours = ?, active = ?, unit = ?, ref_low = ?, ref_high = ?, ref_text = ?,
+            interpretation = ?, low_note = ?, high_note = ?,
             rate_set_at = CASE WHEN ${pricedTest ? 1 : 0} THEN datetime('now') ELSE rate_set_at END,
             rate_set_by = CASE WHEN ${pricedTest ? 1 : 0} THEN ${Number(req.user.id)} ELSE rate_set_by END,
             ref_verified_at = CASE WHEN ${rangeTouched ? 1 : 0} THEN datetime('now') ELSE ref_verified_at END,
             ref_verified_by = CASE WHEN ${rangeTouched ? 1 : 0} THEN ${Number(req.user.id)} ELSE ref_verified_by END
       WHERE id = ?`
-  ).run(str(req.body.name, row.name), price, str(req.body.billGroup, row.bill_group),
-        req.body.active === undefined ? row.active : (req.body.active ? 1 : 0),
-        req.body.unit === undefined ? row.unit : (str(req.body.unit) || null),
-        refLow, refHigh,
-        req.body.refText === undefined ? row.ref_text : (str(req.body.refText) || null), id);
+  ).run(
+    str(req.body.name, row.name), price, nextBillGroup,
+    str(req.body.category, row.category),
+    optStr('subGroup', row.sub_group), nextDiscipline,
+    optStr('sampleType', row.sample_type), optStr('method', row.method),
+    str(req.body.resultKind, row.result_kind || 'numeric'),
+    optStr('componentOf', row.component_of),
+    req.body.sortOrder === undefined ? (row.sort_order || 0) : int(req.body.sortOrder, 0),
+    req.body.tatHours === undefined ? (row.tat_hours || 24) : (int(req.body.tatHours, 24) || 24),
+    req.body.active === undefined ? row.active : (req.body.active ? 1 : 0),
+    optStr('unit', row.unit), refLow, refHigh,
+    optStr('refText', row.ref_text),
+    optStr('interpretation', row.interpretation),
+    optStr('lowNote', row.low_note),
+    optStr('highNote', row.high_note),
+    id
+  );
 
   audit.log(req, 'update', 'lab_test', id, {
-    from: { price: row.price, refLow: row.ref_low, refHigh: row.ref_high, refText: row.ref_text },
-    to: { price, refLow, refHigh, refText: req.body.refText === undefined ? row.ref_text : req.body.refText },
+    from: { price: row.price, subGroup: row.sub_group, refLow: row.ref_low, refHigh: row.ref_high, refText: row.ref_text },
+    to: {
+      price,
+      subGroup: req.body.subGroup === undefined ? row.sub_group : req.body.subGroup,
+      refLow, refHigh,
+      refText: req.body.refText === undefined ? row.ref_text : req.body.refText,
+    },
   });
   const updated = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(id);
   if (!seesPrices(req.user)) updated.price = null;
@@ -913,15 +948,60 @@ router.get('/lab-tests', wrap((req, res) => {
 
 router.post('/lab-tests', requireRole('admin', 'lab'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
+  const code = str(req.body.code).toUpperCase();
+  const existing = db.prepare('SELECT id FROM lab_tests WHERE code = ?').get(code);
+  if (existing) throw conflict(`A test with code "${code}" already exists.`);
+
+  const refLow = req.body.refLow === undefined || req.body.refLow === '' || req.body.refLow === null ? null : num(req.body.refLow);
+  const refHigh = req.body.refHigh === undefined || req.body.refHigh === '' || req.body.refHigh === null ? null : num(req.body.refHigh);
+  if (refLow !== null && refHigh !== null && refLow > refHigh) {
+    throw badRequest('The low end of the range cannot be above the high end.');
+  }
+
+  const price = hasFullAccess(req.user) && req.body.price !== undefined && req.body.price !== ''
+    ? num(req.body.price) : 0;
+  if (price < 0) throw badRequest('A rate cannot be negative.');
+  const priced = hasFullAccess(req.user) && req.body.price !== undefined && req.body.price !== '';
+
+  const billGroup = str(req.body.billGroup, 'Clinical Biochemistry');
+  const category = str(req.body.category,
+    /x-ray|ultrasound|doppler/i.test(billGroup) ? 'radiology' : (/ecg|heart/i.test(billGroup) ? 'cardiology' : 'lab'));
+  const discipline = str(req.body.discipline,
+    billGroup === 'Microbiology & Cultures' ? 'Microbiology'
+      : billGroup === 'Histopathology & cytology' ? 'Histopathology & Cytology'
+      : billGroup === 'Urine & stool' ? 'Clinical Pathology'
+      : /x-ray|ultrasound|doppler/i.test(billGroup) ? 'Radiology'
+      : /ecg|heart/i.test(billGroup) ? 'Cardiology'
+      : billGroup);
+  const subGroup = str(req.body.subGroup) || discipline;
+  const deptName = /x-ray/i.test(billGroup) ? 'X-Ray & Imaging'
+    : /ultrasound|doppler/i.test(billGroup) ? 'Ultrasound & Doppler'
+    : /ecg|heart/i.test(billGroup) ? 'ECG & Cardiac'
+    : 'Laboratory Services';
+
   const info = db.prepare(
-    `INSERT INTO lab_tests (code, name, category, sample_type, unit, ref_low, ref_high, ref_text, price, tat_hours)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(str(req.body.code).toUpperCase(), str(req.body.name), str(req.body.category, 'lab'),
-        str(req.body.sampleType), str(req.body.unit),
-        req.body.refLow === undefined ? null : num(req.body.refLow),
-        req.body.refHigh === undefined ? null : num(req.body.refHigh),
-        str(req.body.refText), num(req.body.price, 0), int(req.body.tatHours, 24) || 24);
-  res.status(201).json({ id: info.lastInsertRowid });
+    `INSERT INTO lab_tests
+       (code, name, category, bill_group, section, department_name, sub_group, discipline,
+        sample_type, method, result_kind, unit, ref_low, ref_high, ref_text,
+        interpretation, low_note, high_note, component_of, sort_order,
+        price, tat_hours, active, rate_set_at, rate_set_by, ref_verified_at, ref_verified_by)
+     VALUES (?, ?, ?, ?, 'Diagnosis & Services', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+             CASE WHEN ? THEN datetime('now') ELSE NULL END,
+             CASE WHEN ? THEN ? ELSE NULL END,
+             datetime('now'), ?)`
+  ).run(
+    code, str(req.body.name), category, billGroup, deptName, subGroup, discipline,
+    str(req.body.sampleType) || null, str(req.body.method) || null,
+    str(req.body.resultKind, 'numeric'), str(req.body.unit) || null,
+    refLow, refHigh, str(req.body.refText) || null,
+    str(req.body.interpretation) || null, str(req.body.lowNote) || null, str(req.body.highNote) || null,
+    str(req.body.componentOf) || null, int(req.body.sortOrder, 0),
+    price, int(req.body.tatHours, 24) || 24,
+    priced ? 1 : 0, priced ? 1 : 0, req.user.id, req.user.id
+  );
+  const created = db.prepare('SELECT * FROM lab_tests WHERE id = ?').get(info.lastInsertRowid);
+  if (!seesPrices(req.user)) created.price = null;
+  res.status(201).json(created);
 }));
 
 /* ------------------------------------------------------- health packages
