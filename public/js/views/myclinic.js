@@ -30,9 +30,11 @@
       ]);
 
       const s = data.summary;
+      const today = UI.today();
+      const isToday = date === today;
       el.innerHTML = `
         <div class="card mb"><div class="card-body">
-          <div class="row-between" style="flex-wrap:wrap;gap:10px">
+          <div class="row-between" style="flex-wrap:wrap;gap:12px">
             <div>
               <div class="muted small">Clinic day</div>
               <div style="font-size:20px;font-weight:700">${UI.esc(data.label)}</div>
@@ -41,16 +43,23 @@
                 : (data.hours ? 'Visiting hours ' + UI.esc(data.hours) : 'No visiting hours fixed for this day')}
                 ${data.doctor.room_no ? ' · Room ' + UI.esc(data.doctor.room_no) : ''}</div>
             </div>
-            <div class="btn-row" style="align-items:center;flex-wrap:wrap;gap:8px">
+            <div class="clinic-day-controls">
               ${data.doctors && data.doctors.length > 0 ? `
-                <label class="muted small" style="margin-right:2px">Doctor:</label>
-                <select id="d-doctor" style="max-width:240px;font-weight:600;padding:6px 10px;border-radius:6px;border:1px solid var(--border)">
+                <label class="muted small" for="d-doctor">Doctor:</label>
+                <select id="d-doctor" class="clinic-day-doctor">
                   ${data.doctors.map(d => `<option value="${d.id}" ${d.id === data.doctor.id ? 'selected' : ''}>${UI.esc(d.name)}${d.specialization ? ' · ' + UI.esc(d.specialization) : ''}</option>`).join('')}
                 </select>
               ` : ''}
-              <button class="btn ghost sm" id="d-prev">← Previous day</button>
-              <input type="date" id="d-date" value="${UI.esc(date)}" style="max-width:165px">
-              <button class="btn ghost sm" id="d-next">Next day →</button>
+              <div class="date-nav" role="group" aria-label="Clinic date navigation">
+                <button type="button" class="date-nav-btn prev" id="d-prev" title="Previous day" aria-label="Previous day">
+                  <span class="date-nav-chev" aria-hidden="true">‹</span><span>Prev</span>
+                </button>
+                <input type="date" id="d-date" class="date-nav-input" value="${UI.esc(date)}" aria-label="Select clinic date">
+                <button type="button" class="date-nav-btn next" id="d-next" title="Next day" aria-label="Next day">
+                  <span>Next</span><span class="date-nav-chev" aria-hidden="true">›</span>
+                </button>
+              </div>
+              <button type="button" class="btn ghost sm date-today-btn${isToday ? ' is-today' : ''}" id="d-today"${isToday ? ' disabled aria-current="date"' : ''}>Today</button>
             </div>
           </div>
         </div></div>
@@ -141,9 +150,10 @@
           APP.navigate('myclinic', { date, doctorId: e.target.value });
         });
       }
-      el.querySelector('#d-date').addEventListener('change', (e) => go(e.target.value));
+      el.querySelector('#d-date').addEventListener('change', (e) => { if (e.target.value) go(e.target.value); });
       el.querySelector('#d-prev').addEventListener('click', () => go(shift(date, -1)));
       el.querySelector('#d-next').addEventListener('click', () => go(shift(date, 1)));
+      el.querySelector('#d-today').addEventListener('click', () => go(today));
     },
   });
 
@@ -220,8 +230,8 @@
   }
 
   function shift(dateStr, days) {
-    const d = new Date(dateStr + 'T00:00:00');
-    d.setDate(d.getDate() + days);
+    const d = new Date(dateStr + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
     return d.toISOString().slice(0, 10);
   }
 

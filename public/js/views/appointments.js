@@ -597,7 +597,7 @@
               doctorId: a.doctor_id,
               departmentId: a.department_id,
               appointmentId: a.id,
-              reasonForVisit: a.reason || 'Appointment visit',
+              reasonForVisit: a.reason || '',
             });
             if (arriveRes && arriveRes.queueToken) {
               UI.ok(`${a.display_name || 'Patient'} checked in — token #${arriveRes.queueToken.label}.`);

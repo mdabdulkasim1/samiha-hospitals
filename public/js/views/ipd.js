@@ -9,11 +9,15 @@
     async render(el, params) {
       if (params.admissionId) return renderAdmission(el, Number(params.admissionId));
 
+      const canManage = APP.can(['ward']);
+      const activeTab = (params.tab === 'manage' && canManage) ? 'manage'
+        : (params.tab === 'patients' ? 'patients' : 'beds');
+
       APP.actions(APP.can(['ward', 'nurse', 'doctor', 'reception'])
         ? [{ id: 'admit', label: '+ Admit patient', kind: '', onClick: openAdmit }] : []);
 
       const [wards, admissions] = await Promise.all([
-        API.get('/api/ipd/wards'),
+        API.get('/api/ipd/wards' + (canManage ? '?includeInactive=1' : '')),
         API.get('/api/ipd/admissions?status=admitted'),
       ]);
 
@@ -28,20 +32,27 @@
         </div>
 
         <div class="tabs" id="i-tabs">
-          <button class="active" data-tab="beds">Bed board</button>
-          <button data-tab="patients">In-patients</button>
+          <button class="${activeTab === 'beds' ? 'active' : ''}" data-tab="beds">Bed board</button>
+          <button class="${activeTab === 'patients' ? 'active' : ''}" data-tab="patients">In-patients</button>
+          ${canManage ? `<button class="${activeTab === 'manage' ? 'active' : ''}" data-tab="manage">Manage wards &amp; beds</button>` : ''}
         </div>
         <div id="i-body"></div>`;
 
       const body = el.querySelector('#i-body');
+      const activeWards = wards.wards.filter((w) => Number(w.active) === 1);
+      const reloadToManage = () => {
+        if (params.tab === 'manage') APP.reload();
+        else APP.navigate('ipd', { tab: 'manage' });
+      };
+
       const tabs = {
         beds() {
-          body.innerHTML = wards.wards.map((w) => `<div class="card">
+          body.innerHTML = activeWards.map((w) => `<div class="card">
             <div class="card-head"><h3>${UI.esc(w.name)}</h3>
               ${UI.badge(UI.titleise(w.kind), 'teal')}
               <span class="muted small">${w.occupied}/${w.total} occupied${w.floor ? ' · ' + UI.esc(w.floor) + ' floor' : ''}</span></div>
             <div class="card-body"><div class="bed-grid">
-              ${w.beds.map((b) => `<div class="bed ${b.status}" data-bed="${b.id}" data-admission="${b.admission_id || ''}">
+              ${w.beds.filter((b) => Number(b.active) === 1).map((b) => `<div class="bed ${b.status}" data-bed="${b.id}" data-admission="${b.admission_id || ''}">
                 <b>${UI.esc(b.bed_no)}</b>
                 <div>${UI.esc(UI.titleise(b.status))}</div>
                 ${b.patient_name ? `<div class="who">${UI.esc(b.patient_name)}<br>${UI.esc(b.ip_no || '')}</div>` : ''}
@@ -72,12 +83,67 @@
           ], admissions, { emptyText: 'No patients currently admitted.' });
           UI.bindRows(host, admissions, (a) => APP.navigate('ipd', { admissionId: a.id }));
         },
+
+        manage() {
+          const allBeds = new Map();
+          wards.wards.forEach((w) => w.beds.forEach((b) => allBeds.set(b.id, b)));
+
+          body.innerHTML = `
+            <div class="row-between mb">
+              <div class="muted small">Add or update wards, bed numbers, daily room tariffs and bed availability.</div>
+              <button type="button" class="btn sm" id="m-add-ward">+ Add ward</button>
+            </div>
+            ${wards.wards.length ? wards.wards.map((w) => `
+              <div class="card mb">
+                <div class="card-head">
+                  <h3>${UI.esc(w.name)}</h3>
+                  <code>${UI.esc(w.code)}</code>
+                  ${UI.badge(UI.titleise(w.kind), 'teal')}
+                  ${Number(w.active) === 1 ? '' : UI.badge('Inactive', 'danger')}
+                  <span class="muted small">${w.occupied}/${w.total} occupied${w.floor ? ' · ' + UI.esc(w.floor) + ' floor' : ''}</span>
+                  <div class="btn-row" style="margin-left:auto">
+                    <button type="button" class="btn ghost sm" data-edit-ward="${w.id}">Edit ward</button>
+                    <button type="button" class="btn sm" data-add-bed="${w.id}">+ Add bed</button>
+                  </div>
+                </div>
+                <div class="card-body tight">
+                  ${UI.table([
+                    { label: 'Bed no', render: (b) => `<b>${UI.esc(b.bed_no)}</b>` },
+                    ...(APP.seesPrices() ? [{ label: 'Tariff / day', num: true, render: (b) => UI.money(b.tariff_per_day || 0) }] : []),
+                    { label: 'Status', render: (b) => UI.badge(UI.titleise(b.status),
+                      b.status === 'vacant' ? 'ok' : b.status === 'occupied' ? 'crimson' : b.status === 'cleaning' ? 'warn' : '') },
+                    { label: 'State', render: (b) => Number(b.active) === 1
+                      ? UI.badge('Active', 'teal') : UI.badge('Inactive', 'danger') },
+                    { label: 'Patient', render: (b) => b.patient_name
+                      ? `<a href="#/ipd?admissionId=${b.admission_id}"><b>${UI.esc(b.patient_name)}</b></a> <span class="muted small">${UI.esc(b.ip_no || '')}</span>`
+                      : '<span class="muted">—</span>' },
+                    { label: '', render: (b) => `<button type="button" class="btn ghost sm" data-edit-bed="${b.id}">Edit</button>` },
+                  ], w.beds, { emptyText: 'No beds in this ward yet — click "+ Add bed".' })}
+                </div>
+              </div>
+            `).join('') : `<div class="card"><div class="card-body">${UI.empty('No wards configured yet. Click "+ Add ward" to create one.', '🛏️')}</div></div>`}`;
+
+          body.querySelector('#m-add-ward').addEventListener('click', () => openWardForm(null, reloadToManage));
+          body.querySelectorAll('[data-edit-ward]').forEach((btn) => btn.addEventListener('click', () => {
+            const w = wards.wards.find((x) => x.id === Number(btn.dataset.editWard));
+            if (w) openWardForm(w, reloadToManage);
+          }));
+          body.querySelectorAll('[data-add-bed]').forEach((btn) => btn.addEventListener('click', () => {
+            const w = wards.wards.find((x) => x.id === Number(btn.dataset.addBed));
+            if (w) openBedForm(null, w, wards.wards, reloadToManage);
+          }));
+          body.querySelectorAll('[data-edit-bed]').forEach((btn) => btn.addEventListener('click', () => {
+            const b = allBeds.get(Number(btn.dataset.editBed));
+            const w = b ? wards.wards.find((x) => x.id === b.ward_id) : null;
+            if (b) openBedForm(b, w, wards.wards, reloadToManage);
+          }));
+        },
       };
       el.querySelectorAll('#i-tabs button').forEach((b) => b.addEventListener('click', () => {
         el.querySelectorAll('#i-tabs button').forEach((x) => x.classList.toggle('active', x === b));
         tabs[b.dataset.tab]();
       }));
-      tabs.beds();
+      tabs[activeTab]();
     },
   });
 
@@ -86,6 +152,106 @@
     await API.patch(`/api/ipd/beds/${bedId}`, { status: 'vacant' });
     UI.ok('Bed released.');
     APP.reload();
+  }
+
+  const WARD_KINDS = ['general', 'semi_private', 'private', 'deluxe', 'icu', 'maternity', 'daycare', 'nicu'];
+
+  function openWardForm(ward, onDone) {
+    const editing = Boolean(ward && ward.id);
+    UI.modal({
+      title: editing ? `Edit ward — ${ward.name}` : 'Add a ward',
+      size: 'narrow',
+      body: `<form id="w-form">
+        <div class="grid c2">
+          ${UI.field({ name: 'code', label: 'Ward code', required: true, value: ward ? ward.code : '', placeholder: 'e.g. GW, ICU, PVT' })}
+          ${UI.field({ name: 'kind', label: 'Ward type', required: true, value: ward ? ward.kind : 'general',
+            options: WARD_KINDS.map((k) => ({ value: k, label: UI.titleise(k) })) })}
+        </div>
+        ${UI.field({ name: 'name', label: 'Ward name', required: true, value: ward ? ward.name : '', placeholder: 'e.g. General Ward' })}
+        <div class="grid c2">
+          ${UI.field({ name: 'floor', label: 'Floor', value: ward ? (ward.floor || '') : '', placeholder: 'e.g. Ground, 1st, 2nd' })}
+          ${editing ? UI.field({ name: 'active', label: 'Status', value: String(Number(ward.active) === 1 ? 1 : 0),
+            options: [{ value: '1', label: 'Active' }, { value: '0', label: 'Inactive' }] }) : '<div></div>'}
+        </div>
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">${editing ? 'Update ward' : 'Create ward'}</button>`,
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const form = modal.querySelector('#w-form');
+        if (!form.reportValidity()) return 'keep';
+        const v = UI.formValues(form);
+        if (editing) {
+          await API.patch(`/api/ipd/wards/${ward.id}`, {
+            code: v.code, name: v.name, kind: v.kind, floor: v.floor || '', active: Number(v.active),
+          });
+          UI.ok('Ward updated.');
+        } else {
+          await API.post('/api/ipd/wards', {
+            code: v.code, name: v.name, kind: v.kind, floor: v.floor || '',
+          });
+          UI.ok('Ward created.');
+        }
+        if (onDone) onDone();
+      },
+    });
+  }
+
+  function openBedForm(bed, ward, allWards, onDone) {
+    const editing = Boolean(bed && bed.id);
+    const isOccupied = editing && bed.status === 'occupied';
+    const statuses = isOccupied
+      ? [{ value: 'occupied', label: 'Occupied (patient admitted)' }]
+      : ['vacant', 'cleaning', 'blocked'].map((s) => ({ value: s, label: UI.titleise(s) }));
+
+    UI.modal({
+      title: editing ? `Edit bed — ${bed.bed_no}` : `Add bed to ${ward.name}`,
+      size: 'narrow',
+      body: `<form id="b-form">
+        ${isOccupied ? '<div class="alert warn mb">This bed currently has an admitted patient. Bed status, ward and active state stay locked until discharge or transfer.</div>' : ''}
+        <div class="grid c2">
+          ${UI.field({ name: 'bedNo', label: 'Bed number', required: true, value: bed ? bed.bed_no : '', placeholder: 'e.g. GW-11' })}
+          ${UI.field({ name: 'tariffPerDay', label: 'Daily tariff (₹)', type: 'number', min: 0, step: '0.01', required: true,
+            value: bed && bed.tariff_per_day != null ? bed.tariff_per_day : 0 })}
+        </div>
+        <div class="grid c2">
+          ${editing ? UI.field({ name: 'wardId', label: 'Ward', required: true, value: String(bed.ward_id),
+            disabled: isOccupied,
+            options: allWards.map((w) => ({ value: String(w.id), label: `${w.name} (${w.code})` })) }) : '<div></div>'}
+          ${UI.field({ name: 'status', label: 'Bed status', required: true, value: bed ? bed.status : 'vacant',
+            disabled: isOccupied, options: statuses })}
+        </div>
+        ${editing ? UI.field({ name: 'active', label: 'Active state', value: String(Number(bed.active) === 1 ? 1 : 0),
+          disabled: isOccupied, options: [{ value: '1', label: 'Active' }, { value: '0', label: 'Inactive' }] }) : ''}
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">${editing ? 'Update bed' : 'Add bed'}</button>`,
+      async onAction(act, modal) {
+        if (act !== 'save') return;
+        const form = modal.querySelector('#b-form');
+        if (!form.reportValidity()) return 'keep';
+        const v = UI.formValues(form);
+        if (editing) {
+          const payload = {
+            bedNo: v.bedNo,
+            tariffPerDay: Number(v.tariffPerDay),
+          };
+          if (!isOccupied) {
+            payload.wardId = Number(v.wardId);
+            payload.status = v.status;
+            payload.active = Number(v.active);
+          }
+          await API.patch(`/api/ipd/beds/${bed.id}`, payload);
+          UI.ok('Bed updated.');
+        } else {
+          await API.post(`/api/ipd/wards/${ward.id}/beds`, {
+            bedNo: v.bedNo,
+            tariffPerDay: Number(v.tariffPerDay),
+            status: v.status,
+          });
+          UI.ok('Bed added.');
+        }
+        if (onDone) onDone();
+      },
+    });
   }
 
   // ---------------------------------------------------------------- admit
@@ -497,7 +663,7 @@
 
   const openIpVitals = (id) => simpleForm('Record vitals',
     `<div class="grid c4">
-      ${UI.field({ name: 'tempC', label: 'Temp (°C)', type: 'number', step: '0.1' })}
+      ${UI.field({ name: 'tempC', label: 'Temp (°F)', type: 'number', step: '0.1' })}
       ${UI.field({ name: 'pulse', label: 'Pulse', type: 'number' })}
       ${UI.field({ name: 'bpSystolic', label: 'BP sys', type: 'number' })}
       ${UI.field({ name: 'bpDiastolic', label: 'BP dia', type: 'number' })}

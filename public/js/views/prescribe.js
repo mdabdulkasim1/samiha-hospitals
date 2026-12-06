@@ -562,7 +562,7 @@
         // unsaved sheet has to be saved before it can be printed, and by the
         // time that returns the permission to open a window is gone.
         const printWindow = act === 'print' && !saved
-          ? UI.openPrintWindow({ width: 620, height: 900 }) : null;
+          ? UI.openPrintWindow({ width: 900, height: 1150 }) : null;
 
         const save = async () => {
           if (saved && !editing) return saved;
@@ -788,11 +788,11 @@
 
     const html = `
       <style id="page-style">
-        @page { size: A5 portrait; margin: 34mm 8mm 8mm 8mm; }
+        @page { size: 212mm 284mm; margin: 57mm 14mm 46mm 14mm; }
         html, body {
           margin: 0; padding: 0; background: transparent;
           font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-          font-size: 10px; line-height: 1.4;
+          font-size: 11.5px; line-height: 1.38;
           font-variant-numeric: lining-nums tabular-nums;
           -webkit-font-smoothing: antialiased;
         }
@@ -803,156 +803,166 @@
         @media print {
           html, body { margin: 0 !important; padding: 0 !important; background: transparent !important; }
           .sheet { width: 100% !important; padding: 0 !important; margin: 0 !important; box-shadow: none !important; }
-          .letterhead-guide, .no-print { display: none !important; }
+          .letterhead-guide, .letterfoot-guide, .no-print { display: none !important; }
           .plain-header { display: none !important; }
+          .sheet.plain-mode .plain-header { display: block !important; }
+          tr { page-break-inside: avoid; }
+          .sheet .block, .stamp-row { page-break-inside: avoid; }
         }
         @media screen {
           html, body { margin: 0; background: #eef1f3; }
           body { padding: 14px 0 30px; }
           .sheet {
-            width: 148mm; min-height: 210mm; box-sizing: border-box;
-            padding: 34mm 8mm 8mm 8mm; background: #fff;
-            box-shadow: 0 2px 14px rgba(0,0,0,0.18); margin: 0 auto;
+            width: 212mm; min-height: 284mm; box-sizing: border-box;
+            padding: 57mm 14mm 46mm 14mm; background: #fff;
+            box-shadow: 0 4px 18px rgba(0,0,0,0.18); margin: 0 auto;
             position: relative;
           }
           .sheet.plain-mode {
-            padding: 9mm 8mm 8mm 8mm;
+            width: 210mm; min-height: 297mm;
+            padding: 10mm 14mm 12mm 14mm;
           }
           .sheet.plain-mode .plain-header {
             display: block !important;
           }
-          .sheet.plain-mode .letterhead-guide {
+          .sheet.plain-mode .letterhead-guide,
+          .sheet.plain-mode .letterfoot-guide {
             display: none !important;
           }
           .letterhead-guide {
-            position: absolute; top: 0; left: 0; right: 0; height: 32mm;
+            position: absolute; top: 0; left: 0; right: 0; height: 55mm;
             border-bottom: 2px dashed #9E1B34; background: rgba(158, 27, 52, 0.04);
             display: flex; flex-direction: column; align-items: center; justify-content: center;
-            color: #9E1B34; font-size: 9.5px; font-weight: 700; letter-spacing: 0.8px;
+            color: #9E1B34; font-size: 11px; font-weight: 700; letter-spacing: 0.8px;
             box-sizing: border-box; text-align: center; line-height: 1.4;
             pointer-events: none;
           }
-          .letterhead-guide .sub { font-size: 8px; font-weight: normal; opacity: 0.8; }
+          .letterhead-guide .sub { font-size: 8.5px; font-weight: normal; opacity: 0.8; }
+          .letterfoot-guide {
+            position: absolute; bottom: 0; left: 0; right: 0; height: 44mm;
+            border-top: 2px dashed #176B7C; background: rgba(23, 107, 124, 0.04);
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: #176B7C; font-size: 11px; font-weight: 700; letter-spacing: 0.8px;
+            box-sizing: border-box; text-align: center; line-height: 1.4;
+            pointer-events: none;
+          }
+          .letterfoot-guide .sub { font-size: 8.5px; font-weight: normal; opacity: 0.8; }
           .no-print-bar {
-            width: 148mm; margin: 0 auto 10px; display: flex; align-items: center;
-            justify-content: space-between; background: #fff; padding: 8px 14px;
-            border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); font-size: 11.5px;
+            width: 212mm; margin: 0 auto 10px; display: flex; align-items: center;
+            justify-content: space-between; background: #fff; padding: 10px 16px;
+            border-radius: 6px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); font-size: 12px;
             box-sizing: border-box;
           }
         }
 
-        .plain-header .head { text-align: center; border-bottom: 1.6px solid #9E1B34; padding-bottom: 7px; margin-bottom: 8px; }
+        .plain-header .head { text-align: center; border-bottom: 2px solid #9E1B34; padding-bottom: 6px; margin-bottom: 8px; }
         .plain-header .clinic {
-          font-family: Georgia, "Times New Roman", serif; font-size: 18px; font-weight: 700;
+          font-family: Georgia, "Times New Roman", serif; font-size: 20px; font-weight: 700;
           letter-spacing: .3px; color: #9E1B34; line-height: 1.2;
         }
         .plain-header .tag {
-          font-size: 7.5px; letter-spacing: 2.2px; text-transform: uppercase;
+          font-size: 9px; letter-spacing: 2.2px; text-transform: uppercase;
           color: #176B7C; margin-top: 3px; font-weight: 600;
         }
-        .plain-header .addr { font-size: 9px; color: #5A6B74; margin-top: 4px; }
+        .plain-header .addr { font-size: 10.5px; color: #5A6B74; margin-top: 4px; }
         .plain-header .doc-title {
-          margin-top: 7px; font-size: 10px; font-weight: 700; letter-spacing: 3px;
+          margin-top: 7px; font-size: 13px; font-weight: 700; letter-spacing: 3px;
           text-transform: uppercase; color: #176B7C;
         }
 
         /* The patient strip: label above value */
         .sheet .who {
-          display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px 10px;
-          padding: 6px 0 8px; border-bottom: 1px solid #E4EAED;
+          display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 12px;
+          padding: 5px 0 7px; border-bottom: 1.5px solid #D5DEE2;
         }
         .sheet .who > div { min-width: 0; }
         .sheet .who .k {
-          font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
-          color: #8B9AA2; font-weight: 700;
+          font-size: 8.5px; letter-spacing: .8px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700; line-height: 1.2;
         }
-        .sheet .who .v { font-size: 10.5px; font-weight: 600; margin-top: 1px; }
-        .sheet .who .v.lead { font-size: 12px; font-weight: 700; }
+        .sheet .who .v { font-size: 12px; font-weight: 600; margin-top: 1px; line-height: 1.25; }
+        .sheet .who .v.lead { font-size: 14.5px; font-weight: 800; }
 
-        .sheet .block { margin-top: 7px; }
+        .sheet .block { margin-top: 6px; }
         .sheet .block .k {
-          font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
-          color: #8B9AA2; font-weight: 700;
+          font-size: 8.5px; letter-spacing: .8px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700;
         }
-        .sheet .block p { margin: 1px 0 0; white-space: pre-wrap; font-size: 10px; }
-        .sheet .block .strong { font-weight: 700; font-size: 10.5px; }
-        .sheet .warn { color: #B03A2E; font-weight: 700; margin-top: 6px; font-size: 10px; }
+        .sheet .block p { margin: 1px 0 0; white-space: pre-wrap; font-size: 11.5px; line-height: 1.35; }
+        .sheet .block .strong { font-weight: 700; font-size: 12px; }
+        .sheet .warn { color: #B03A2E; font-weight: 700; margin-top: 6px; font-size: 11.5px; }
 
         .rx-symbol {
           font-family: Georgia, "Times New Roman", serif; font-size: 22px; line-height: 1;
-          margin: 8px 0 2px; color: #9E1B34; font-weight: 700;
+          margin: 7px 0 2px; color: #9E1B34; font-weight: 700;
         }
         .sheet table { width: 100%; border-collapse: collapse; margin-top: 4px; }
         .sheet table th {
-          text-align: left; font-size: 7px; letter-spacing: .8px; text-transform: uppercase;
-          color: #8B9AA2; font-weight: 700; border-bottom: 1px solid #16232B; padding: 2px 4px 3px;
+          text-align: left; font-size: 8.5px; letter-spacing: .8px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700; border-bottom: 1.5px solid #16232B; padding: 3px 5px 4px;
         }
-        .sheet table td { padding: 5px 4px; border-bottom: 1px solid #EDF1F3; vertical-align: top; font-size: 10px; }
+        .sheet table td { padding: 4.5px 5px; border-bottom: 1px solid #EDF1F3; vertical-align: top; font-size: 11.5px; }
         .sheet table tr:last-child td { border-bottom: 0; }
         .sheet .num { text-align: right; white-space: nowrap; }
 
-        .rx-med { font-weight: 700; font-size: 11px; }
-        .rx-how { margin-top: 1px; font-size: 10.5px; }
+        .rx-med { font-weight: 700; font-size: 12.5px; }
+        .rx-how { margin-top: 1px; font-size: 11.5px; }
         .rx-pat {
           display: inline-block; font-weight: 800; letter-spacing: 0.5px; color: #9E1B34;
-          border: 1px solid #9E1B34; border-radius: 3px; padding: 0 4px; margin-right: 5px;
-          font-size: 9.5px;
+          border: 1.2px solid #9E1B34; border-radius: 3px; padding: 0 5px; margin-right: 5px;
+          font-size: 10px;
         }
-        .rx-sig { color: #5A6B74; font-size: 9px; margin-top: 2px; }
-        .rx-key { margin-top: 4px; font-size: 8px; color: #8B9AA2; font-style: italic; }
+        .rx-sig { color: #5A6B74; font-size: 10px; margin-top: 2px; }
+        .rx-key { margin-top: 4px; font-size: 8.5px; color: #8B9AA2; font-style: italic; }
         .sheet table.dx { width: 100%; border-collapse: collapse; margin-top: 2px; }
-        .sheet table.dx td { border: 0; padding: 1px 0; vertical-align: top; }
-        .dx-rank { width: 62px; font-size: 7.5px; letter-spacing: .06em; text-transform: uppercase;
-                   color: #8B9AA2; font-weight: 600; padding-top: 2px !important; }
-        .dx-code { width: 56px; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; font-size: 10px; }
-        .dx-term { font-weight: 600; font-size: 10px; }
-        .dx-note { margin-top: 3px; color: #5A6B74; font-size: 9px; }
+        .sheet table.dx td { border: 0; padding: 1.5px 0; vertical-align: top; }
+        .dx-rank { width: 76px; font-size: 8.5px; letter-spacing: .06em; text-transform: uppercase;
+                   color: #6C7D86; font-weight: 600; padding-top: 2px !important; }
+        .dx-code { width: 64px; font-weight: 700; font-variant-numeric: lining-nums tabular-nums; font-size: 11.5px; }
+        .dx-term { font-weight: 600; font-size: 11.5px; }
+        .dx-note { margin-top: 3px; color: #5A6B74; font-size: 10.5px; }
         .rx-qty { font-weight: 700; white-space: nowrap; }
 
         .sheet .stamp-row {
-          margin-top: 14px; display: flex; justify-content: flex-end; gap: 10mm;
+          margin-top: 10px; display: flex; justify-content: flex-end; gap: 10mm;
         }
-        .sheet .stamp { text-align: center; width: 54mm; }
+        .sheet .stamp { text-align: center; width: 58mm; }
         .sheet .stamp .box {
-          height: 18mm; border: 1px dashed #B9C6CC; border-radius: 3px;
+          height: 14mm; border: 1px dashed #B9C6CC; border-radius: 3px;
           display: flex; align-items: center; justify-content: center; overflow: hidden;
         }
         .sheet .stamp .box.signed { border: 0; border-bottom: 1px solid #16232B; border-radius: 0; }
-        .sheet .stamp .box img { max-height: 16mm; max-width: 100%; object-fit: contain; }
+        .sheet .stamp .box img { max-height: 13mm; max-width: 100%; object-fit: contain; }
         .sheet .stamp .cap {
-          margin-top: 3px; font-size: 7px; color: #8B9AA2;
+          margin-top: 3px; font-size: 8.5px; color: #6C7D86;
           letter-spacing: .8px; text-transform: uppercase; font-weight: 600;
         }
         .sheet .stamp .cap b {
-          display: block; font-size: 8.5px; color: #16232B;
+          display: block; font-size: 10px; color: #16232B;
           letter-spacing: 0; text-transform: none; font-weight: 700;
         }
-        .sheet .bmi-band { color: #8B9AA2; font-weight: 500; font-size: 8.5px; }
+        .sheet .bmi-band { color: #8B9AA2; font-weight: 500; font-size: 9.5px; }
         .sheet .note {
-          margin-top: 10px; border-top: 1px solid #E4EAED; padding-top: 4px;
-          font-size: 7.5px; color: #8B9AA2; text-align: center; line-height: 1.4;
+          margin-top: 8px; border-top: 1px solid #E4EAED; padding-top: 4px;
+          font-size: 8.5px; color: #8B9AA2; text-align: center; line-height: 1.35;
         }
       </style>
 
       <script>
         function setPrintMode(mode) {
           var sheet = document.querySelector('.sheet');
-          var pageStyle = document.querySelector('#page-style');
+          var plainStyle = document.getElementById('plain-page-style');
           if (mode === 'plain') {
             sheet.classList.add('plain-mode');
-            pageStyle.innerHTML = pageStyle.innerHTML.replace(/margin:\s*34mm 8mm 8mm 8mm/, 'margin: 9mm 8mm 8mm 8mm');
-            var p = document.getElementById('print-plain-override');
-            if (!p) {
-              p = document.createElement('style');
-              p.id = 'print-plain-override';
-              p.innerHTML = '@media print { .plain-header { display: block !important; } }';
-              document.head.appendChild(p);
+            if (!plainStyle) {
+              plainStyle = document.createElement('style');
+              plainStyle.id = 'plain-page-style';
+              plainStyle.innerHTML = '@page { size: A4 portrait; margin: 10mm 14mm 12mm 14mm; }';
+              document.head.appendChild(plainStyle);
             }
           } else {
             sheet.classList.remove('plain-mode');
-            pageStyle.innerHTML = pageStyle.innerHTML.replace(/margin:\s*9mm 8mm 8mm 8mm/, 'margin: 34mm 8mm 8mm 8mm');
-            var p = document.getElementById('print-plain-override');
-            if (p) p.remove();
+            if (plainStyle) plainStyle.remove();
           }
         }
       </script>
@@ -962,20 +972,25 @@
           <span style="font-weight:700;color:#16232B">Stationery:</span>
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
             <input type="radio" name="rx_stationery" value="letterhead" checked onchange="setPrintMode(this.value)">
-            <b>Pre-printed Letterhead (A5 · 32mm header)</b>
+            <b>Pre-printed Letterhead (A4 · 212×284mm · 55mm header / 44mm footer)</b>
           </label>
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
             <input type="radio" name="rx_stationery" value="plain" onchange="setPrintMode(this.value)">
-            <span>Plain Paper (with header)</span>
+            <span>Plain Paper (A4 · with header)</span>
           </label>
         </div>
-        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:5px 14px;border-radius:4px;font-weight:700;cursor:pointer;font-size:11px">🖨️ Print</button>
+        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:6px 16px;border-radius:4px;font-weight:700;cursor:pointer;font-size:12px;white-space:nowrap;flex-shrink:0">🖨️ Print</button>
       </div>
 
       <div class="sheet">
         <div class="letterhead-guide">
-          <span>✂ 32mm PRE-PRINTED LETTERHEAD ZONE</span>
-          <span class="sub">Header &amp; logo already printed on physical stationery</span>
+          <span>✂ 55mm PRE-PRINTED LETTERHEAD ZONE</span>
+          <span class="sub">Hospital name &amp; logo already printed on physical stationery (212mm × 284mm)</span>
+        </div>
+
+        <div class="letterfoot-guide">
+          <span>✂ 44mm PRE-PRINTED FOOTER ZONE</span>
+          <span class="sub">Services &amp; contact info already printed on physical stationery</span>
         </div>
 
         <div class="plain-header" style="display:none">
@@ -1022,8 +1037,8 @@
 
         <div class="rx-symbol">℞</div>
         <table>
-          <thead><tr><th style="width:16px"></th><th>Medicine and how to take it</th>
-            <th class="num">Total</th></tr></thead>
+          <thead><tr><th style="width:24px"></th><th>Medicine and how to take it</th>
+            <th class="num" style="width:110px">Total</th></tr></thead>
           <tbody>${sheet.items.map((it, i) => {
             const line = {
               doseMorning: it.dose_morning, doseAfternoon: it.dose_afternoon, doseNight: it.dose_night,
@@ -1071,7 +1086,7 @@
           and complete the full course.
         </div>
       </div>`;
-    UI.printSheet(html, `Prescription ${sheet.rx_no}`, windowRef, { watermark: false });
+    UI.printSheet(html, `Prescription ${sheet.rx_no}`, windowRef, { watermark: false, width: 900, height: 1150 });
   }
 
   /** Reprint an already-signed prescription. */

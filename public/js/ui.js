@@ -266,6 +266,49 @@
       });
     },
 
+    /**
+     * Ask for one line of text.
+     *
+     * The small sibling of `confirm`, for the cases where the answer is a
+     * name rather than yes or no — a heading somebody needs and the system
+     * did not think of. Resolves to the trimmed text, or null if they
+     * changed their mind.
+     */
+    prompt({ title = 'Enter a value', label = '', value = '', placeholder = '', hint = '',
+      okLabel = 'Save' } = {}) {
+      return new Promise((resolve) => {
+        let answered = false;
+        UI.modal({
+          title,
+          size: 'narrow',
+          body: `<form id="ui-prompt">${UI.field({
+            name: 'value', label: label || title, value, placeholder, hint, required: true,
+          })}</form>`,
+          footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+                   <button class="btn" data-act="ok">${esc(okLabel)}</button>`,
+          onMount(modal) {
+            const input = modal.querySelector('[name=value]');
+            input.focus();
+            // Enter should finish the sentence, not reload the page.
+            modal.querySelector('#ui-prompt').addEventListener('submit', (e) => {
+              e.preventDefault();
+              const btn = modal.querySelector('[data-act=ok]');
+              if (btn) btn.click();
+            });
+          },
+          onAction(act, modal) {
+            if (act !== 'ok') return undefined;
+            const text = String(modal.querySelector('[name=value]').value || '').trim();
+            if (!text) { UI.err('Type something first.'); return 'keep'; }
+            answered = true;
+            resolve(text);
+            return undefined;
+          },
+          onClose() { if (!answered) resolve(null); },
+        });
+      });
+    },
+
     // -------------------------------------------------------------- forms
     /** Collect a form's values into a plain object, by input name. */
     formValues(scope) {

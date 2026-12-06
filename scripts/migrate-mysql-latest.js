@@ -313,12 +313,23 @@ async function run() {
         \`sort_order\` INT NOT NULL DEFAULT 0,
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`cash_categories\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`direction\` VARCHAR(16) NOT NULL,
+        \`name\` VARCHAR(120) NOT NULL,
+        \`sort_order\` INT NOT NULL DEFAULT 0,
+        \`active\` TINYINT NOT NULL DEFAULT 1,
+        \`added_by\` INT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY \`uq_cash_cat_dir_name\` (\`direction\`, \`name\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
 
     for (const q of tableQueries) {
       await conn.query(q);
     }
-    console.log('[migrate] Verified / created all 19 additional MySQL tables.');
+    console.log(`[migrate] Verified / created all ${tableQueries.length} additional MySQL tables.`);
 
     // 2. Ensure missing columns
     const columns = [
@@ -503,6 +514,7 @@ async function run() {
       ['external_referrals', 'idx_ext_ref_consult', 'CREATE INDEX idx_ext_ref_consult ON external_referrals(consultation_id)'],
       ['external_referrals', 'idx_ext_ref_sheet', 'CREATE INDEX idx_ext_ref_sheet ON external_referrals(sheet_id)'],
       ['external_referrals', 'idx_ext_ref_visit', 'CREATE INDEX idx_ext_ref_visit ON external_referrals(visit_id)'],
+      ['cash_categories', 'idx_cash_categories_dir', 'CREATE INDEX idx_cash_categories_dir ON cash_categories(direction, active, sort_order)'],
     ];
 
     for (const [table, idxName, sql] of indexes) {

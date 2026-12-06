@@ -319,7 +319,7 @@
         <div class="grid c4">
           ${UI.field({ name: 'vitalsHeightCm', label: 'Height (cm)', type: 'number', step: '0.1' })}
           ${UI.field({ name: 'vitalsWeightKg', label: 'Weight (kg)', type: 'number', step: '0.1' })}
-          ${UI.field({ name: 'vitalsTempC', label: 'Temperature (°C)', type: 'number', step: '0.1' })}
+          ${UI.field({ name: 'vitalsTempC', label: 'Temperature (°F)', type: 'number', step: '0.1' })}
           ${UI.field({ name: 'vitalsPulse', label: 'Heart rate (bpm)', type: 'number' })}
         </div>
         <div class="grid c4">
@@ -673,7 +673,7 @@
               <dt>Taken</dt><dd>${UI.esc(UI.dateTime(v.recorded_at))}</dd>
               <dt>BP</dt><dd>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')} mmHg</dd>
               <dt>Heart rate</dt><dd>${UI.esc(v.pulse || '—')} bpm</dd>
-              <dt>Temperature</dt><dd>${UI.esc(v.temp_c || '—')} °C</dd>
+              <dt>Temperature</dt><dd>${UI.esc(v.temp_c || '—')} °F</dd>
               <dt>Weight / BMI</dt><dd>${UI.esc(v.weight_kg || '—')} kg / ${UI.esc(v.bmi || '—')}</dd>
             </dl>`; })() : '<div class="muted small">No vital signs recorded yet.</div>'}
           </div></div>
@@ -736,7 +736,7 @@
               { label: 'BP', num: true, render: (v) => v.bp_systolic
                 ? `<span style="color:${bpColour(v)}">${UI.esc(v.bp_systolic)}/${UI.esc(v.bp_diastolic || '—')}</span>` : '—' },
               { label: 'Pulse', num: true, render: (v) => v.pulse ? UI.esc(v.pulse) : '—' },
-              { label: 'Temp', num: true, render: (v) => v.temp_c ? UI.esc(v.temp_c) + ' °C' : '—' },
+              { label: 'Temp', num: true, render: (v) => v.temp_c ? UI.esc(v.temp_c) + ' °F' : '—' },
               { label: 'SpO₂', num: true, render: (v) => v.spo2 ? UI.esc(v.spo2) + '%' : '—' },
               { label: 'Sugar', num: true, render: (v) => v.blood_sugar ? UI.esc(v.blood_sugar) : '—' },
               { label: 'By', render: (v) => UI.esc(v.recorded_by_name || '—') +
@@ -1141,7 +1141,7 @@
             ${box('weightKg', 'weight_kg', 'Weight', { label: 'Weight (kg)', step: '0.1' })}
             ${box('heightCm', 'height_cm', 'Height', { label: 'Height (cm)', step: '0.1',
               hint: existing ? '' : 'Blank keeps the last height on file' })}
-            ${box('tempC', 'temp_c', 'Temperature', { label: 'Temperature (°C)', step: '0.1' })}
+            ${box('tempC', 'temp_c', 'Temperature', { label: 'Temperature (°F)', step: '0.1' })}
           </div>
           <div class="grid c3">
             ${box('bpSystolic', 'bp_systolic', 'BP systolic', { label: 'BP systolic', placeholder: '120' })}

@@ -3,7 +3,7 @@ const express = require('express');
 const { db } = require('../db');
 const { wrap, notFound, conflict, badRequest } = require('../lib/http');
 const { requireRole, seesPrices } = require('../lib/auth');
-const { required, str, int, num, money } = require('../lib/validate');
+const { required, str, int, num, money, oneOf } = require('../lib/validate');
 const { generate } = require('../lib/ids');
 const billing = require('../services/billing');
 const whatsapp = require('../services/whatsapp');
@@ -24,9 +24,15 @@ const viewRoles = requireRole('ward', 'nurse', 'doctor', 'reception', 'cashier',
  * final settlement.
  */
 
+const WARD_KINDS = ['general', 'semi_private', 'private', 'deluxe', 'icu', 'maternity', 'daycare', 'nicu'];
+const BED_STATUSES = ['vacant', 'occupied', 'blocked', 'cleaning'];
+
 // ------------------------------------------------------------ wards and beds
 router.get('/wards', viewRoles, wrap((req, res) => {
-  const wards = db.prepare('SELECT * FROM wards WHERE active = 1 ORDER BY name').all();
+  const includeInactive = req.query.includeInactive === '1';
+  const wards = db.prepare(
+    `SELECT * FROM wards${includeInactive ? '' : ' WHERE active = 1'} ORDER BY active DESC, name`
+  ).all();
   for (const w of wards) {
     w.beds = db.prepare(
       `SELECT b.*, a.id AS admission_id, a.ip_no, p.uhid,
@@ -34,18 +40,20 @@ router.get('/wards', viewRoles, wrap((req, res) => {
          FROM beds b
          LEFT JOIN admissions a ON a.bed_id = b.id AND a.status = 'admitted'
          LEFT JOIN patients p ON p.id = a.patient_id
-        WHERE b.ward_id = ? AND b.active = 1
-        ORDER BY b.bed_no`
+        WHERE b.ward_id = ?${includeInactive ? '' : ' AND b.active = 1'}
+        ORDER BY b.active DESC, b.bed_no`
     ).all(w.id);
-    w.total = w.beds.length;
-    w.occupied = w.beds.filter((b) => b.status === 'occupied').length;
-    w.vacant = w.beds.filter((b) => b.status === 'vacant').length;
+    const activeBeds = w.beds.filter((b) => Number(b.active) === 1);
+    w.total = activeBeds.length;
+    w.occupied = activeBeds.filter((b) => b.status === 'occupied').length;
+    w.vacant = activeBeds.filter((b) => b.status === 'vacant').length;
   }
   if (!seesPrices(req.user)) {
     for (const w of wards) for (const b of w.beds) b.tariff_per_day = null;
   }
-  const total = wards.reduce((s, w) => s + w.total, 0);
-  const occupied = wards.reduce((s, w) => s + w.occupied, 0);
+  const activeWards = wards.filter((w) => Number(w.active) === 1);
+  const total = activeWards.reduce((s, w) => s + w.total, 0);
+  const occupied = activeWards.reduce((s, w) => s + w.occupied, 0);
   res.json({
     wards,
     summary: { total, occupied, vacant: total - occupied,
@@ -55,15 +63,67 @@ router.get('/wards', viewRoles, wrap((req, res) => {
 
 router.post('/wards', requireRole('admin', 'ward'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
-  const info = db.prepare('INSERT INTO wards (code, name, kind, floor) VALUES (?, ?, ?, ?)')
-    .run(str(req.body.code).toUpperCase(), str(req.body.name), str(req.body.kind, 'general'), str(req.body.floor));
+  const code = str(req.body.code).toUpperCase();
+  const name = str(req.body.name);
+  const kind = oneOf(req.body.kind, WARD_KINDS, 'kind') || 'general';
+  const floor = str(req.body.floor) || null;
+  if (!code || !name) throw badRequest('Ward code and name are required.');
+  if (db.prepare('SELECT id FROM wards WHERE UPPER(code) = ?').get(code)) {
+    throw conflict(`A ward with code "${code}" already exists.`);
+  }
+  const info = db.prepare('INSERT INTO wards (code, name, kind, floor, active) VALUES (?, ?, ?, ?, 1)')
+    .run(code, name, kind, floor);
+  audit.log(req, 'ward_create', 'wards', info.lastInsertRowid, { code, name, kind, floor });
   res.status(201).json(db.prepare('SELECT * FROM wards WHERE id = ?').get(info.lastInsertRowid));
 }));
 
+router.patch('/wards/:id', requireRole('admin', 'ward'), wrap((req, res) => {
+  const id = int(req.params.id);
+  const ward = db.prepare('SELECT * FROM wards WHERE id = ?').get(id);
+  if (!ward) throw notFound('Ward not found');
+
+  const code = req.body.code !== undefined ? str(req.body.code).toUpperCase() : ward.code;
+  const name = req.body.name !== undefined ? str(req.body.name) : ward.name;
+  const kind = req.body.kind !== undefined ? (oneOf(req.body.kind, WARD_KINDS, 'kind') || ward.kind) : ward.kind;
+  const floor = req.body.floor !== undefined ? (str(req.body.floor) || null) : ward.floor;
+  const active = req.body.active !== undefined ? (Number(req.body.active) ? 1 : 0) : ward.active;
+
+  if (!code || !name) throw badRequest('Ward code and name are required.');
+  const dup = db.prepare('SELECT id FROM wards WHERE UPPER(code) = ? AND id != ?').get(code, id);
+  if (dup) throw conflict(`A ward with code "${code}" already exists.`);
+
+  if (active === 0) {
+    const busy = db.prepare(
+      `SELECT COUNT(*) AS c FROM beds
+        WHERE ward_id = ? AND status = 'occupied'`
+    ).get(id).c;
+    if (busy > 0) throw conflict('Cannot deactivate a ward with occupied beds. Discharge or transfer patients first.');
+  }
+
+  db.prepare('UPDATE wards SET code = ?, name = ?, kind = ?, floor = ?, active = ? WHERE id = ?')
+    .run(code, name, kind, floor, active, id);
+  audit.log(req, 'ward_update', 'wards', id, { code, name, kind, floor, active });
+  res.json(db.prepare('SELECT * FROM wards WHERE id = ?').get(id));
+}));
+
 router.post('/wards/:id/beds', requireRole('admin', 'ward'), wrap((req, res) => {
+  const wardId = int(req.params.id);
+  const ward = db.prepare('SELECT * FROM wards WHERE id = ?').get(wardId);
+  if (!ward) throw notFound('Ward not found');
   required(req.body, ['bedNo']);
-  const info = db.prepare('INSERT INTO beds (ward_id, bed_no, tariff_per_day) VALUES (?, ?, ?)')
-    .run(int(req.params.id), str(req.body.bedNo), num(req.body.tariffPerDay, 0));
+  const bedNo = str(req.body.bedNo);
+  if (!bedNo) throw badRequest('Bed number is required.');
+  const tariff = num(req.body.tariffPerDay, 0);
+  if (tariff < 0) throw badRequest('Daily tariff cannot be negative.');
+  const status = req.body.status !== undefined
+    ? (oneOf(req.body.status, ['vacant', 'blocked', 'cleaning'], 'status') || 'vacant')
+    : 'vacant';
+  if (db.prepare('SELECT id FROM beds WHERE ward_id = ? AND LOWER(bed_no) = LOWER(?)').get(wardId, bedNo)) {
+    throw conflict(`Bed "${bedNo}" already exists in ${ward.name}.`);
+  }
+  const info = db.prepare('INSERT INTO beds (ward_id, bed_no, tariff_per_day, status, active) VALUES (?, ?, ?, ?, 1)')
+    .run(wardId, bedNo, tariff, status);
+  audit.log(req, 'bed_create', 'beds', info.lastInsertRowid, { wardId, bedNo, tariff, status });
   res.status(201).json(db.prepare('SELECT * FROM beds WHERE id = ?').get(info.lastInsertRowid));
 }));
 
@@ -71,11 +131,45 @@ router.patch('/beds/:id', wardRoles, wrap((req, res) => {
   const id = int(req.params.id);
   const bed = db.prepare('SELECT * FROM beds WHERE id = ?').get(id);
   if (!bed) throw notFound('Bed not found');
-  if (bed.status === 'occupied' && str(req.body.status) && str(req.body.status) !== 'occupied') {
-    throw conflict('This bed is occupied — discharge or transfer the patient first.');
+
+  const nextStatus = req.body.status !== undefined
+    ? oneOf(req.body.status, BED_STATUSES, 'status')
+    : bed.status;
+  const nextWardId = req.body.wardId !== undefined ? int(req.body.wardId) : bed.ward_id;
+  const nextBedNo = req.body.bedNo !== undefined ? str(req.body.bedNo) : bed.bed_no;
+  const nextTariff = req.body.tariffPerDay !== undefined ? num(req.body.tariffPerDay) : bed.tariff_per_day;
+  const nextActive = req.body.active !== undefined ? (Number(req.body.active) ? 1 : 0) : bed.active;
+
+  if (!nextBedNo) throw badRequest('Bed number is required.');
+  if (nextTariff < 0) throw badRequest('Daily tariff cannot be negative.');
+
+  if (bed.status === 'occupied') {
+    if (nextStatus && nextStatus !== 'occupied') {
+      throw conflict('This bed is occupied — discharge or transfer the patient first.');
+    }
+    if (nextActive === 0) {
+      throw conflict('This bed is occupied — discharge or transfer the patient before deactivating it.');
+    }
+    if (nextWardId !== bed.ward_id) {
+      throw conflict('This bed is occupied — discharge or transfer the patient before moving it to another ward.');
+    }
   }
-  db.prepare('UPDATE beds SET status = COALESCE(?, status), tariff_per_day = COALESCE(?, tariff_per_day) WHERE id = ?')
-    .run(str(req.body.status), req.body.tariffPerDay === undefined ? null : num(req.body.tariffPerDay), id);
+
+  const ward = db.prepare('SELECT id, name FROM wards WHERE id = ?').get(nextWardId);
+  if (!ward) throw notFound('Target ward not found');
+  const dup = db.prepare(
+    'SELECT id FROM beds WHERE ward_id = ? AND LOWER(bed_no) = LOWER(?) AND id != ?'
+  ).get(nextWardId, nextBedNo, id);
+  if (dup) throw conflict(`Bed "${nextBedNo}" already exists in ${ward.name}.`);
+
+  db.prepare(
+    `UPDATE beds
+        SET ward_id = ?, bed_no = ?, status = ?, tariff_per_day = ?, active = ?
+      WHERE id = ?`
+  ).run(nextWardId, nextBedNo, nextStatus, nextTariff, nextActive, id);
+  audit.log(req, 'bed_update', 'beds', id, {
+    wardId: nextWardId, bedNo: nextBedNo, status: nextStatus, tariffPerDay: nextTariff, active: nextActive,
+  });
   res.json(db.prepare('SELECT * FROM beds WHERE id = ?').get(id));
 }));
 

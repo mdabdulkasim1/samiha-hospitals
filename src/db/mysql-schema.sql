@@ -192,6 +192,18 @@ CREATE TABLE `cash_book` (
   `void_reason` VARCHAR(255) NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+DROP TABLE IF EXISTS `cash_categories`;
+CREATE TABLE `cash_categories` (
+  `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `direction` VARCHAR(16) NOT NULL,
+  `name` VARCHAR(120) NOT NULL,
+  `sort_order` INT NOT NULL DEFAULT 0,
+  `active` TINYINT NOT NULL DEFAULT 1,
+  `added_by` INT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY `uq_cash_cat_dir_name` (`direction`, `name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `claim_events`;
 CREATE TABLE `claim_events` (
   `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1495,6 +1507,7 @@ CREATE INDEX `idx_audit_created` ON `audit_logs` (`created_at`);
 CREATE INDEX `idx_budgets_period` ON `budgets` (`period`);
 CREATE INDEX `idx_cash_book_date` ON `cash_book` (`entry_date`);
 CREATE INDEX `idx_cash_book_dir` ON `cash_book` (`direction`, `entry_date`);
+CREATE INDEX `idx_cash_categories_dir` ON `cash_categories` (`direction`, `active`, `sort_order`);
 CREATE INDEX `idx_claims_patient` ON `claims` (`patient_id`);
 CREATE INDEX `idx_claims_status` ON `claims` (`status`);
 CREATE INDEX `idx_complaints` ON `complaints` (`status`, `received_on`);

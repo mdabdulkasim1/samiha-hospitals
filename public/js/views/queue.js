@@ -350,7 +350,7 @@
             ${v ? `<fieldset><legend>Latest vitals</legend><dl class="kv">
               <dt>BP</dt><dd>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')} mmHg</dd>
               <dt>Pulse</dt><dd>${UI.esc(v.pulse || '—')} bpm</dd>
-              <dt>Temp</dt><dd>${UI.esc(v.temp_c || '—')} °C</dd>
+              <dt>Temp</dt><dd>${UI.esc(v.temp_c || '—')} °F</dd>
               <dt>SpO₂</dt><dd>${UI.esc(v.spo2 || '—')} %</dd>
               <dt>Ht / Wt</dt><dd>${UI.esc(v.height_cm || '—')} cm / ${UI.esc(v.weight_kg || '—')} kg</dd>
               <dt>BMI</dt><dd>${UI.esc(v.bmi || '—')}</dd>
@@ -531,7 +531,7 @@
       ${v ? `<h4 class="mt">Vitals</h4><table><tbody><tr>
         <th>BP</th><td>${UI.esc(v.bp_systolic || '—')}/${UI.esc(v.bp_diastolic || '—')}</td>
         <th>Pulse</th><td>${UI.esc(v.pulse || '—')}</td>
-        <th>Temp</th><td>${UI.esc(v.temp_c || '—')} °C</td>
+        <th>Temp</th><td>${UI.esc(v.temp_c || '—')} °F</td>
         <th>SpO₂</th><td>${UI.esc(v.spo2 || '—')}%</td>
         <th>BMI</th><td>${UI.esc(v.bmi || '—')}</td></tr></tbody></table>` : ''}
 

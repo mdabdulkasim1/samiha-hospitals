@@ -683,6 +683,32 @@ function migrate() {
    */
   ensureColumn('stock_ledger', 'credit_amount', 'REAL');
 
+  /*
+   * The cash book's own headings, as rows rather than a list in the code.
+   *
+   * They were a fixed array, which meant that the day somebody wanted to
+   * record what the pantry cost there was nowhere to put it and it went in
+   * as "other expense" — where it stayed, invisible, along with everything
+   * else nobody had thought of in advance. A clinic knows its own costs
+   * better than this system does, so the desk adds a heading when it needs
+   * one and the heading is there for everybody from then on.
+   *
+   * A code is kept beside the name because the name is the clinic's to
+   * reword and the reports have to survive it being reworded.
+   */
+  db.exec(`CREATE TABLE IF NOT EXISTS cash_categories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction  TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+    name       TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    active     INTEGER NOT NULL DEFAULT 1,
+    added_by   INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (direction, name)
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_cash_categories_dir
+             ON cash_categories(direction, active, sort_order)`);
+
   // Medicaments sit under HSN 3004 unless the formulary says otherwise; a GST
   // invoice must show a code, so nothing is left without one.
   db.exec("UPDATE drugs SET hsn = '3004' WHERE hsn IS NULL OR hsn = ''");

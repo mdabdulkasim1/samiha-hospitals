@@ -70,7 +70,9 @@ prescription.
 
 ## The printed sheet
 
-A5, portrait — the size prescription pads are cut to.
+A4 pre-printed letter pad (212mm × 284mm, portrait) with a 55mm pre-printed top
+header zone and a 44mm pre-printed bottom footer zone (with an option to switch
+to plain A4 paper with the clinic header).
 
 **What is on it:** the polyclinic's name and address, the patient's name, age,
 sex, UHID and date, the prescription number, the complaints, findings and

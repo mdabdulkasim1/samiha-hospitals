@@ -742,7 +742,10 @@ router.post('/:id/prepare-bill', requireRole('cashier'), wrap((req, res) => {
    * consultations at all.
    */
   const consultation = db.prepare('SELECT * FROM consultations WHERE visit_id = ?').get(id);
-  if (consultation && !billing.hasItem(invoice.id, 'consultation', consultation.id)) {
+  const hasConsult = db.prepare(
+    "SELECT 1 FROM invoice_items WHERE invoice_id = ? AND ref_type = 'consultation' LIMIT 1"
+  ).get(invoice.id);
+  if (!hasConsult && (consultation || visit.doctor_id)) {
     const profile = db.prepare('SELECT * FROM doctor_profiles WHERE user_id = ?').get(visit.doctor_id);
     const card = db.prepare('SELECT price FROM services WHERE code = ? AND active = 1')
       .get(visit.is_new_patient ? 'CONS-NEW' : 'CONS-FU');
@@ -753,7 +756,7 @@ router.post('/:id/prepare-bill', requireRole('cashier'), wrap((req, res) => {
     const doctor = db.prepare('SELECT name FROM users WHERE id = ?').get(visit.doctor_id);
     if (fee > 0) {
       billing.addItem(invoice.id, {
-        refType: 'consultation', refId: consultation.id,
+        refType: 'consultation', refId: consultation ? consultation.id : visit.id,
         description: `Consultation — ${doctor ? doctor.name : 'Doctor'}${visit.is_new_patient ? ' (new patient)' : ' (follow-up)'}`,
         qty: 1, unitPrice: fee,
       });

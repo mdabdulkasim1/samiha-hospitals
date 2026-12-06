@@ -245,6 +245,13 @@
     // the same visit and collects at its own counter, so it is not the
     // cashier's to assemble, print or take money for.
     let invoice = visit.invoices.find((i) => i.status !== 'cancelled' && i.kind !== 'pharmacy') || null;
+    if (!invoice) {
+      try {
+        invoice = await API.post(`/api/visits/${visitId}/prepare-bill`);
+      } catch (_) {
+        // Fallback to manual "Assemble bill" button if auto-prepare is not permitted
+      }
+    }
 
     const draw = async () => {
       el.innerHTML = `
