@@ -56,6 +56,7 @@ const SCREENS = [
   { id: 'vitals', label: 'Nurse Station', group: 'Clinical' },
   { id: 'myclinic', label: 'My Clinic', group: 'Clinical' },
   { id: 'consult', label: 'Consultation', group: 'Clinical' },
+  { id: 'homecare', label: 'Homecare', group: 'Clinical' },
   { id: 'lab', label: 'Diagnostics', group: 'Clinical' },
   { id: 'pharmacy', label: 'Pharmacy', group: 'Clinical' },
   { id: 'ipd', label: 'Wards & Beds', group: 'In-patient' },

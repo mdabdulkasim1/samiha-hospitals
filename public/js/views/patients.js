@@ -21,15 +21,14 @@
           <button data-stage="registered" class="${stage === 'registered' ? 'active' : ''}">Registered <span data-c="registered"></span></button>
         </div>
         <div class="card mb phone-first"><div class="card-body">
-          <label class="field"><span>Mobile number</span></label>
+          <label class="field"><span>Mobile number or Patient ID (UHID)</span></label>
           <div class="search-row">
-            <input type="tel" id="pmobile" inputmode="numeric" autocomplete="off" autofocus
-                   placeholder="Type the mobile number — the way patients give it"
+            <input type="text" id="pmobile" autocomplete="off" autofocus
+                   placeholder="Type mobile number (min 6 digits) or Patient UHID (e.g. SPD26000162)"
                    value="${UI.esc(params.phone || '')}">
             <button class="btn" id="pmobile-go">Find</button>
           </div>
-          <div class="muted small">One number often covers a whole family. Everybody on it is listed
-            below — pick the person who has come in.</div>
+          <div class="muted small">Matches full or partial mobile numbers (household members listed) or Patient UHID.</div>
           <div id="family" class="mt"></div>
 
           <label class="field mt"><span>…or the register number</span></label>
@@ -65,8 +64,66 @@
       const mobile = el.querySelector('#pmobile');
       const familyHost = el.querySelector('#family');
 
+      const renderMemberCards = (members, headingHtml, addExtraHtml = '') => {
+        const statusSummary = (m) => {
+          const seenText = m.last_visit
+            ? 'Last seen ' + UI.esc(UI.date(m.last_visit))
+            : m.last_homecare
+              ? 'Homecare visit ' + UI.esc(UI.date(m.last_homecare))
+              : (m.next_homecare || m.next_appointment)
+                ? 'Booked (awaiting visit)'
+                : 'Never visited';
+          return `${seenText}`
+            + `${m.visit_count ? ` · ${UI.num(m.visit_count)} OPD visit(s)` : ''}`
+            + `${m.homecare_count ? ` · ${UI.num(m.homecare_count)} Homecare` : ''}`
+            + `${m.next_appointment ? ` · <b>booked ${UI.esc(UI.date(m.next_appointment))}</b>` : ''}`
+            + `${m.next_homecare ? ` · <b>🏡 Homecare ${UI.esc(UI.date(m.next_homecare))}</b>` : ''}`
+            + `${m.outstanding > 0 ? ` · <b style="color:var(--danger)">${UI.money(m.outstanding)} due</b>` : ''}`;
+        };
+
+        familyHost.innerHTML = `
+          <div class="row-between mb">
+            <b>${headingHtml}</b>
+            ${addExtraHtml}
+          </div>
+          <div class="family-list">${members.map((m) => `
+            <button type="button" class="family-card" data-pick="${m.id}">
+              <span class="fam-avatar">${UI.esc((m.first_name || '?').charAt(0).toUpperCase())}</span>
+              <span class="fam-body">
+                <span class="fam-name">${UI.esc(m.first_name)} ${UI.esc(m.last_name || '')}
+                  ${m.stage === 'enquiry' ? UI.badge('Enquiry', 'orange') : ''}
+                  ${m.allergies ? UI.badge('⚠ Allergy', 'danger') : ''}</span>
+                <span class="muted small">${UI.esc(m.uhid)} ·
+                  ${UI.esc(m.age_years || '—')}${m.age_years ? 'y' : ''} ·
+                  ${UI.esc(UI.titleise(m.gender || '—'))}
+                  ${m.relationship_to_primary ? ' · ' + UI.esc(m.relationship_to_primary) : ''}</span>
+                <span class="muted small">${statusSummary(m)}</span>
+              </span>
+            </button>`).join('')}</div>`;
+
+        familyHost.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () =>
+          APP.navigate('patients', { id: b.dataset.pick })));
+      };
+
       const findFamily = async () => {
-        const digits = mobile.value.replace(/\D/g, '');
+        const raw = mobile.value.trim();
+        if (!raw) { familyHost.innerHTML = ''; return; }
+
+        if (/[A-Za-z]/.test(raw)) {
+          if (raw.length < 3) {
+            familyHost.innerHTML = '<div class="muted small">Keep typing — at least 3 characters for UHID or name.</div>';
+            return;
+          }
+          const res = await API.get('/api/patients/lookup' + API.qs({ q: raw }));
+          if (!res.patients || !res.patients.length) {
+            familyHost.innerHTML = `<div class="alert warn">No registered patient matches <b>${UI.esc(raw)}</b>.</div>`;
+            return;
+          }
+          renderMemberCards(res.patients, `${UI.num(res.patients.length)} matching patient(s) for ${UI.esc(raw)}`);
+          return;
+        }
+
+        const digits = raw.replace(/\D/g, '');
         if (digits.length < 6) {
           familyHost.innerHTML = digits.length
             ? '<div class="muted small">Keep typing — at least six digits.</div>' : '';
@@ -83,34 +140,11 @@
           return;
         }
 
-        familyHost.innerHTML = `
-          <div class="row-between mb">
-            <b>${UI.num(res.members.length)} ${res.isFamily ? 'people' : 'person'} on ${UI.esc(res.phone)}</b>
-            ${APP.can(['reception']) ? `<button class="btn ghost sm" id="fam-add">
-              + Add another person on this number</button>` : ''}
-          </div>
-          <div class="family-list">${res.members.map((m) => `
-            <button type="button" class="family-card" data-pick="${m.id}">
-              <span class="fam-avatar">${UI.esc((m.first_name || '?').charAt(0).toUpperCase())}</span>
-              <span class="fam-body">
-                <span class="fam-name">${UI.esc(m.first_name)} ${UI.esc(m.last_name || '')}
-                  ${m.stage === 'enquiry' ? UI.badge('Enquiry', 'orange') : ''}
-                  ${m.allergies ? UI.badge('⚠ Allergy', 'danger') : ''}</span>
-                <span class="muted small">${UI.esc(m.uhid)} ·
-                  ${UI.esc(m.age_years || '—')}${m.age_years ? 'y' : ''} ·
-                  ${UI.esc(UI.titleise(m.gender || '—'))}
-                  ${m.relationship_to_primary ? ' · ' + UI.esc(m.relationship_to_primary) : ''}</span>
-                <span class="muted small">
-                  ${m.last_visit ? 'Last seen ' + UI.esc(UI.date(m.last_visit)) : 'Never visited'}
-                  ${m.visit_count ? ` · ${UI.num(m.visit_count)} visit(s)` : ''}
-                  ${m.next_appointment ? ` · <b>booked ${UI.esc(UI.date(m.next_appointment))}</b>` : ''}
-                  ${m.outstanding > 0 ? ` · <b style="color:var(--danger)">${UI.money(m.outstanding)} due</b>` : ''}
-                </span>
-              </span>
-            </button>`).join('')}</div>`;
-
-        familyHost.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', () =>
-          APP.navigate('patients', { id: b.dataset.pick })));
+        renderMemberCards(
+          res.members,
+          `${UI.num(res.members.length)} ${res.isFamily ? 'people' : 'person'} on ${UI.esc(res.phone)}`,
+          APP.can(['reception']) ? `<button class="btn ghost sm" id="fam-add">+ Add another person on this number</button>` : ''
+        );
         const addBtn = familyHost.querySelector('#fam-add');
         if (addBtn) addBtn.addEventListener('click', () => openRegistration({
           phone: res.phone, family: res.members,
@@ -166,7 +200,8 @@
           { label: 'Phone', render: (p) => UI.esc(p.phone || '—') },
           { label: 'Came via', render: (p) => p.enquiry_source
             ? UI.badge(UI.titleise(p.enquiry_source), p.enquiry_source === 'whatsapp' ? 'wa' : 'info') : '—' },
-          { label: 'Visits', num: true, render: (p) => UI.esc(p.visit_count || 0) },
+          { label: 'Visits', num: true, render: (p) => `${UI.esc(p.visit_count || 0)}`
+            + (p.homecare_count ? ` <span class="badge info">${UI.num(p.homecare_count)} HC</span>` : '') },
           { label: 'Flags', render: (p) => p.allergies ? UI.badge('⚠ Allergy', 'danger') : '' },
           { label: 'Since', render: (p) => UI.esc(UI.date(p.stage === 'enquiry'
             ? (p.enquiry_at || p.registered_at) : p.registered_at)) },
@@ -585,7 +620,7 @@
             ? (p.sliding_scale_band ? 'Sliding-scale band ' + UI.esc(p.sliding_scale_band) : 'No screening on file')
             : UI.esc(p.insurance_provider || '')}</div></div>
         <div class="stat ok"><div class="label">Visits</div><div class="value">${UI.num(p.visits.length)}</div>
-          <div class="foot">${UI.num(p.admissions.length)} admission(s)</div></div>
+          <div class="foot">${UI.num(p.admissions.length)} admission(s)${(p.homecareVisits || []).length ? ` · ${UI.num(p.homecareVisits.length)} homecare` : ''}</div></div>
       </div>
 
       <div class="tabs" id="ptabs">
@@ -759,13 +794,21 @@
             ], rows, { emptyText: 'No reading has been taken yet.' })}</div></div>`;
       },
 
-      visits: () => card('Visits', UI.table([
+      visits: () => card('Clinic visits', UI.table([
         { label: 'Visit', key: 'visit_no' },
         { label: 'Date', render: (v) => UI.esc(UI.dateTime(v.arrived_at)) },
         { label: 'Doctor', render: (v) => UI.esc(v.doctor_name || '—') },
         { label: 'Reason', render: (v) => UI.esc(v.reason_for_visit || '—') },
         { label: 'Status', render: (v) => UI.statusBadge(v.status) },
-      ], p.visits, { emptyText: 'No visits yet.' })),
+      ], p.visits, { emptyText: 'No clinic visits yet.' }))
+      + ((p.homecareVisits || []).length ? card('Homecare visits', UI.table([
+        { label: 'Ref', render: (h) => `<code>${UI.esc(h.hc_no)}</code>` },
+        { label: 'Date / Time', render: (h) => `<b>${UI.esc(UI.date(h.scheduled_date))}</b>`
+          + (h.time_slot ? `<div class="muted small">${UI.esc(h.time_slot)}</div>` : '') },
+        { label: 'Doctor / Staff', render: (h) => UI.esc(h.assigned_staff_name || 'Unassigned') },
+        { label: 'Address', render: (h) => UI.esc(h.address || '—') },
+        { label: 'Status', render: (h) => UI.statusBadge(h.status) },
+      ], p.homecareVisits)) : ''),
 
       clinical: () => card('Why they came', (p.notes || []).length
         ? (p.notes || []).map((n) => `<div class="mb" style="border-left:2px solid var(--line);padding-left:10px">
@@ -841,7 +884,13 @@
       body.querySelectorAll('[data-edit-vitals]').forEach((b) => b.addEventListener('click', () =>
         openVitals(p, p.vitals.find((v) => v.id === Number(b.dataset.editVitals)))));
       el.querySelectorAll('#ptabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
-      if (name === 'visits') UI.bindRows(body, p.visits, (v) => APP.openVisit(v.id));
+      if (name === 'visits') {
+        const cards = body.querySelectorAll('.card');
+        if (cards[0]) UI.bindRows(cards[0], p.visits, (v) => APP.openVisit(v.id));
+        if (cards[1] && (p.homecareVisits || []).length) {
+          UI.bindRows(cards[1], p.homecareVisits, (h) => APP.navigate('homecare', { date: String(h.scheduled_date).slice(0, 10) }));
+        }
+      }
       if (name === 'billing') UI.bindRows(body, p.invoices, (i) => APP.openInvoice(i.id));
       if (name === 'ipd') UI.bindRows(body, p.admissions, (a) => APP.navigate('ipd', { admissionId: a.id }));
       if (name === 'insurance') loadInsurancePane(p);

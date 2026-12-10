@@ -41,10 +41,11 @@ const FROM_BILL_GROUP = {
   'Nursing & ward': 'Nursing & ward',
   'Front office & records': 'Front office & records',
   'Ambulance & other': 'Ambulance & other',
+  Homecare: 'Homecare',
 };
 
 /** The order the headings read in, clinical work first. */
-const ORDER = ['Consultation', 'Pharmacy', 'Laboratory', 'X-ray', 'Ultrasound', 'ECG & Echo',
+const ORDER = ['Consultation', 'Homecare', 'Pharmacy', 'Laboratory', 'X-ray', 'Ultrasound', 'ECG & Echo',
   'Health packages', 'Procedures & treatment', 'Nursing & ward', 'Room & bed',
   'Front office & records', 'Ambulance & other', 'Other clinical income'];
 
@@ -88,6 +89,7 @@ function headingFor(item) {
    * a cashier who writes "Dressing" has told us what it was.
    */
   const text = String(item.description || '').toLowerCase();
+  if (/home\s*care|home\s*visit|home\s*sample/.test(text)) return 'Homecare';
   if (/consult/.test(text)) return 'Consultation';
   if (/x-?ray|xray/.test(text)) return 'X-ray';
   if (/ultrasound|usg|scan|doppler/.test(text)) return 'Ultrasound';

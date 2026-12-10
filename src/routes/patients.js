@@ -172,6 +172,7 @@ router.get('/', deskRoles, wrap((req, res) => {
             p.phone, p.whatsapp, p.city, p.blood_group, p.is_uninsured, p.sliding_scale_band,
             p.allergies, p.stage, p.enquiry_at, p.registered_at,
             (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visit_count,
+            (SELECT COUNT(*) FROM homecare_visits h WHERE h.patient_id = p.id AND h.status != 'cancelled') AS homecare_count,
             (SELECT e.ref_no FROM enquiries e WHERE e.patient_id = p.id ORDER BY e.id LIMIT 1) AS enquiry_ref,
             (SELECT e.source FROM enquiries e WHERE e.patient_id = p.id ORDER BY e.id LIMIT 1) AS enquiry_source
        FROM patients p ${where}
@@ -203,7 +204,7 @@ router.get('/by-phone', deskRoles, wrap((req, res) => {
   // Match on the last ten digits, so 9840012345, 09840012345 and +91 98400
   // 12345 all find the same family.
   const tail = ph.slice(-10);
-  const like = `%${tail}`;
+  const like = tail.length >= 10 ? `%${tail}` : `%${tail}%`;
 
   const members = db.prepare(
     `SELECT p.id, p.uhid, p.title, p.first_name, p.last_name, p.gender, p.age_years, p.dob,
@@ -211,6 +212,12 @@ router.get('/by-phone', deskRoles, wrap((req, res) => {
             p.relationship_to_primary, p.registered_at, p.enquiry_at,
             (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visit_count,
             (SELECT MAX(v.arrived_at) FROM visits v WHERE v.patient_id = p.id) AS last_visit,
+            (SELECT COUNT(*) FROM homecare_visits h WHERE h.patient_id = p.id AND h.status != 'cancelled') AS homecare_count,
+            (SELECT MAX(h.scheduled_date) FROM homecare_visits h
+              WHERE h.patient_id = p.id AND h.status IN ('dispatched','in_progress','completed')) AS last_homecare,
+            (SELECT MIN(h.scheduled_date) FROM homecare_visits h
+              WHERE h.patient_id = p.id AND h.status IN ('requested','scheduled','dispatched','in_progress')
+                AND date(h.scheduled_date) >= date('now')) AS next_homecare,
             (SELECT COALESCE(SUM(i.balance), 0) FROM invoices i
               WHERE i.patient_id = p.id AND i.status IN ('unpaid','partial')) AS outstanding_raw,
             (SELECT MIN(a.scheduled_at) FROM appointments a
@@ -264,6 +271,15 @@ router.get('/lookup', deskRoles, wrap((req, res) => {
             p.registered_at, p.enquiry_at,
             (SELECT COUNT(*) FROM visits v WHERE v.patient_id = p.id) AS visit_count,
             (SELECT MAX(v.arrived_at) FROM visits v WHERE v.patient_id = p.id) AS last_visit,
+            (SELECT COUNT(*) FROM homecare_visits h WHERE h.patient_id = p.id AND h.status != 'cancelled') AS homecare_count,
+            (SELECT MAX(h.scheduled_date) FROM homecare_visits h
+              WHERE h.patient_id = p.id AND h.status IN ('dispatched','in_progress','completed')) AS last_homecare,
+            (SELECT MIN(h.scheduled_date) FROM homecare_visits h
+              WHERE h.patient_id = p.id AND h.status IN ('requested','scheduled','dispatched','in_progress')
+                AND date(h.scheduled_date) >= date('now')) AS next_homecare,
+            (SELECT MIN(a.scheduled_at) FROM appointments a
+              WHERE a.patient_id = p.id AND a.status IN ('booked','confirmed')
+                AND datetime(a.scheduled_at) >= datetime('now')) AS next_appointment,
             (SELECT COUNT(*) FROM lab_orders o WHERE o.patient_id = p.id) AS lab_count,
             (SELECT COALESCE(SUM(i.balance), 0) FROM invoices i
               WHERE i.patient_id = p.id AND i.status IN ('unpaid','partial')) AS outstanding_raw
@@ -300,7 +316,8 @@ router.get('/lookup', deskRoles, wrap((req, res) => {
    * family, and every member of it comes back for the desk to choose from.
    */
   if (!rows.length && digits.length >= 6 && digits.length <= 13) {
-    const like = `%${digits.slice(-10)}`;
+    const tail = digits.slice(-10);
+    const like = tail.length >= 10 ? `%${tail}` : `%${tail}%`;
     rows = db.prepare(
       `${select} AND (p.phone LIKE ? OR p.whatsapp LIKE ?) ORDER BY p.stage DESC, p.first_name`
     ).all(like, like);
@@ -409,6 +426,14 @@ router.get('/:id', deskRoles, wrap((req, res) => {
   patient.appointments = db.prepare(
     `SELECT a.*, u.name AS doctor_name FROM appointments a LEFT JOIN users u ON u.id = a.doctor_id
       WHERE a.patient_id = ? ORDER BY a.scheduled_at DESC LIMIT 20`
+  ).all(id);
+  patient.homecareVisits = db.prepare(
+    `SELECT h.*, u.name AS assigned_staff_name, s.name AS service_name
+       FROM homecare_visits h
+       LEFT JOIN users u ON u.id = h.assigned_staff_id
+       LEFT JOIN services s ON s.id = h.service_id
+      WHERE h.patient_id = ?
+      ORDER BY h.scheduled_date DESC, h.id DESC`
   ).all(id);
   patient.admissions = db.prepare(
     `SELECT ad.*, w.name AS ward_name, b.bed_no, u.name AS doctor_name

@@ -113,6 +113,7 @@ app.use('/api/owner', require('./routes/owner'));
  */
 app.use('/api/registers', require('./routes/registers'));
 app.use('/api/ipd', require('./routes/ipd'));
+app.use('/api/homecare', require('./routes/homecare'));
 app.use('/api/insurance', require('./routes/insurance'));
 app.use('/api/reports', require('./routes/reports'));
 app.use('/api/exports', require('./routes/exports'));

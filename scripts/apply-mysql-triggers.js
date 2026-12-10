@@ -15,6 +15,7 @@ const BRANCHED = [
   'lab_orders',
   'enquiries',
   'admissions',
+  'homecare_visits',
 ];
 
 async function applyTriggers() {
@@ -30,7 +31,10 @@ async function applyTriggers() {
         FOR EACH ROW
         BEGIN
           IF NEW.branch_id IS NULL THEN
-            SET NEW.branch_id = (SELECT CAST(\`value\` AS UNSIGNED) FROM \`request_context\` WHERE \`key\` = 'branch_id');
+            SET NEW.branch_id = COALESCE(
+              (SELECT CAST(NULLIF(\`value\`, '') AS UNSIGNED) FROM \`request_context\` WHERE \`key\` = 'branch_id'),
+              (SELECT id FROM \`branches\` WHERE \`active\` = 1 ORDER BY \`is_default\` DESC, \`id\` ASC LIMIT 1)
+            );
           END IF;
         END
       `;

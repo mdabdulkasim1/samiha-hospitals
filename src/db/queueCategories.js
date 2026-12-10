@@ -66,6 +66,7 @@ const CATEGORIES = [
    * and the consultation gets its own number.
    */
   ['22', 'Radiology', 'consult', ['RAD']],
+  ['23', 'Homecare', 'consult', ['HMC']],
 ];
 
 module.exports = { CATEGORIES };

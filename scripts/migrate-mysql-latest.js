@@ -324,6 +324,43 @@ async function run() {
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE KEY \`uq_cash_cat_dir_name\` (\`direction\`, \`name\`)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`homecare_visits\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`hc_no\` VARCHAR(64) NOT NULL UNIQUE,
+        \`patient_id\` INT NULL,
+        \`patient_name\` VARCHAR(255) NOT NULL,
+        \`contact_phone\` VARCHAR(50) NOT NULL,
+        \`service_type\` VARCHAR(64) NOT NULL DEFAULT 'doctor_visit',
+        \`service_id\` INT NULL,
+        \`assigned_staff_id\` INT NULL,
+        \`scheduled_date\` DATE NOT NULL,
+        \`time_slot\` VARCHAR(64) NULL,
+        \`address\` TEXT NOT NULL,
+        \`landmark\` VARCHAR(255) NULL,
+        \`notes\` TEXT NULL,
+        \`visit_summary\` TEXT NULL,
+        \`vitals_id\` INT NULL,
+        \`invoice_id\` INT NULL,
+        \`source\` VARCHAR(32) NOT NULL DEFAULT 'desk',
+        \`status\` VARCHAR(32) NOT NULL DEFAULT 'requested',
+        \`dispatched_at\` DATETIME NULL,
+        \`completed_at\` DATETIME NULL,
+        \`cancel_reason\` TEXT NULL,
+        \`branch_id\` INT NULL,
+        \`created_by\` INT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`homecare_doctor_schedules\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`doctor_id\` INT NOT NULL,
+        \`weekday\` TINYINT NOT NULL,
+        \`start_time\` VARCHAR(10) NOT NULL,
+        \`end_time\` VARCHAR(10) NOT NULL,
+        \`active\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
 
     for (const q of tableQueries) {
@@ -489,6 +526,14 @@ async function run() {
 
       ['lab_order_items', 'parent_item_id', 'INT NULL'],
       ['lab_order_items', 'sort_order', 'INT NOT NULL DEFAULT 0'],
+
+      ['doctor_profiles', 'homecare_enabled', 'TINYINT(1) NOT NULL DEFAULT 0'],
+      ['doctor_profiles', 'homecare_days', 'VARCHAR(32) NULL'],
+      ['doctor_profiles', 'homecare_start', 'VARCHAR(10) NULL'],
+      ['doctor_profiles', 'homecare_end', 'VARCHAR(10) NULL'],
+      ['doctor_profiles', 'homecare_slot_minutes', 'INT NOT NULL DEFAULT 30'],
+
+      ['whatsapp_sessions', 'preferred_lang', 'VARCHAR(8) NULL'],
     ];
 
     for (const [table, col, def] of columns) {
@@ -515,6 +560,10 @@ async function run() {
       ['external_referrals', 'idx_ext_ref_sheet', 'CREATE INDEX idx_ext_ref_sheet ON external_referrals(sheet_id)'],
       ['external_referrals', 'idx_ext_ref_visit', 'CREATE INDEX idx_ext_ref_visit ON external_referrals(visit_id)'],
       ['cash_categories', 'idx_cash_categories_dir', 'CREATE INDEX idx_cash_categories_dir ON cash_categories(direction, active, sort_order)'],
+      ['homecare_visits', 'idx_hc_date', 'CREATE INDEX idx_hc_date ON homecare_visits(scheduled_date, status)'],
+      ['homecare_visits', 'idx_hc_patient', 'CREATE INDEX idx_hc_patient ON homecare_visits(patient_id)'],
+      ['homecare_visits', 'idx_hc_staff', 'CREATE INDEX idx_hc_staff ON homecare_visits(assigned_staff_id, scheduled_date)'],
+      ['homecare_doctor_schedules', 'idx_hc_doc_sched', 'CREATE INDEX idx_hc_doc_sched ON homecare_doctor_schedules(doctor_id, weekday, active)'],
     ];
 
     for (const [table, idxName, sql] of indexes) {
@@ -523,7 +572,7 @@ async function run() {
 
     // Branch indexes on branched tables
     const BRANCHED = ['patients', 'appointments', 'visits', 'queue_tokens', 'invoices',
-      'payments', 'pharmacy_sales', 'cash_book', 'expenses', 'lab_orders', 'enquiries', 'admissions'];
+      'payments', 'pharmacy_sales', 'cash_book', 'expenses', 'lab_orders', 'enquiries', 'admissions', 'homecare_visits'];
     for (const t of BRANCHED) {
       await ensureIndex(conn, t, `idx_${t}_branch`, `CREATE INDEX idx_${t}_branch ON \`${t}\`(branch_id)`);
     }

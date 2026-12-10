@@ -44,6 +44,7 @@ const DEPARTMENTS = [
    * is sent; this is who reads the result and whom they see about it.
    */
   ['RAD', 'Radiology',          'specialist', 14],
+  ['HMC', 'Homecare',           'specialist', 15],
   // Service counters rather than consulting rooms.
   ['LAB', 'Diagnostics / Lab',  'diagnostic', 20],
   ['PHA', 'Pharmacy',           'diagnostic', 21],

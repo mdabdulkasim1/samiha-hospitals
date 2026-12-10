@@ -77,6 +77,8 @@ router.get('/staff', wrap((req, res) => {
     `SELECT u.id, u.staff_code, u.name, u.email, u.phone, u.role, u.active, u.department_id,
             d.name AS department_name, dp.doctor_code, dp.qualification, dp.specialization,
             dp.consult_fee, dp.follow_up_fee, dp.slot_minutes, dp.room_no,
+            COALESCE(dp.homecare_enabled, 0) AS homecare_enabled, dp.homecare_days,
+            dp.homecare_start, dp.homecare_end, dp.homecare_slot_minutes,
             u.password_set_at, u.last_login_at, setter.name AS password_set_by_name,
             u.erased_at,
             -- Which consulting room they sit in, so the queue can send
@@ -112,7 +114,9 @@ router.get('/staff/:id', requireRole('admin', 'reception'), wrap((req, res) => {
     `SELECT u.id, u.staff_code, u.name, u.email, u.phone, u.role, u.active, u.department_id,
             u.last_login_at, u.created_at, d.name AS department_name,
             dp.doctor_code, dp.qualification, dp.specialization, dp.reg_no, dp.consult_fee,
-            dp.follow_up_fee, dp.slot_minutes, dp.room_no, dp.signature_line
+            dp.follow_up_fee, dp.slot_minutes, dp.room_no, dp.signature_line,
+            COALESCE(dp.homecare_enabled, 0) AS homecare_enabled, dp.homecare_days,
+            dp.homecare_start, dp.homecare_end, dp.homecare_slot_minutes
        FROM users u
        LEFT JOIN departments d ON d.id = u.department_id
        LEFT JOIN doctor_profiles dp ON dp.user_id = u.id
@@ -163,11 +167,17 @@ router.post('/staff', mayAddStaff, wrap((req, res) => {
 
     db.prepare(
       `INSERT INTO doctor_profiles (user_id, doctor_code, qualification, specialization, reg_no,
-                                    consult_fee, follow_up_fee, slot_minutes, room_no)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                                    consult_fee, follow_up_fee, slot_minutes, room_no,
+                                    homecare_enabled, homecare_days, homecare_start, homecare_end, homecare_slot_minutes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(info.lastInsertRowid, doctorCodeIssued, str(req.body.qualification), str(req.body.specialization),
           str(req.body.regNo), num(req.body.consultFee, 0), num(req.body.followUpFee, 0),
-          int(req.body.slotMinutes, 15) || 15, str(req.body.roomNo));
+          int(req.body.slotMinutes, 15) || 15, str(req.body.roomNo),
+          req.body.homecareEnabled ? 1 : 0,
+          str(req.body.homecareDays),
+          str(req.body.homecareStart),
+          str(req.body.homecareEnd),
+          req.body.homecareSlotMinutes ? int(req.body.homecareSlotMinutes, 30) : 30);
   }
   audit.log(req, 'create', 'user', info.lastInsertRowid, { role: req.body.role, doctorCode: doctorCodeIssued });
   res.status(201).json({ id: info.lastInsertRowid, staffCode, doctorCode: doctorCodeIssued });
@@ -205,13 +215,26 @@ router.patch('/staff/:id', adminOnly, wrap((req, res) => {
       `UPDATE doctor_profiles SET qualification = COALESCE(?, qualification),
               specialization = COALESCE(?, specialization), consult_fee = COALESCE(?, consult_fee),
               follow_up_fee = COALESCE(?, follow_up_fee), slot_minutes = COALESCE(?, slot_minutes),
-              room_no = COALESCE(?, room_no)
+              room_no = COALESCE(?, room_no),
+              homecare_enabled = COALESCE(?, homecare_enabled),
+              homecare_days = COALESCE(?, homecare_days),
+              homecare_start = COALESCE(?, homecare_start),
+              homecare_end = COALESCE(?, homecare_end),
+              homecare_slot_minutes = COALESCE(?, homecare_slot_minutes)
         WHERE user_id = ?`
     ).run(str(req.body.qualification), str(req.body.specialization),
           req.body.consultFee === undefined ? null : num(req.body.consultFee),
           req.body.followUpFee === undefined ? null : num(req.body.followUpFee),
           req.body.slotMinutes === undefined ? null : int(req.body.slotMinutes),
-          str(req.body.roomNo), id);
+          str(req.body.roomNo),
+          req.body.homecareEnabled === undefined ? null : (bool(req.body.homecareEnabled) ? 1 : 0),
+          req.body.homecareDays === undefined
+            ? null
+            : ((Array.isArray(req.body.homecareDays) ? req.body.homecareDays.join(',') : str(req.body.homecareDays)) || '0,1,2,3,4,5'),
+          req.body.homecareStart === undefined ? null : (str(req.body.homecareStart) || '16:00'),
+          req.body.homecareEnd === undefined ? null : (str(req.body.homecareEnd) || '18:00'),
+          req.body.homecareSlotMinutes === undefined ? null : (int(req.body.homecareSlotMinutes) || 30),
+          id);
   }
   audit.log(req, 'update', 'user', id);
   res.json({ ok: true });

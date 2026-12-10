@@ -204,6 +204,45 @@ CREATE TABLE `cash_categories` (
   UNIQUE KEY `uq_cash_cat_dir_name` (`direction`, `name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+DROP TABLE IF EXISTS `homecare_visits`;
+CREATE TABLE `homecare_visits` (
+  `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `hc_no` VARCHAR(64) NOT NULL UNIQUE,
+  `patient_id` INT NULL,
+  `patient_name` VARCHAR(255) NOT NULL,
+  `contact_phone` VARCHAR(50) NOT NULL,
+  `service_type` VARCHAR(64) NOT NULL DEFAULT 'doctor_visit',
+  `service_id` INT NULL,
+  `assigned_staff_id` INT NULL,
+  `scheduled_date` DATE NOT NULL,
+  `time_slot` VARCHAR(64) NULL,
+  `address` TEXT NOT NULL,
+  `landmark` VARCHAR(255) NULL,
+  `notes` TEXT NULL,
+  `visit_summary` TEXT NULL,
+  `vitals_id` INT NULL,
+  `invoice_id` INT NULL,
+  `source` VARCHAR(32) NOT NULL DEFAULT 'desk',
+  `status` VARCHAR(32) NOT NULL DEFAULT 'requested',
+  `dispatched_at` DATETIME NULL,
+  `completed_at` DATETIME NULL,
+  `cancel_reason` TEXT NULL,
+  `branch_id` INT NULL,
+  `created_by` INT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `homecare_doctor_schedules`;
+CREATE TABLE `homecare_doctor_schedules` (
+  `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `doctor_id` INT NOT NULL,
+  `weekday` TINYINT NOT NULL,
+  `start_time` VARCHAR(10) NOT NULL,
+  `end_time` VARCHAR(10) NOT NULL,
+  `active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `claim_events`;
 CREATE TABLE `claim_events` (
   `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -388,7 +427,12 @@ CREATE TABLE `doctor_profiles` (
   `notify_whatsapp` TINYINT(1) NOT NULL DEFAULT 0,
   `notify_email` TINYINT(1) NOT NULL DEFAULT 0,
   `signature_image` LONGTEXT,
-  `doctor_code` VARCHAR(100) NULL
+  `doctor_code` VARCHAR(100) NULL,
+  `homecare_enabled` TINYINT(1) NOT NULL DEFAULT 0,
+  `homecare_days` VARCHAR(32) NULL,
+  `homecare_start` VARCHAR(10) NULL,
+  `homecare_end` VARCHAR(10) NULL,
+  `homecare_slot_minutes` INT NOT NULL DEFAULT 30
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `doctor_schedules`;
@@ -1118,6 +1162,17 @@ CREATE TABLE `external_referrals` (
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+DROP TABLE IF EXISTS `homecare_doctor_schedules`;
+CREATE TABLE `homecare_doctor_schedules` (
+  `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `doctor_id` INT NOT NULL,
+  `weekday` TINYINT NOT NULL,
+  `start_time` VARCHAR(10) NOT NULL,
+  `end_time` VARCHAR(10) NOT NULL,
+  `active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `prescription_diagnoses`;
 CREATE TABLE `prescription_diagnoses` (
   `id` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1490,6 +1545,7 @@ CREATE TABLE `whatsapp_sessions` (
   `patient_id` INT NULL,
   `state` VARCHAR(255) NULL,
   `context` TEXT NULL,
+  `preferred_lang` VARCHAR(8) NULL,
   `last_message_at` DATETIME NULL,
   `expires_at` DATETIME NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1508,6 +1564,11 @@ CREATE INDEX `idx_budgets_period` ON `budgets` (`period`);
 CREATE INDEX `idx_cash_book_date` ON `cash_book` (`entry_date`);
 CREATE INDEX `idx_cash_book_dir` ON `cash_book` (`direction`, `entry_date`);
 CREATE INDEX `idx_cash_categories_dir` ON `cash_categories` (`direction`, `active`, `sort_order`);
+CREATE INDEX `idx_hc_date` ON `homecare_visits` (`scheduled_date`, `status`);
+CREATE INDEX `idx_hc_patient` ON `homecare_visits` (`patient_id`);
+CREATE INDEX `idx_hc_staff` ON `homecare_visits` (`assigned_staff_id`, `scheduled_date`);
+CREATE INDEX `idx_hc_doc_sched` ON `homecare_doctor_schedules` (`doctor_id`, `weekday`, `active`);
+CREATE INDEX `idx_hc_branch` ON `homecare_visits` (`branch_id`);
 CREATE INDEX `idx_claims_patient` ON `claims` (`patient_id`);
 CREATE INDEX `idx_claims_status` ON `claims` (`status`);
 CREATE INDEX `idx_complaints` ON `complaints` (`status`, `received_on`);

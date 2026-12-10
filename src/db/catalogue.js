@@ -62,7 +62,7 @@ function sync({ quiet = false } = {}) {
    * booking menu the moment one is added to it.
    */
   for (const [code, name, kind, sort_order] of require('./departments').DEPARTMENTS) {
-    upsert('departments', 'code', { code, name, kind, sort_order });
+    upsert('departments', 'code', { code, name, kind, sort_order, active: 1 });
   }
 
   // ------------------------------------------------------- the queue categories
@@ -82,7 +82,7 @@ function sync({ quiet = false } = {}) {
   for (const [code, name, kind, depts] of require('./queueCategories').CATEGORIES) {
     const existing = db.prepare('SELECT id FROM queue_categories WHERE code = ?').get(code);
     const id = existing ? existing.id : db.prepare(
-      'INSERT INTO queue_categories (code, name, kind, sort_order) VALUES (?, ?, ?, ?)')
+      'INSERT INTO queue_categories (code, name, kind, sort_order, active) VALUES (?, ?, ?, ?, 1)')
       .run(code, name, kind, Number(code)).lastInsertRowid;
 
     /*
@@ -287,9 +287,15 @@ function sync({ quiet = false } = {}) {
     ['CERT-FIT', 'Fitness certificate', 'other', 'Ambulance & other', 300, 0],
     ['AMB-LOCAL', 'Ambulance — within town', 'other', 'Ambulance & other', 1200, 0],
     ['AMB-OUT', 'Ambulance — outstation, per km', 'other', 'Ambulance & other', 30, 0],
+
+    ['HC-DOC', 'Homecare — Doctor Home Visit', 'consultation', 'Homecare', 1000, 0],
+    ['HC-NURSE', 'Homecare — Nurse Visit (Injection / Dressing)', 'nursing', 'Homecare', 500, 0],
+    ['HC-LAB', 'Homecare — Home Sample Collection', 'other', 'Homecare', 200, 0],
+    ['HC-PROC', 'Homecare — Catheter / Wound / IV Care', 'procedure', 'Homecare', 700, 0],
+    ['HC-PHYS', 'Homecare — Physiotherapy / Follow-up', 'procedure', 'Homecare', 600, 0],
   ];
   for (const [code, name, category, bill_group, price, tax] of services) {
-    upsert('services', 'code', { code, name, category, bill_group, price, tax_pct: tax });
+    upsert('services', 'code', { code, name, category, bill_group, price, tax_pct: tax, active: 1 });
   }
 
   // ---------------------------------------------------------------- lab tests

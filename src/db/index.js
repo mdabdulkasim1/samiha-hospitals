@@ -400,6 +400,11 @@ function migrate() {
    * needs one, and it must never change once it has been printed.
    */
   ensureColumn('doctor_profiles', 'doctor_code', 'TEXT');
+  ensureColumn('doctor_profiles', 'homecare_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('doctor_profiles', 'homecare_days', 'TEXT');
+  ensureColumn('doctor_profiles', 'homecare_start', 'TEXT');
+  ensureColumn('doctor_profiles', 'homecare_end', 'TEXT');
+  ensureColumn('doctor_profiles', 'homecare_slot_minutes', 'INTEGER DEFAULT 30');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_doctor_code ON doctor_profiles(doctor_code) '
     + 'WHERE doctor_code IS NOT NULL');
   backfillDoctorCodes();
@@ -462,6 +467,7 @@ function migrate() {
   // The same for a prescription a doctor went back and corrected.
   ensureColumn('prescription_sheets', 'amended_at', 'TEXT');
   ensureColumn('prescription_sheets', 'amended_by', 'INTEGER');
+  ensureColumn('whatsapp_sessions', 'preferred_lang', 'TEXT');
 
   /*
    * The counter gate on a diagnostic order, for databases made before it.
@@ -708,6 +714,47 @@ function migrate() {
   )`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_cash_categories_dir
              ON cash_categories(direction, active, sort_order)`);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS homecare_visits (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    hc_no             TEXT NOT NULL UNIQUE,
+    patient_id        INTEGER REFERENCES patients(id),
+    patient_name      TEXT NOT NULL,
+    contact_phone     TEXT NOT NULL,
+    service_type      TEXT NOT NULL DEFAULT 'doctor_visit',
+    service_id        INTEGER REFERENCES services(id),
+    assigned_staff_id INTEGER REFERENCES users(id),
+    scheduled_date    TEXT NOT NULL,
+    time_slot         TEXT,
+    address           TEXT NOT NULL,
+    landmark          TEXT,
+    notes             TEXT,
+    visit_summary     TEXT,
+    vitals_id         INTEGER REFERENCES vitals(id),
+    invoice_id        INTEGER REFERENCES invoices(id),
+    source            TEXT NOT NULL DEFAULT 'desk',
+    status            TEXT NOT NULL DEFAULT 'requested',
+    dispatched_at     TEXT,
+    completed_at      TEXT,
+    cancel_reason     TEXT,
+    branch_id         INTEGER REFERENCES branches(id),
+    created_by        INTEGER REFERENCES users(id),
+    created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_hc_date ON homecare_visits(scheduled_date, status)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_hc_patient ON homecare_visits(patient_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_hc_staff ON homecare_visits(assigned_staff_id, scheduled_date)`);
+
+  db.exec(`CREATE TABLE IF NOT EXISTS homecare_doctor_schedules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    doctor_id  INTEGER NOT NULL REFERENCES users(id),
+    weekday    INTEGER NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time   TEXT NOT NULL,
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_hc_doc_sched ON homecare_doctor_schedules(doctor_id, weekday, active)`);
 
   // Medicaments sit under HSN 3004 unless the formulary says otherwise; a GST
   // invoice must show a code, so nothing is left without one.

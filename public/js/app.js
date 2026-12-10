@@ -39,6 +39,7 @@
       { id: 'vitals',      label: 'Nurse Station',   icon: '♥', roles: ['admin','nurse','doctor'] },
       { id: 'myclinic',    label: 'My Clinic',        icon: '⌚', roles: ['admin','doctor'] },
       { id: 'consult',     label: 'Consultation',     icon: '✚', roles: ['admin','doctor'] },
+      { id: 'homecare',    label: 'Homecare',         icon: '⌂', roles: ['admin','doctor','nurse','reception','lab','cashier','counselor'] },
       { id: 'lab',         label: 'Diagnostics',      icon: '⚗', roles: ['admin','lab','doctor','nurse','reception','cashier'] },
       // Not a doctor's screen. What is on the shelf they can see while
       // prescribing; the counter, its bills and its till are the pharmacist's.

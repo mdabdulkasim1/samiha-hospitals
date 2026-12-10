@@ -6,6 +6,8 @@ const scheduling = require('./scheduling');
 const dutyChart = require('./dutyChart');
 const staffAlerts = require('./staffAlerts');
 const whatsapp = require('./whatsapp');
+const homecare = require('./homecare');
+const branches = require('./branches');
 
 /**
  * WhatsApp conversation engine.
@@ -21,20 +23,25 @@ const whatsapp = require('./whatsapp');
  */
 
 const MENU = [
-  { key: '1', label: 'Book an appointment' },
-  { key: '2', label: 'My appointments' },
-  { key: '3', label: 'Reschedule or cancel' },
-  { key: '4', label: 'Diagnostic report status' },
-  { key: '5', label: 'Medicine refill' },
-  { key: '6', label: 'Feedback or complaint' },
-  { key: '7', label: 'Timings, location & services' },
-  { key: '8', label: 'Talk to our team' },
+  { key: '1', label: 'Book an appointment', taLabel: 'மருத்துவ முன்பதிவு' },
+  { key: '2', label: 'My appointments', taLabel: 'என் பதிவுகள்' },
+  { key: '3', label: 'Reschedule or cancel', taLabel: 'மாற்றம் / ரத்து' },
+  { key: '4', label: 'Diagnostic report status', taLabel: 'பரிசோதனை முடிவுகள்' },
+  { key: '5', label: 'Medicine refill', taLabel: 'மருந்து மறுஆர்டர்' },
+  { key: '6', label: 'Feedback or complaint', taLabel: 'கருத்து / புகார்' },
+  { key: '7', label: 'Timings, location & services', taLabel: 'நேரம், முகவரி & சேவைகள்' },
+  { key: '8', label: 'Talk to our team', taLabel: 'குழுவிடம் பேச' },
+  { key: '9', label: 'Book Homecare (home visit)', taLabel: 'ஹோம்கேர் முன்பதிவு (வீட்டு வருகை)' },
+  { key: '0', label: 'Change language (English / தமிழ்)', taLabel: 'மொழி மாற்றம் (English / தமிழ்)' },
 ];
 
-const CLOSING = () =>
-  `Thank you for choosing *${config.clinic.name}*.\n\n` +
-  `If you need anything else, message or call us on ${config.clinic.whatsappNumber}. ` +
-  `Stay well. 🙏`;
+const tr = (lang, en, ta) => (lang === 'ta' ? ta : en);
+
+const CLOSING = (lang = 'en') => tr(
+  lang,
+  `Thank you for choosing *${config.clinic.name}*.\n\nIf you need anything else, message or call us on ${config.clinic.whatsappNumber}. Stay well. 🙏`,
+  `*${config.clinic.name}*-ஐத் தேர்வுசெய்ததற்கு நன்றி.\n\nமேலும் உதவிக்கு ${config.clinic.whatsappNumber} என்ற எண்ணில் அழைக்கவும் அல்லது செய்தி அனுப்பவும். நலமுடன் இருங்கள். 🙏`
+);
 
 // ------------------------------------------------------------------- session
 function expiryStamp() {
@@ -63,6 +70,14 @@ function getSession(waNumber) {
     row = setState(waNumber, 'idle', {});
   }
   return row;
+}
+
+const getLang = (session) => (session && session.preferred_lang === 'ta' ? 'ta' : 'en');
+
+function setLang(waNumber, lang) {
+  const code = lang === 'ta' ? 'ta' : 'en';
+  db.prepare('UPDATE whatsapp_sessions SET preferred_lang = ? WHERE wa_number = ?').run(code, waNumber);
+  return code;
 }
 
 function setState(waNumber, state, context) {
@@ -160,31 +175,64 @@ function findPatients(waNumber) {
 }
 
 // -------------------------------------------------------------- message parts
-function menuText(patient) {
-  const hour = scheduling.getClinicNow().getHours();
-  const partOfDay = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+function languagePrompt(patient, isFirstTime = false) {
   const who = patient ? ` ${patient.first_name}` : '';
-  return `*${config.clinic.name}*\n_Care • Compassion • Commitment_\n\n` +
-    `${partOfDay}${who}! 😊 Hope you are doing well.\nHow can we help you today?\n\n` +
-    MENU.map((m) => `*${m.key}*. ${m.label}`).join('\n') +
-    `\n\nPlease reply with a number. Type *MENU* any time to come back here.`;
-}
-
-function menuPayload(patient) {
-  const text = menuText(patient);
-  const hour = scheduling.getClinicNow().getHours();
-  const partOfDay = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
-  const who = patient ? ` ${patient.first_name}` : '';
+  const body = isFirstTime
+    ? `Welcome${who}! / நல்வரவு${who}! 🙏\n\nPlease choose your preferred language:\nதயவுசெய்து உங்கள் மொழியைத் தேர்ந்தெடுக்கவும்:`
+    : `🌐 *Change Language / மொழி மாற்றம்*\n\nPlease select your preferred language:\nதயவுசெய்து உங்கள் மொழியைத் தேர்ந்தெடுக்கவும்:`;
+  const reply = `${body}\n\n*1*. 🇬🇧 English\n*2*. 🇮🇳 தமிழ் (Tamil)`;
   const interactive = {
     type: 'button',
     header: { type: 'text', text: `🏥 ${config.clinic.name}` },
-    body: { text: `${partOfDay}${who}! 😊 How can we help you today?\nTap an action button or reply with a number:` },
+    body: { text: body },
+    footer: { text: 'English · தமிழ்' },
+    action: {
+      buttons: [
+        { type: 'reply', reply: { id: 'lang_en', title: '🇬🇧 English' } },
+        { type: 'reply', reply: { id: 'lang_ta', title: '🇮🇳 தமிழ் (Tamil)' } },
+      ],
+    },
+  };
+  return { reply, interactive, state: 'choose_lang', context: {} };
+}
+
+function menuText(patient, lang = 'en') {
+  const hour = scheduling.getClinicNow().getHours();
+  const partOfDay = lang === 'ta'
+    ? (hour < 12 ? 'காலை வணக்கம்' : hour < 17 ? 'மதிய வணக்கம்' : 'மாலை வணக்கம்')
+    : (hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening');
+  const who = patient ? ` ${patient.first_name}` : '';
+  return `*${config.clinic.name}*\n_${tr(lang, 'Care • Compassion • Commitment', 'அக்கறை • இரக்கம் • அர்ப்பணிப்பு')}_\n\n` +
+    `${partOfDay}${who}! 😊 ` +
+    tr(lang, 'Hope you are doing well.\nHow can we help you today?\n\n', 'இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\n\n') +
+    MENU.map((m) => `*${m.key}*. ${lang === 'ta' ? m.taLabel : m.label}`).join('\n') +
+    tr(
+      lang,
+      `\n\nPlease reply with a number. Type *MENU* any time to come back here.`,
+      `\n\nஎண்ணை அனுப்பி தேர்வுசெய்யவும். எப்போது வேண்டுமானாலும் *MENU* என அனுப்பலாம்.`
+    );
+}
+
+function menuPayload(patient, lang = 'en') {
+  const text = menuText(patient, lang);
+  const hour = scheduling.getClinicNow().getHours();
+  const partOfDay = lang === 'ta'
+    ? (hour < 12 ? 'காலை வணக்கம்' : hour < 17 ? 'மதிய வணக்கம்' : 'மாலை வணக்கம்')
+    : (hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening');
+  const who = patient ? ` ${patient.first_name}` : '';
+  const bodyText = lang === 'ta'
+    ? `${partOfDay}${who}! 😊 இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\nகீழே உள்ளதைத் தேர்வுசெய்யவும், அல்லது பதில் அனுப்பவும்:\n*7* · நேரம் & விவரம்\n*0* · 🌐 மொழி மாற்றம் (English)`
+    : `${partOfDay}${who}! 😊 How can we help you today?\nTap an option below, or reply:\n*7* · Timings & Info\n*0* · 🌐 Change Language (தமிழ்)`;
+  const interactive = {
+    type: 'button',
+    header: { type: 'text', text: `🏥 ${config.clinic.name}` },
+    body: { text: bodyText },
     footer: { text: 'Samiha Polyclinic ERP' },
     action: {
       buttons: [
-        { type: 'reply', reply: { id: 'cmd_book', title: '🏥 Book Appointment' } },
-        { type: 'reply', reply: { id: 'cmd_my_appts', title: '📅 My Appointments' } },
-        { type: 'reply', reply: { id: 'cmd_timings', title: '📍 Timings & Info' } },
+        { type: 'reply', reply: { id: 'cmd_book', title: tr(lang, '🏥 Book Appointment', '🏥 முன்பதிவு') } },
+        { type: 'reply', reply: { id: 'cmd_homecare', title: tr(lang, '🏡 Book Homecare', '🏡 ஹோம்கேர் பதிவு') } },
+        { type: 'reply', reply: { id: 'cmd_my_appts', title: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') } },
       ],
     },
   };
@@ -208,6 +256,7 @@ function departmentsWithDoctors() {
               (SELECT COUNT(*) FROM users u WHERE u.department_id = d.id AND u.role = 'doctor' AND (u.active = 1 OR u.active IS NULL)) AS doc_count
          FROM departments d
         WHERE (d.active = 1 OR d.active IS NULL)
+          AND d.code <> 'HMC'
           AND EXISTS (SELECT 1 FROM users u WHERE u.department_id = d.id AND u.role = 'doctor' AND (u.active = 1 OR u.active IS NULL))
         ORDER BY COALESCE(d.sort_order, 999), d.name`
     ).all();
@@ -223,7 +272,7 @@ function departmentsWithDoctors() {
       `SELECT d.*, 1 AS doc_count
          FROM departments d
         WHERE (d.active = 1 OR d.active IS NULL)
-          AND d.code NOT IN ('LAB', 'PHA', 'BIL', 'ACC', 'ADM')
+          AND d.code NOT IN ('LAB', 'PHA', 'BIL', 'ACC', 'ADM', 'HMC')
         ORDER BY COALESCE(d.sort_order, 999), d.name`
     ).all();
   } catch {}
@@ -305,33 +354,37 @@ function scheduleSummary(doctorId) {
 }
 
 // ------------------------------------------------------------- booking steps
-function startBooking(patient) {
+function startBooking(patient, lang = 'en') {
   const departments = departmentsWithDoctors();
   if (!departments.length) {
     return {
-      reply: `Online booking is not open at the moment. Please call us on ${config.clinic.whatsappNumber}.`,
+      reply: tr(
+        lang,
+        `Online booking is not open at the moment. Please call us on ${config.clinic.whatsappNumber}.`,
+        `தற்போது ஆன்லைன் முன்பதிவு திறக்கப்படவில்லை. தயவுசெய்து ${config.clinic.whatsappNumber} என்ற எண்ணில் அழைக்கவும்.`
+      ),
       state: 'idle', context: {},
     };
   }
 
   const deptRows = departments.map((d) => {
     let title = d.name;
-    let desc = `${d.doc_count || 1} doctor(s) available`;
+    let desc = tr(lang, `${d.doc_count || 1} doctor(s) available`, `${d.doc_count || 1} மருத்துவர்(கள்) உள்ளனர்`);
     if (d.id === 2 || d.code === 'IM') {
       title = 'General Consult';
-      desc = 'General physician & primary care';
+      desc = tr(lang, 'General physician & primary care', 'பொது மருத்துவம் & ஆரம்ப சிகிச்சை');
     } else if (d.id === 3 || d.code === 'PED') {
-      desc = 'Child healthcare & vaccinations';
+      desc = tr(lang, 'Child healthcare & vaccinations', 'குழந்தை நல மருத்துவம் & தடுப்பூசி');
     } else if (d.id === 5 || d.code === 'CAR') {
-      desc = 'Heart & cardiovascular care';
+      desc = tr(lang, 'Heart & cardiovascular care', 'இதய மருத்துவ சிகிச்சை');
     } else if (d.id === 4 || d.code === 'GYN') {
-      desc = "Women's health & maternity";
+      desc = tr(lang, "Women's health & maternity", 'மகளிர் நலம் & மகப்பேறு');
     } else if (d.id === 6 || d.code === 'DEN') {
-      desc = 'Dental care & oral hygiene';
+      desc = tr(lang, 'Dental care & oral hygiene', 'பல் மருத்துவ சிகிச்சை');
     } else if (d.id === 7 || d.code === 'DER') {
-      desc = 'Skin, hair & cosmetic care';
+      desc = tr(lang, 'Skin, hair & cosmetic care', 'தோல் & முடி பராமரிப்பு');
     } else if (d.id === 8 || d.code === 'ORT') {
-      desc = 'Bone, joint & spine specialist';
+      desc = tr(lang, 'Bone, joint & spine specialist', 'எலும்பு & மூட்டு மருத்துவம்');
     }
     return {
       id: `dept_${d.id}`,
@@ -342,21 +395,22 @@ function startBooking(patient) {
   });
 
   const reply =
-    `🏥 *Book an appointment*\n\n` +
-    `Please choose the department number from the list below:\n\n` +
+    tr(lang, `🏥 *Book an appointment*\n\nPlease choose the department number from the list below:\n\n`,
+      `🏥 *மருத்துவ முன்பதிவு*\n\nகீழே உள்ள மருத்துவப் பிரிவு எண்ணைத் தேர்வுசெய்யவும்:\n\n`) +
     numbered(departments, (d) => (d.id === 2 || d.code === 'IM' ? `${d.name} (General Consult)` : d.name)) +
-    `\n\nReply with the number or tap *Select Service* below.`;
+    tr(lang, `\n\nReply with the number or tap *Select Service* below.`, `\n\nஎண்ணை அனுப்பவும் அல்லது கீழே *சேவை தேர்வு*-ஐ அழுத்தவும்.`);
 
   const interactive = {
     type: 'list',
-    header: { type: 'text', text: '🏥 Samiha Polyclinic Services' },
-    body: { text: 'Please select a clinical service to view consulting doctors & open visiting slots:' },
+    header: { type: 'text', text: tr(lang, '🏥 Samiha Polyclinic Services', '🏥 சமீஹா மருத்துவ சேவைகள்') },
+    body: { text: tr(lang, 'Please select a clinical service to view consulting doctors & open visiting slots:',
+      'மருத்துவர்கள் மற்றும் நேரங்களைக் காண ஒரு மருத்துவப் பிரிவைத் தேர்ந்தெடுக்கவும்:') },
     footer: { text: 'Live ERP Services' },
     action: {
-      button: 'Select Service',
+      button: tr(lang, 'Select Service', 'சேவை தேர்வு'),
       sections: [
         {
-          title: 'Available Services',
+          title: tr(lang, 'Available Services', 'கிடைக்கும் சேவைகள்'),
           rows: deptRows.slice(0, 10).map((r) => ({
             id: r.id,
             title: r.title.slice(0, 24),
@@ -382,22 +436,25 @@ function startBooking(patient) {
   };
 }
 
-function doctorPrompt(dept, doctors) {
+function doctorPrompt(dept, doctors, lang = 'en') {
   const deptName = dept.displayName || dept.name;
   const reply =
-    `👨‍⚕️ *${dept.name}*\n\nPlease choose the doctor number from the list below:\n\n` +
+    `👨‍⚕️ *${dept.name}*\n\n` +
+    tr(lang, `Please choose the doctor number from the list below:\n\n`, `கீழே உள்ள மருத்துவர் எண்ணைத் தேர்வுசெய்யவும்:\n\n`) +
     numbered(doctors, (d) => `${d.name}${d.qualification ? `\n   _${d.qualification}_` : ''}` +
       `${d.specialization ? `\n   ${d.specialization}` : ''}` +
-      `\n   Consultation ${config.clinic.currencySymbol}${d.fee || 0}`) +
-    `\n\nReply with the number or tap *Select Doctor* below.`;
+      `\n   ${tr(lang, 'Consultation', 'ஆலோசனைக் கட்டணம்')} ${config.clinic.currencySymbol}${d.fee || 0}`) +
+    tr(lang, `\n\nReply with the number or tap *Select Doctor* below.`, `\n\nஎண்ணை அனுப்பவும் அல்லது கீழே *மருத்துவர் தேர்வு*-ஐ அழுத்தவும்.`);
 
   const interactive = {
     type: 'list',
-    header: { type: 'text', text: `👨‍⚕️ Doctors: ${deptName}` },
-    body: { text: `Available consulting specialists in ${deptName}:\nSelect a doctor to view visiting hours and open slots:` },
+    header: { type: 'text', text: tr(lang, `👨‍⚕️ Doctors: ${deptName}`, `👨‍⚕️ மருத்துவர்கள்: ${deptName}`).slice(0, 60) },
+    body: { text: tr(lang,
+      `Available consulting specialists in ${deptName}:\nSelect a doctor to view visiting hours and open slots:`,
+      `${deptName} பிரிவில் உள்ள மருத்துவர்கள்:\nநேரங்களைக் காண மருத்துவரைத் தேர்ந்தெடுக்கவும்:`) },
     footer: { text: 'Live ERP Doctors' },
     action: {
-      button: 'Select Doctor',
+      button: tr(lang, 'Select Doctor', 'மருத்துவர் தேர்வு'),
       sections: [
         {
           title: deptName.slice(0, 24),
@@ -423,13 +480,12 @@ function datePrompt(ctx) {
     `\nPlease type the date you would like.\nFor example: *tomorrow*, *05.09.26* or *5th of September*.`;
 }
 
-function slotPrompt(ctx) {
-  const summary = scheduleSummary(ctx.doctorId);
+function buildDoctorSlotRows(doctorId, idPrefix = 'slot_') {
   const now = scheduling.getClinicNow();
   const todayKey = scheduling.dateKey(now);
   const nowMins = now.getHours() * 60 + now.getMinutes();
 
-  let openDays = scheduling.nextAvailableDates(ctx.doctorId, 5);
+  let openDays = scheduling.nextAvailableDates(doctorId, 5);
   openDays = (openDays || []).filter((d) => d.date >= todayKey);
 
   if (!openDays || !openDays.length) {
@@ -447,7 +503,7 @@ function slotPrompt(ctx) {
   const slotRows = [];
   for (const day of openDays) {
     const isToday = day.date === todayKey;
-    let slots = scheduling.availableSlots(ctx.doctorId, day.date);
+    let slots = scheduling.availableSlots(doctorId, day.date);
 
     if (isToday) {
       slots = (slots || []).filter((s) => {
@@ -457,24 +513,21 @@ function slotPrompt(ctx) {
     }
 
     if (!slots || !slots.length) {
-      // Standard clinic visiting hours fallback
       const standard = ['09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30'];
-      if (isToday) {
-        slots = standard.filter((s) => {
-          const [hh, mm] = s.split(':').map(Number);
-          return (hh * 60 + mm) > (nowMins + 10);
-        });
-      } else {
-        slots = standard;
-      }
+      slots = isToday
+        ? standard.filter((s) => {
+            const [hh, mm] = s.split(':').map(Number);
+            return (hh * 60 + mm) > (nowMins + 10);
+          })
+        : standard;
     }
 
     for (const slot of slots) {
       if (slotRows.length >= 10) break;
-      const [hh, mm] = slot.split(':').map(Number);
+      const [hh] = slot.split(':').map(Number);
       const period = hh < 13 ? 'Morning' : 'Evening';
       slotRows.push({
-        id: `slot_${day.date}_${slot}`,
+        id: `${idPrefix}${day.date}_${slot}`,
         date: day.date,
         time: slot,
         title: `${day.label.split(' (')[0]} ${scheduling.to12h(slot)}`.slice(0, 24),
@@ -484,22 +537,33 @@ function slotPrompt(ctx) {
     if (slotRows.length >= 10) break;
   }
 
+  return { openDays, slotRows };
+}
+
+function slotPrompt(ctx, lang = 'en') {
+  const summary = scheduleSummary(ctx.doctorId);
+  const { openDays, slotRows } = buildDoctorSlotRows(ctx.doctorId, 'slot_');
+
   const reply =
     `📅 *${ctx.doctorName}*\n` +
-    (summary ? `\n_Consulting hours_\n${summary}\n` : '') +
-    (openDays.length ? `\nNext open days: ${openDays.map((d) => d.label).join(' · ')}\n` : '') +
-    `\nPlease type the date you would like (e.g. *tomorrow* or *05.09.26*), or tap *Select Slot* below.`;
+    (summary ? `\n_${tr(lang, 'Consulting hours', 'ஆலோசனை நேரம்')}_\n${summary}\n` : '') +
+    (openDays.length ? `\n${tr(lang, 'Next open days', 'அடுத்த நாட்கள்')}: ${openDays.map((d) => d.label).join(' · ')}\n` : '') +
+    tr(
+      lang,
+      `\nPlease type the date you would like (e.g. *tomorrow* or *05.09.26*), or tap *Select Slot* below.`,
+      `\nவிரும்பிய தேதியை அனுப்பவும் (எ.கா. *நாளை* அல்லது *05.09.26*), அல்லது கீழே *நேரம் தேர்வு*-ஐ அழுத்தவும்.`
+    );
 
   const interactive = {
     type: 'list',
-    header: { type: 'text', text: `🕒 ${ctx.doctorName}` },
-    body: { text: `Select an available appointment time slot for ${ctx.doctorName}:` },
+    header: { type: 'text', text: `🕒 ${ctx.doctorName}`.slice(0, 60) },
+    body: { text: tr(lang, `Select an available appointment time slot for ${ctx.doctorName}:`, `${ctx.doctorName} அவர்களுக்கான நேரத்தைத் தேர்ந்தெடுக்கவும்:`) },
     footer: { text: 'Real-time Doctor Availability' },
     action: {
-      button: 'Select Slot',
+      button: tr(lang, 'Select Slot', 'நேரம் தேர்வு'),
       sections: [
         {
-          title: 'Available Time Slots',
+          title: tr(lang, 'Available Time Slots', 'கிடைக்கும் நேரங்கள்'),
           rows: slotRows.map((s) => ({
             id: s.id,
             title: s.title,
@@ -518,17 +582,17 @@ function slotPrompt(ctx) {
   };
 }
 
-function timePrompt(ctx) {
+function timePrompt(ctx, lang = 'en') {
   const slots = scheduling.availableSlots(ctx.doctorId, ctx.date);
   const shown = slots.slice(0, 14).map((s) => scheduling.to12h(s)).join(' · ');
   return `🕒 *${scheduling.humanDate(ctx.date)}*\n\n` +
     (slots.length
-      ? `Free times: ${shown}${slots.length > 14 ? ' …' : ''}\n\n` +
-        `Please type the time you would like — for example *15:00* or *3 pm*.`
-      : `Sorry, ${ctx.doctorName} has no free slots that day.\nPlease type another date.`);
+      ? `${tr(lang, 'Free times', 'கிடைக்கும் நேரங்கள்')}: ${shown}${slots.length > 14 ? ' …' : ''}\n\n` +
+        tr(lang, `Please type the time you would like — for example *15:00* or *3 pm*.`, `விரும்பிய நேரத்தை அனுப்பவும் (எ.கா. *15:00* அல்லது *3 pm*).`)
+      : tr(lang, `Sorry, ${ctx.doctorName} has no free slots that day.\nPlease type another date.`, `மன்னிக்கவும், ${ctx.doctorName} அன்று நேரங்கள் இல்லை. வேறு தேதியை அனுப்பவும்.`));
 }
 
-function patientSelectPrompt(ctx, patients) {
+function patientSelectPrompt(ctx, patients, lang = 'en') {
   if (patients.length === 1) {
     const p = patients[0];
     const name = `${p.first_name} ${p.last_name || ''}`.trim();
@@ -536,22 +600,24 @@ function patientSelectPrompt(ctx, patients) {
     const infoStr = info ? ` (${info})` : '';
 
     const reply =
-      `🕒 Slot: *${scheduling.humanDate(ctx.date)}* at *${scheduling.to12h(ctx.time)}*\n` +
-      `Doctor: *${ctx.doctorName}* (${ctx.departmentName})\n\n` +
-      `👤 *Who is this appointment for?*\n\n` +
+      `🕒 ${tr(lang, 'Slot', 'நேரம்')}: *${scheduling.humanDate(ctx.date)}* (${scheduling.to12h(ctx.time)})\n` +
+      `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName}* (${ctx.departmentName})\n\n` +
+      `👤 *${tr(lang, 'Who is this appointment for?', 'இந்த முன்பதிவு யாருக்கு?')}*\n\n` +
       `*1*. ${name}${infoStr}\n` +
-      `*2*. ➕ Someone else / New patient\n\n` +
-      `Please reply *1* or *2*, or tap an option below:`;
+      `*2*. ${tr(lang, '➕ Someone else / New patient', '➕ வேறு நபர் / புதிய நோயாளி')}\n\n` +
+      tr(lang, `Please reply *1* or *2*, or tap an option below:`, `*1* அல்லது *2* அனுப்பவும், அல்லது கீழே தேர்வுசெய்யவும்:`);
 
     const interactive = {
       type: 'button',
-      header: { type: 'text', text: '👤 Select Patient' },
-      body: { text: `We found a patient record for your number:\n\n*${name}*${infoStr}\n\nIs this appointment for them or someone else?` },
+      header: { type: 'text', text: tr(lang, '👤 Select Patient', '👤 நோயாளி தேர்வு') },
+      body: { text: tr(lang,
+        `We found a patient record for your number:\n\n*${name}*${infoStr}\n\nIs this appointment for them or someone else?`,
+        `உங்கள் எண்ணில் பதிவுசெய்யப்பட்டவர்:\n\n*${name}*${infoStr}\n\nஇவருக்கா அல்லது வேறு நபருக்கா?`) },
       footer: { text: 'Samiha Polyclinic ERP' },
       action: {
         buttons: [
           { type: 'reply', reply: { id: `pat_${p.id || 'idx_0'}`, title: `👤 ${name}`.slice(0, 20) } },
-          { type: 'reply', reply: { id: 'pat_new', title: '➕ Someone Else' } },
+          { type: 'reply', reply: { id: 'pat_new', title: tr(lang, '➕ Someone Else', '➕ வேறு நபர்') } },
         ],
       },
     };
@@ -564,7 +630,6 @@ function patientSelectPrompt(ctx, patients) {
     };
   }
 
-  // Multiple patients found
   const listText = patients
     .map((p, idx) => {
       const name = `${p.first_name} ${p.last_name || ''}`.trim();
@@ -575,19 +640,19 @@ function patientSelectPrompt(ctx, patients) {
 
   const newOptionIdx = patients.length + 1;
   const reply =
-    `🕒 Slot: *${scheduling.humanDate(ctx.date)}* at *${scheduling.to12h(ctx.time)}*\n` +
-    `Doctor: *${ctx.doctorName}* (${ctx.departmentName})\n\n` +
-    `👤 *Who is this appointment for?*\n\n` +
+    `🕒 ${tr(lang, 'Slot', 'நேரம்')}: *${scheduling.humanDate(ctx.date)}* (${scheduling.to12h(ctx.time)})\n` +
+    `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName}* (${ctx.departmentName})\n\n` +
+    `👤 *${tr(lang, 'Who is this appointment for?', 'இந்த முன்பதிவு யாருக்கு?')}*\n\n` +
     `${listText}\n` +
-    `*${newOptionIdx}*. ➕ Add New Patient / Someone else\n\n` +
-    `Please reply with a number (1–${newOptionIdx}) or choose below:`;
+    `*${newOptionIdx}*. ${tr(lang, '➕ Add New Patient / Someone else', '➕ புதிய நோயாளி / வேறு நபர்')}\n\n` +
+    tr(lang, `Please reply with a number (1–${newOptionIdx}) or choose below:`, `எண்ணை அனுப்பவும் (1–${newOptionIdx}) அல்லது கீழே தேர்வுசெய்யவும்:`);
 
   let interactive;
   if (patients.length <= 2) {
     interactive = {
       type: 'button',
-      header: { type: 'text', text: '👤 Select Patient' },
-      body: { text: `Please select which family member this appointment is for:` },
+      header: { type: 'text', text: tr(lang, '👤 Select Patient', '👤 நோயாளி தேர்வு') },
+      body: { text: tr(lang, 'Please select which family member this appointment is for:', 'குடும்ப உறுப்பினரைத் தேர்ந்தெடுக்கவும்:') },
       footer: { text: 'Samiha Polyclinic ERP' },
       action: {
         buttons: [
@@ -598,7 +663,7 @@ function patientSelectPrompt(ctx, patients) {
               title: `👤 ${p.first_name} ${p.last_name || ''}`.trim().slice(0, 20),
             },
           })),
-          { type: 'reply', reply: { id: 'pat_new', title: '➕ Add New Patient' } },
+          { type: 'reply', reply: { id: 'pat_new', title: tr(lang, '➕ Add New Patient', '➕ வேறு நபர்') } },
         ],
       },
     };
@@ -609,28 +674,24 @@ function patientSelectPrompt(ctx, patients) {
       return {
         id: `pat_${p.id || `idx_${idx}`}`,
         title: name.slice(0, 24),
-        description: (info || p.uhid || 'Registered patient').slice(0, 72),
+        description: (info || p.uhid || tr(lang, 'Registered patient', 'பதிவு செய்யப்பட்டவர்')).slice(0, 72),
       };
     });
     rows.push({
       id: 'pat_new',
-      title: '➕ Add New Patient',
-      description: 'Book for another family member or new patient',
+      title: tr(lang, '➕ Add New Patient', '➕ வேறு நபர்'),
+      description: tr(lang, 'Book for another family member or new patient', 'குடும்ப உறுப்பினர் அல்லது புதிய நபர்'),
     });
 
     interactive = {
       type: 'list',
-      header: { type: 'text', text: '👤 Select Patient' },
-      body: { text: `Multiple patients are registered with this number. Please select who this visit is for:` },
+      header: { type: 'text', text: tr(lang, '👤 Select Patient', '👤 நோயாளி தேர்வு') },
+      body: { text: tr(lang, 'Multiple patients are registered with this number. Please select who this visit is for:',
+        'இந்த எண்ணில் பலர் பதிவுசெய்யப்பட்டுள்ளனர். யாருக்காக எனத் தேர்ந்தெடுக்கவும்:') },
       footer: { text: 'Samiha Polyclinic Patients' },
       action: {
-        button: 'Select Patient',
-        sections: [
-          {
-            title: 'Registered Patients',
-            rows,
-          },
-        ],
+        button: tr(lang, 'Select Patient', 'நோயாளி தேர்வு'),
+        sections: [{ title: tr(lang, 'Registered Patients', 'பதிவு செய்யப்பட்டவர்கள்'), rows }],
       },
     };
   }
@@ -643,41 +704,38 @@ function patientSelectPrompt(ctx, patients) {
   };
 }
 
-function summaryText(ctx) {
-  return `📋 *Please confirm your appointment*\n\n` +
-    `Department: ${ctx.departmentName}\n` +
-    `Doctor: ${ctx.doctorName}\n` +
-    `Date: ${scheduling.humanDate(ctx.date)}\n` +
-    `Time: ${scheduling.to12h(ctx.time)}\n` +
-    `Patient: ${ctx.patientName}\n` +
-    (ctx.age ? `Age / Gender: ${ctx.age} / ${ctx.gender || '—'}\n` : '') +
-    `Mobile: ${ctx.mobile || ctx.waNumber}\n` +
-    (ctx.reason ? `Reason: ${ctx.reason}\n` : '') +
-    `Registered with us: ${ctx.isRegistered ? 'Yes' : 'No — first visit'}\n` +
-    `Location: ${config.clinic.address}\n\n` +
-    `Reply *YES* to confirm, or *NO* to start again.`;
+function summaryText(ctx, lang = 'en') {
+  return `📋 *${tr(lang, 'Please confirm your appointment', 'உங்கள் முன்பதிவை உறுதிசெய்யவும்')}*\n\n` +
+    `${tr(lang, 'Department', 'பிரிவு')}: ${ctx.departmentName}\n` +
+    `${tr(lang, 'Doctor', 'மருத்துவர்')}: ${ctx.doctorName}\n` +
+    `${tr(lang, 'Date', 'தேதி')}: ${scheduling.humanDate(ctx.date)}\n` +
+    `${tr(lang, 'Time', 'நேரம்')}: ${scheduling.to12h(ctx.time)}\n` +
+    `${tr(lang, 'Patient', 'நோயாளி')}: ${ctx.patientName}\n` +
+    (ctx.age ? `${tr(lang, 'Age / Gender', 'வயது / பாலினம்')}: ${ctx.age} / ${ctx.gender || '—'}\n` : '') +
+    `${tr(lang, 'Mobile', 'கைபேசி')}: ${ctx.mobile || ctx.waNumber}\n` +
+    (ctx.reason ? `${tr(lang, 'Reason', 'காரணம்')}: ${ctx.reason}\n` : '') +
+    `${tr(lang, 'Location', 'முகவரி')}: ${config.clinic.address}`;
 }
 
-function confirmationCard(ctx) {
-  const reply = summaryText(ctx);
+function confirmationCard(ctx, lang = 'en') {
+  const reply = summaryText(ctx, lang);
   const interactive = {
     type: 'button',
-    header: { type: 'text', text: '📋 Confirm Appointment' },
+    header: { type: 'text', text: tr(lang, '📋 Confirm Appointment', '📋 முன்பதிவு உறுதி') },
     body: {
       text:
         `🏥 *${config.clinic.name}*\n\n` +
         `👨‍⚕️ ${ctx.doctorName} (${ctx.departmentName})\n` +
-        `📅 ${scheduling.humanDate(ctx.date)} at ${scheduling.to12h(ctx.time)}\n` +
+        `📅 ${scheduling.humanDate(ctx.date)} · ${scheduling.to12h(ctx.time)}\n` +
         `👤 ${ctx.patientName}` + (ctx.age ? ` (${ctx.age}y)` : '') + `\n` +
-        (ctx.reason ? `📋 Reason: ${ctx.reason}\n` : '') +
-        `💰 Consultation Fee: ${config.clinic.currencySymbol}${ctx.fee || 0}\n\n` +
-        `Please confirm your booking below:`,
+        (ctx.reason ? `📋 ${tr(lang, 'Reason', 'காரணம்')}: ${ctx.reason}\n` : '') +
+        `💰 ${tr(lang, 'Consultation Fee', 'ஆலோசனைக் கட்டணம்')}: ${config.clinic.currencySymbol}${ctx.fee || 0}`,
     },
     footer: { text: 'Samiha Polyclinic ERP' },
     action: {
       buttons: [
-        { type: 'reply', reply: { id: 'btn_confirm', title: '✅ Confirm Booking' } },
-        { type: 'reply', reply: { id: 'btn_cancel', title: '❌ Cancel' } },
+        { type: 'reply', reply: { id: 'btn_confirm', title: tr(lang, '✅ Confirm Booking', '✅ உறுதிசெய்') } },
+        { type: 'reply', reply: { id: 'btn_cancel', title: tr(lang, '❌ Cancel', '❌ ரத்துசெய்') } },
       ],
     },
   };
@@ -685,16 +743,17 @@ function confirmationCard(ctx) {
 }
 
 /** Creates the registered patient record if needed, and books the actual confirmed appointment. */
-function commitBooking(waNumber, ctx) {
+function commitBooking(waNumber, ctx, lang = 'en') {
   const scheduledAt = `${ctx.date} ${ctx.time}:00`;
   if (!scheduling.isSlotFree(ctx.doctorId, scheduledAt)) {
     const near = scheduling.nearestSlots(ctx.doctorId, ctx.date, ctx.time);
     return {
-      reply: `⚠️ Sorry, ${scheduling.to12h(ctx.time)} has just been taken.\n\n` +
+      reply: tr(lang, `⚠️ Sorry, ${scheduling.to12h(ctx.time)} has just been taken.\n\n`, `⚠️ மன்னிக்கவும், ${scheduling.to12h(ctx.time)} நேரம் இப்போது பதிவுசெய்யப்பட்டுவிட்டது.\n\n`) +
         (near.alternatives.length
-          ? `Still free that day: ${near.alternatives.map((s) => scheduling.to12h(s)).join(' · ')}\n\n` +
-            `Please type one of those times.`
-          : `There is nothing left that day. Please type another date.`),
+          ? tr(lang,
+              `Still free that day: ${near.alternatives.map((s) => scheduling.to12h(s)).join(' · ')}\n\nPlease type one of those times.`,
+              `அதே நாளில் கிடைக்கும் நேரங்கள்: ${near.alternatives.map((s) => scheduling.to12h(s)).join(' · ')}\n\nஅவற்றில் ஒரு நேரத்தை அனுப்பவும்.`)
+          : tr(lang, `There is nothing left that day. Please type another date.`, `அந்த நாளில் நேரங்கள் இல்லை. வேறு தேதியை அனுப்பவும்.`)),
       state: near.alternatives.length ? 'book_time' : 'book_date',
       context: ctx,
     };
@@ -799,14 +858,15 @@ function commitBooking(waNumber, ctx) {
       ).run(now, patient.id, waNumber, `%${waNumber.replace(/[^\d]/g, '').slice(-10)}`);
     } catch (_) {}
 
+    const waBranch = branches.current() || (branches.defaultBranch() && branches.defaultBranch().id) || null;
     const appt = db.prepare(
       `INSERT INTO appointments
          (appt_no, patient_id, guest_name, guest_phone, doctor_id, department_id, service_id, scheduled_at,
-          slot_minutes, token_no, visit_kind, source, status, reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'whatsapp', 'confirmed', ?)`
+          slot_minutes, token_no, visit_kind, source, status, reason, branch_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'whatsapp', 'confirmed', ?, ?)`
     ).run(apptNo, patient.id, ctx.patientName || `${patient.first_name} ${patient.last_name || ''}`.trim(),
           ctx.mobile || waNumber, ctx.doctorId, ctx.departmentId, serviceId, scheduledAt,
-          ctx.slotMinutes || 15, token, wasKnown ? 'follow_up' : 'new', ctx.reason || 'Consultation');
+          ctx.slotMinutes || 15, token, wasKnown ? 'follow_up' : 'new', ctx.reason || 'Consultation', waBranch);
 
     // Link any converted enquiry to this appointment
     try {
@@ -842,38 +902,41 @@ function commitBooking(waNumber, ctx) {
   });
 
   const reply =
-    `✅ *Your appointment is confirmed.*\n\n` +
-    `Reference: *${apptNo}*\nToken: *#${token}*\n` +
+    `✅ *${tr(lang, 'Your appointment is booked & confirmed.', 'உங்கள் மருத்துவ முன்பதிவு உறுதிசெய்யப்பட்டது.')}*\n\n` +
+    `${tr(lang, 'Reference', 'பதிவு எண்')}: *${apptNo}*\n${tr(lang, 'Token', 'டோக்கன்')}: *#${token}*\n` +
     `UHID: *${patient.uhid}*\n` +
-    `Department: ${ctx.departmentName}\n` +
-    `Doctor: ${ctx.doctorName}\n` +
-    `Date: ${scheduling.humanDate(ctx.date)}\n` +
-    `Time: ${scheduling.to12h(ctx.time)}\n` +
-    `Patient: ${ctx.patientName}\n` +
-    (ctx.reason ? `Reason: ${ctx.reason}\n` : '') + `\n` +
+    `${tr(lang, 'Department', 'பிரிவு')}: ${ctx.departmentName}\n` +
+    `${tr(lang, 'Doctor', 'மருத்துவர்')}: ${ctx.doctorName}\n` +
+    `${tr(lang, 'Date', 'தேதி')}: ${scheduling.humanDate(ctx.date)}\n` +
+    `${tr(lang, 'Time', 'நேரம்')}: ${scheduling.to12h(ctx.time)}\n` +
+    `${tr(lang, 'Patient', 'நோயாளி')}: ${ctx.patientName}\n` +
+    (ctx.reason ? `${tr(lang, 'Reason', 'காரணம்')}: ${ctx.reason}\n` : '') + `\n` +
     `📍 ${config.clinic.address}\n☎️ ${config.clinic.whatsappNumber}\n\n` +
-    `Please report *15 minutes before* your appointment time at the reception counter.\n` +
-    `Kindly carry a photo ID and any previous medical records.\n\n` +
-    `Reply *CANCEL ${apptNo}* to cancel, or *MENU* for main menu.`;
+    tr(
+      lang,
+      `Please report *15 minutes before* your appointment time at the reception counter.\nKindly carry a photo ID and any previous medical records.\n\nReply *CANCEL ${apptNo}* to cancel, or *MENU* for main menu.`,
+      `உங்கள் நேரத்திற்கு *15 நிமிடங்களுக்கு முன்பே* வரவேற்பு கவுண்டருக்கு வரவும்.\nஅடையாள அட்டை மற்றும் பழைய மருத்துவ ஆவணங்களை எடுத்து வரவும்.\n\nரத்து செய்ய *CANCEL ${apptNo}* என அனுப்பவும்.`
+    );
 
   const interactive = {
     type: 'button',
-    header: { type: 'text', text: '✅ Appointment Confirmed' },
+    header: { type: 'text', text: tr(lang, '✅ Appointment Confirmed', '✅ முன்பதிவு உறுதி') },
     body: {
       text:
-        `*Reference:* ${apptNo}\n` +
-        `*Token:* #${token}\n` +
+        `*${tr(lang, 'Reference', 'பதிவு எண்')}:* ${apptNo}\n` +
+        `*${tr(lang, 'Token', 'டோக்கன்')}:* #${token}\n` +
         `*UHID:* ${patient.uhid}\n` +
-        `*Doctor:* ${ctx.doctorName}\n` +
-        `*Time:* ${scheduling.humanDate(ctx.date)} at ${scheduling.to12h(ctx.time)}\n` +
-        `*Patient:* ${ctx.patientName}\n\n` +
-        `Your actual appointment is booked and confirmed in the hospital ERP system.`,
+        `*${tr(lang, 'Doctor', 'மருத்துவர்')}:* ${ctx.doctorName}\n` +
+        `*${tr(lang, 'Time', 'நேரம்')}:* ${scheduling.humanDate(ctx.date)} · ${scheduling.to12h(ctx.time)}\n` +
+        `*${tr(lang, 'Patient', 'நோயாளி')}:* ${ctx.patientName}\n\n` +
+        tr(lang, 'Your appointment is booked and confirmed in the hospital ERP system.',
+          'உங்கள் முன்பதிவு மருத்துவமனை கணினியில் உறுதிசெய்யப்பட்டது.'),
     },
     footer: { text: config.clinic.name },
     action: {
       buttons: [
-        { type: 'reply', reply: { id: 'cmd_my_appts', title: '📅 My Appointments' } },
-        { type: 'reply', reply: { id: `cancel_${apptNo}`, title: '❌ Cancel Booking' } },
+        { type: 'reply', reply: { id: 'cmd_my_appts', title: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') } },
+        { type: 'reply', reply: { id: `cancel_${apptNo}`, title: tr(lang, '❌ Cancel Booking', '❌ ரத்துசெய்') } },
       ],
     },
   };
@@ -882,14 +945,15 @@ function commitBooking(waNumber, ctx) {
 }
 
 // ------------------------------------------------------------- other options
-function myAppointments(waNumber, patient) {
+function myAppointments(waNumber, patient, lang = 'en') {
   const digits = String(waNumber || '').replace(/[^\d]/g, '');
   const last10 = digits.slice(-10);
-  const cutoff = scheduling.dateKey(new Date(scheduling.getClinicNow().getTime() - 24 * 3600 * 1000)) + ' 00:00:00';
+  const cutoffDt = scheduling.dateKey(new Date(scheduling.getClinicNow().getTime() - 24 * 3600 * 1000)) + ' 00:00:00';
+  const cutoffDate = scheduling.dateKey(scheduling.getClinicNow());
 
-  let rows = [];
+  let appts = [];
   try {
-    rows = db.prepare(
+    appts = db.prepare(
       `SELECT a.*, u.name AS doctor_name, d.name AS dept_name,
               p.first_name, p.last_name
          FROM appointments a
@@ -914,69 +978,123 @@ function myAppointments(waNumber, patient) {
       patient ? patient.id : -1,
       waNumber, waNumber,
       `%${last10}`, `%${last10}`,
-      cutoff
+      cutoffDt
     );
   } catch (err) {
     console.error('[whatsappBot] myAppointments error:', err.message);
   }
 
-  if (!rows.length) {
-    const reply = `You have no upcoming appointments with us.\n\nReply *1* to book one, or *MENU* for other options.`;
+  let hcRows = [];
+  try {
+    hcRows = db.prepare(
+      `SELECT h.*, u.name AS doctor_name, s.name AS service_name
+         FROM homecare_visits h
+         LEFT JOIN users u ON u.id = h.assigned_staff_id
+         LEFT JOIN services s ON s.id = h.service_id
+        WHERE (
+          h.contact_phone = ?
+          OR h.contact_phone LIKE ?
+          OR h.patient_id = ?
+          OR h.patient_id IN (
+            SELECT id FROM patients
+             WHERE whatsapp = ? OR phone = ?
+                OR whatsapp LIKE ? OR phone LIKE ?
+          )
+        )
+          AND h.status IN ('requested','scheduled','dispatched','in_progress')
+          AND date(h.scheduled_date) >= date(?)
+        ORDER BY date(h.scheduled_date) ASC, h.id DESC LIMIT 10`
+    ).all(
+      waNumber, `%${last10}`,
+      patient ? patient.id : -1,
+      waNumber, waNumber,
+      `%${last10}`, `%${last10}`,
+      cutoffDate
+    );
+  } catch (err) {
+    console.error('[whatsappBot] myAppointments homecare error:', err.message);
+  }
+
+  const combined = [
+    ...appts.map((r) => {
+      const pName = (r.first_name ? `${r.first_name} ${r.last_name || ''}`.trim() : r.guest_name) || '';
+      return {
+        kind: 'opd',
+        ref: r.appt_no,
+        sortKey: String(r.scheduled_at || ''),
+        full:
+          `*${r.appt_no}*` + (pName ? ` (${pName})` : '') + `\n` +
+          `👨‍⚕️ ${r.doctor_name || tr(lang, 'Consulting Specialist', 'சிறப்பு மருத்துவர்')} · ${r.dept_name || 'General'}\n` +
+          `🕒 ${scheduling.humanDateTime(r.scheduled_at)} · ${tr(lang, 'Token', 'டோக்கன்')} *${r.token_no || '—'}*\n` +
+          `${tr(lang, 'Status', 'நிலை')}: _${r.status}_`,
+        short:
+          `*${r.appt_no}*` + (pName ? ` (${pName})` : '') + `\n` +
+          `👨‍⚕️ ${r.doctor_name || 'Doctor'}\n` +
+          `🕒 ${scheduling.humanDateTime(r.scheduled_at)} · ${tr(lang, 'Token', 'டோக்கன்')} ${r.token_no || '—'}`,
+      };
+    }),
+    ...hcRows.map((h) => ({
+      kind: 'homecare',
+      ref: h.hc_no,
+      sortKey: String(h.scheduled_date || '').slice(0, 10) + ' 16:00:00',
+      full:
+        `*${h.hc_no}* · 🏡 ${tr(lang, 'Homecare', 'ஹோம்கேர்')}` + (h.patient_name ? ` (${h.patient_name})` : '') + `\n` +
+        `👨‍⚕️ ${h.doctor_name || 'Homecare Team'} · ${h.service_name || tr(lang, 'Home Visit', 'வீட்டு வருகை')}\n` +
+        `🕒 ${scheduling.humanDate(String(h.scheduled_date).slice(0, 10))}${h.time_slot ? ` (${h.time_slot})` : ''}\n` +
+        `${tr(lang, 'Status', 'நிலை')}: _${h.status}_`,
+      short:
+        `*${h.hc_no}* · 🏡 ${tr(lang, 'Homecare', 'ஹோம்கேர்')}` + (h.patient_name ? ` (${h.patient_name})` : '') + `\n` +
+        `👨‍⚕️ ${h.doctor_name || 'Homecare Team'}\n` +
+        `🕒 ${scheduling.humanDate(String(h.scheduled_date).slice(0, 10))}${h.time_slot ? ` (${h.time_slot})` : ''}`,
+    })),
+  ].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  const btnBook = { type: 'reply', reply: { id: 'cmd_book', title: tr(lang, '🏥 Book Appointment', '🏥 முன்பதிவு') } };
+  const btnHc = { type: 'reply', reply: { id: 'cmd_homecare', title: tr(lang, '🏡 Book Homecare', '🏡 ஹோம்கேர் பதிவு') } };
+  const btnMenu = { type: 'reply', reply: { id: 'cmd_menu', title: tr(lang, '📋 Main Menu', '📋 முதன்மை மெனு') } };
+
+  if (!combined.length) {
+    const reply = tr(
+      lang,
+      `You have no upcoming appointments with us.\n\nReply *1* to book an appointment, *9* to book Homecare, or *MENU* for other options.`,
+      `உங்களுக்கு வரவிருக்கும் பதிவுகள் எதுவும் இல்லை.\n\nமருத்துவ முன்பதிவுக்கு *1*, ஹோம்கேருக்கு *9*, அல்லது *MENU* அனுப்பவும்.`
+    );
     const interactive = {
       type: 'button',
-      header: { type: 'text', text: '📅 My Appointments' },
-      body: { text: 'You have no upcoming appointments with us.\nWould you like to book one now?' },
+      header: { type: 'text', text: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') },
+      body: { text: tr(lang, 'You have no upcoming appointments with us.\nWould you like to book one now?',
+        'உங்களுக்கு வரவிருக்கும் பதிவுகள் எதுவும் இல்லை.\nஇப்போது முன்பதிவு செய்ய விரும்புகிறீர்களா?') },
       footer: { text: config.clinic.name },
-      action: {
-        buttons: [
-          { type: 'reply', reply: { id: 'cmd_book', title: '🏥 Book Appointment' } },
-          { type: 'reply', reply: { id: 'cmd_menu', title: '📋 Main Menu' } },
-        ],
-      },
+      action: { buttons: [btnBook, btnHc, btnMenu] },
     };
     return { reply, interactive };
   }
 
   const reply =
-    `📅 *Your upcoming appointments*\n\n` +
-    rows
-      .map((r) => {
-        const pName = (r.first_name ? `${r.first_name} ${r.last_name || ''}`.trim() : r.guest_name) || '';
-        return (
-          `*${r.appt_no}*` + (pName ? ` (${pName})` : '') + `\n` +
-          `👨‍⚕️ ${r.doctor_name || 'Consulting Specialist'} · ${r.dept_name || 'General'}\n` +
-          `🕒 ${scheduling.humanDateTime(r.scheduled_at)} · Token *${r.token_no || '—'}*\n` +
-          `Status: _${r.status}_`
-        );
-      })
-      .join('\n\n') +
-    `\n\nReply *CANCEL <reference>* to cancel an appointment, or *1* to book another.`;
+    `📅 *${tr(lang, 'Your upcoming appointments', 'உங்கள் வரவிருக்கும் பதிவுகள்')}*\n\n` +
+    combined.map((item) => item.full).join('\n\n') +
+    tr(
+      lang,
+      `\n\nReply *CANCEL <reference>* to cancel, *1* to book OPD, or *9* for Homecare.`,
+      `\n\nரத்து செய்ய *CANCEL <பதிவு எண்>* என அனுப்பவும். OPD முன்பதிவுக்கு *1*, ஹோம்கேருக்கு *9*.`
+    );
 
   const buttons = [];
-  if (rows.length === 1) {
+  if (combined.length === 1) {
     buttons.push({
       type: 'reply',
-      reply: { id: `cancel_${rows[0].appt_no}`, title: `❌ Cancel ${rows[0].appt_no}`.slice(0, 20) },
+      reply: { id: `cancel_${combined[0].ref}`, title: tr(lang, `❌ Cancel ${combined[0].ref}`, `❌ ரத்து ${combined[0].ref}`).slice(0, 20) },
     });
+    buttons.push(btnBook, btnHc);
+  } else {
+    buttons.push(btnBook, btnHc, btnMenu);
   }
-  buttons.push({ type: 'reply', reply: { id: 'cmd_book', title: '🏥 Book Appointment' } });
-  buttons.push({ type: 'reply', reply: { id: 'cmd_menu', title: '📋 Main Menu' } });
 
   const interactive = {
     type: 'button',
-    header: { type: 'text', text: '📅 My Appointments' },
+    header: { type: 'text', text: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') },
     body: {
-      text: rows
-        .map((r) => {
-          const pName = (r.first_name ? `${r.first_name} ${r.last_name || ''}`.trim() : r.guest_name) || '';
-          return (
-            `*${r.appt_no}*` + (pName ? ` (${pName})` : '') + `\n` +
-            `👨‍⚕️ ${r.doctor_name || 'Doctor'}\n` +
-            `🕒 ${scheduling.humanDateTime(r.scheduled_at)} · Token ${r.token_no || '—'}`
-          );
-        })
-        .slice(0, 3)
-        .join('\n\n'),
+      text: combined.map((item) => item.short).slice(0, 3).join('\n\n'),
     },
     footer: { text: config.clinic.name },
     action: { buttons: buttons.slice(0, 3) },
@@ -985,9 +1103,29 @@ function myAppointments(waNumber, patient) {
   return { reply, interactive };
 }
 
-function cancelAppointment(waNumber, apptNo) {
+function cancelAppointment(waNumber, apptNo, lang = 'en') {
   const digits = String(waNumber || '').replace(/[^\d]/g, '');
   const last10 = digits.slice(-10);
+  const cleanRef = String(apptNo || '').trim().toUpperCase();
+  if (cleanRef.startsWith('HC')) {
+    const hc = db.prepare(
+      `SELECT * FROM homecare_visits
+        WHERE UPPER(hc_no) = ?
+          AND (contact_phone = ? OR contact_phone LIKE ?)`
+    ).get(cleanRef, digits, `%${last10}`);
+    if (!hc) {
+      return tr(lang, `I could not find a Homecare booking numbered *${cleanRef}* for your number.`,
+        `உங்கள் எண்ணில் *${cleanRef}* என்ற ஹோம்கேர் பதிவு கிடைக்கவில்லை.`);
+    }
+    if (hc.status === 'cancelled') return tr(lang, `Homecare booking *${hc.hc_no}* is already cancelled.`, `ஹோம்கேர் பதிவு *${hc.hc_no}* ஏற்கனவே ரத்து செய்யப்பட்டது.`);
+    if (hc.status === 'completed') return tr(lang, `Homecare booking *${hc.hc_no}* is already completed.`, `ஹோம்கேர் பதிவு *${hc.hc_no}* ஏற்கனவே முடிந்துவிட்டது.`);
+    homecare.updateVisit(hc.id, { status: 'cancelled', cancelReason: 'Cancelled via WhatsApp by patient' });
+    return tr(
+      lang,
+      `Your Homecare booking *${hc.hc_no}* on ${scheduling.humanDate(hc.scheduled_date)} has been cancelled.\n\nReply *9* to book Homecare again, or *MENU* for other options.`,
+      `❌ ${scheduling.humanDate(hc.scheduled_date)} அன்றைய ஹோம்கேர் பதிவு *${hc.hc_no}* ரத்து செய்யப்பட்டது.\n\nமீண்டும் ஹோம்கேர் பதிவு செய்ய *9* அல்லது *MENU* அனுப்பவும்.`
+    );
+  }
   const appt = db.prepare(
     `SELECT a.*, u.name AS doctor_name FROM appointments a LEFT JOIN users u ON u.id = a.doctor_id
       WHERE UPPER(a.appt_no) = UPPER(?) AND (
@@ -1000,31 +1138,43 @@ function cancelAppointment(waNumber, apptNo) {
       )`
   ).get(apptNo, waNumber, `%${last10}`, waNumber, waNumber, `%${last10}`, `%${last10}`);
 
-  if (!appt) return `We could not find appointment *${apptNo}* on this number.\nReply *2* to see your appointments.`;
+  if (!appt) {
+    return tr(lang, `We could not find appointment *${apptNo}* on this number.\nReply *2* to see your appointments.`,
+      `உங்கள் எண்ணில் *${apptNo}* என்ற முன்பதிவு கிடைக்கவில்லை.\nஉங்கள் பதிவுகளைப் பார்க்க *2* அனுப்பவும்.`);
+  }
   if (['completed', 'cancelled'].includes(appt.status)) {
-    return `Appointment *${appt.appt_no}* is already ${appt.status}.`;
+    return tr(lang, `Appointment *${appt.appt_no}* is already ${appt.status}.`, `முன்பதிவு *${appt.appt_no}* ஏற்கனவே ${appt.status} நிலையில் உள்ளது.`);
   }
   db.prepare("UPDATE appointments SET status = 'cancelled', cancel_reason = 'Cancelled by patient on WhatsApp' WHERE id = ?")
     .run(appt.id);
-  return `❌ Appointment *${appt.appt_no}* on ${scheduling.humanDateTime(appt.scheduled_at)} has been cancelled.\n\n` +
-    `Reply *1* if you would like to book another time.`;
+  return tr(
+    lang,
+    `❌ Appointment *${appt.appt_no}* on ${scheduling.humanDateTime(appt.scheduled_at)} has been cancelled.\n\nReply *1* if you would like to book another time.`,
+    `❌ ${scheduling.humanDateTime(appt.scheduled_at)} அன்றைய முன்பதிவு *${appt.appt_no}* ரத்து செய்யப்பட்டது.\n\nவேறொரு நேரம் பதிவு செய்ய *1* அனுப்பவும்.`
+  );
 }
 
-function confirmAppointment(waNumber, apptNo) {
+function confirmAppointment(waNumber, apptNo, lang = 'en') {
   const appt = db.prepare(
     `SELECT * FROM appointments WHERE UPPER(appt_no) = UPPER(?) AND (guest_phone = ? OR patient_id IN
        (SELECT id FROM patients WHERE whatsapp = ? OR phone = ?))`
   ).get(apptNo, waNumber, waNumber, waNumber);
-  if (!appt) return `We could not find appointment *${apptNo}* on this number.`;
+  if (!appt) return tr(lang, `We could not find appointment *${apptNo}* on this number.`, `உங்கள் எண்ணில் *${apptNo}* என்ற முன்பதிவு கிடைக்கவில்லை.`);
   db.prepare("UPDATE appointments SET status = 'confirmed' WHERE id = ? AND status = 'booked'").run(appt.id);
-  return `👍 Thank you — *${appt.appt_no}* is confirmed for ${scheduling.humanDateTime(appt.scheduled_at)}.\n\n` +
-    `Please report 15 minutes early and carry a photo ID.`;
+  return tr(
+    lang,
+    `👍 Thank you — *${appt.appt_no}* is confirmed for ${scheduling.humanDateTime(appt.scheduled_at)}.\n\nPlease report 15 minutes early and carry a photo ID.`,
+    `👍 நன்றி — *${appt.appt_no}* (${scheduling.humanDateTime(appt.scheduled_at)}) உறுதிசெய்யப்பட்டது.\n\n15 நிமிடங்களுக்கு முன்பே அடையாள அட்டையுடன் வரவும்.`
+  );
 }
 
-function reportStatus(patient) {
+function reportStatus(patient, lang = 'en') {
   if (!patient) {
-    return `We could not match this number to a patient record.\n\n` +
-      `Please call us on ${config.clinic.whatsappNumber} and we will look it up for you.`;
+    return tr(
+      lang,
+      `We could not match this number to a patient record.\n\nPlease call us on ${config.clinic.whatsappNumber} and we will look it up for you.`,
+      `இந்த எண்ணுடன் தொடர்புடைய நோயாளி பதிவு கிடைக்கவில்லை.\n\n${config.clinic.whatsappNumber} என்ற எண்ணில் அழைக்கவும்.`
+    );
   }
   const rows = db.prepare(
     `SELECT o.order_no, o.status, o.ordered_at,
@@ -1032,15 +1182,26 @@ function reportStatus(patient) {
               WHERE order_id = o.id AND parent_item_id IS NULL) AS tests
        FROM lab_orders o WHERE o.patient_id = ? ORDER BY o.id DESC LIMIT 5`
   ).all(patient.id);
-  if (!rows.length) return 'You have no diagnostic orders with us yet.\n\nReply *MENU* for other options.';
+  if (!rows.length) {
+    return tr(lang, 'You have no diagnostic orders with us yet.\n\nReply *MENU* for other options.',
+      'உங்களிடம் தற்போது பரிசோதனை பதிவுகள் எதுவும் இல்லை.\n\n*MENU* என அனுப்பவும்.');
+  }
   const label = {
-    ordered: '🕐 waiting for the sample', sample_collected: '🧪 sample collected',
-    in_process: '⚙️ in process', result_entered: '📝 awaiting verification',
-    verified: '✅ ready to collect', reported: '✅ ready to collect', cancelled: 'cancelled',
+    ordered: tr(lang, '🕐 waiting for the sample', '🕐 மாதிரி எடுக்கப்பட வேண்டும்'),
+    sample_collected: tr(lang, '🧪 sample collected', '🧪 மாதிரி சேகரிக்கப்பட்டது'),
+    in_process: tr(lang, '⚙️ in process', '⚙️ பரிசோதனையில் உள்ளது'),
+    result_entered: tr(lang, '📝 awaiting verification', '📝 சரிபார்ப்பில் உள்ளது'),
+    verified: tr(lang, '✅ ready to collect', '✅ தயாராக உள்ளது'),
+    reported: tr(lang, '✅ ready to collect', '✅ தயாராக உள்ளது'),
+    cancelled: tr(lang, 'cancelled', 'ரத்து செய்யப்பட்டது'),
   };
-  return `🧪 *Your diagnostic orders*\n\n` + rows.map((r) =>
+  return `🧪 *${tr(lang, 'Your diagnostic orders', 'உங்கள் பரிசோதனை பதிவுகள்')}*\n\n` + rows.map((r) =>
     `*${r.order_no}* — ${label[r.status] || r.status}\n_${r.tests || ''}_`
-  ).join('\n\n') + `\n\nReports can be collected from the diagnostics desk during working hours.`;
+  ).join('\n\n') + tr(
+    lang,
+    `\n\nReports can be collected from the diagnostics desk during working hours.`,
+    `\n\nபரிசோதனை அறிக்கைகளை வேலை நேரத்தில் ஆய்வக கவுண்டரில் பெற்றுக்கொள்ளலாம்.`
+  );
 }
 
 function logEnquiry({ waNumber, patient, subject, notes, followUp = false }) {
@@ -1083,15 +1244,17 @@ function todaysDoctors() {
   return { day: duty.day, date: today, sitting, later };
 }
 
-function clinicInfo() {
+function clinicInfo(lang = 'en') {
   const duty = todaysDoctors();
-  return `*${config.clinic.name}*\n_Care • Compassion • Commitment_\n\n` +
+  return `*${config.clinic.name}*\n_${tr(lang, 'Care • Compassion • Commitment', 'அக்கறை • இரக்கம் • அர்ப்பணிப்பு')}_\n\n` +
     `📍 ${config.clinic.address}\n☎️ ${config.clinic.whatsappNumber}\n✉️ ${config.clinic.email}\n\n` +
-    `*Doctors in today* (${duty.day})\n${duty.sitting}\n` +
-    (duty.later.length ? `\n*Next in*\n${duty.later.join('\n')}\n` : '') +
-    `\n*Diagnostics*\n• Laboratory  • X-Ray  • Ultrasound (USG)\n` +
-    `*Pharmacy*: 8:00 AM – 9:00 PM\n*Day care & ward*: 24×7\n\n` +
-    `Reply *1* to book an appointment, or *MENU* for other options.`;
+    `*${tr(lang, 'Doctors in today', 'இன்று உள்ள மருத்துவர்கள்')}* (${duty.day})\n${duty.sitting}\n` +
+    (duty.later.length ? `\n*${tr(lang, 'Next in', 'அடுத்ததாக')}*\n${duty.later.join('\n')}\n` : '') +
+    tr(
+      lang,
+      `\n*Diagnostics*\n• Laboratory  • X-Ray  • Ultrasound (USG)\n*Pharmacy*: 8:00 AM – 9:00 PM\n*Day care & ward*: 24×7\n\nReply *1* to book an appointment, *9* for Homecare, or *MENU* for other options.`,
+      `\n*பரிசோதனைகள்*\n• ஆய்வகம்  • எக்ஸ்-ரே  • அல்ட்ராசவுண்ட் (USG)\n*மருந்தகம்*: 8:00 AM – 9:00 PM\n*அவசர / வார்டு சேவை*: 24×7\n\nமருத்துவ முன்பதிவுக்கு *1*, ஹோம்கேருக்கு *9*, அல்லது *MENU* அனுப்பவும்.`
+    );
 }
 
 // ---------------------------------------------------------------- main router
@@ -1125,55 +1288,105 @@ function handleIncoming(waNumber, rawText, options = {}) {
     return reply;
   };
 
+  let lang = getLang(session);
+  const normalizeDateInput = (s) => String(s || '')
+    .replace(/இன்று/g, 'today')
+    .replace(/நாளை/g, 'tomorrow')
+    .trim();
+  const isTaConfirm = (raw) => /ஆம்|சரி|உறுதி/.test(String(raw || ''));
+  const isTaCancel = (raw) => /இல்லை|வேண்டாம்|ரத்து/.test(String(raw || ''));
+
   // --- a person has taken over: stay quiet ----------------------------------
   if (session.state === 'agent' && !['MENU', 'BOT', 'START'].includes(cleanUpper)) {
     db.prepare("UPDATE whatsapp_sessions SET last_message_at = datetime('now') WHERE wa_number = ?").run(waNumber);
     return null;
   }
 
+  // --- Language selection & switching ---------------------------------------
+  const wantsEn = text === 'lang_en' || upper === 'ENGLISH' || (session.state === 'choose_lang' && text.trim() === '1');
+  const wantsTa = text === 'lang_ta' || upper === 'TAMIL' || text.trim() === 'தமிழ்' || (session.state === 'choose_lang' && text.trim() === '2');
+  if (wantsEn || wantsTa) {
+    lang = setLang(waNumber, wantsTa ? 'ta' : 'en');
+    const m = menuPayload(patient, lang);
+    return respond(m.reply, 'idle', {}, { interactive: m.interactive });
+  }
+
+  const wantsLangPicker = (cleanUpper === '0' && ['idle', 'choose_lang'].includes(session.state))
+    || ['CMD_CHANGE_LANG', 'LANG', 'LANGUAGE', 'CHANGE LANGUAGE', 'CHANGE_LANGUAGE'].includes(cleanUpper)
+    || upper === 'LANG_MENU'
+    || text.includes('மொழி');
+  if (wantsLangPicker) {
+    const lp = languagePrompt(patient, false);
+    return respond(lp.reply, lp.state, lp.context, { interactive: lp.interactive });
+  }
+
+  // First-time chat: prompt English / Tamil before main menu
+  const isExplicitShortcut = /^(cmd_|dept_|doc_|slot_|pat_|hc_|btn_|cancel_|confirm_)/i.test(text);
+  if (!session.preferred_lang) {
+    if (!isExplicitShortcut || session.state === 'choose_lang') {
+      const lp = languagePrompt(patient, true);
+      return respond(lp.reply, lp.state, lp.context, { interactive: lp.interactive });
+    }
+    lang = setLang(waNumber, 'en');
+  } else if (session.state === 'choose_lang') {
+    const lp = languagePrompt(patient, false);
+    return respond(lp.reply, lp.state, lp.context, { interactive: lp.interactive });
+  }
+
   // --- interactive button commands or global keywords ------------------------
-  if (upper === 'CMD_BOOK' || cleanUpper === 'BOOK' || cleanUpper === 'BOOK APPOINTMENT' || cleanUpper.includes('BOOK APPOINTMENT') || (cleanUpper === '1' && session.state === 'idle')) {
-    const r = startBooking(patient);
+  if (upper === 'CMD_BOOK' || cleanUpper === 'BOOK' || cleanUpper === 'BOOK APPOINTMENT' || cleanUpper.includes('BOOK APPOINTMENT') || text.includes('மருத்துவ முன்பதிவு') || text.includes('🏥 முன்பதிவு') || (cleanUpper === '1' && session.state === 'idle')) {
+    const r = startBooking(patient, lang);
     return respond(r.reply, r.state, r.context, { interactive: r.interactive });
   }
 
-  if (upper === 'CMD_MY_APPTS' || cleanUpper === 'MY APPOINTMENTS' || cleanUpper.includes('MY APPOINTMENT')) {
-    const r = myAppointments(waNumber, patient);
+  if (upper === 'CMD_MY_APPTS' || cleanUpper === 'MY APPOINTMENTS' || cleanUpper.includes('MY APPOINTMENT') || text.includes('என் பதிவுகள்')) {
+    const r = myAppointments(waNumber, patient, lang);
     return typeof r === 'string'
       ? respond(r)
       : respond(r.reply, 'idle', {}, { interactive: r.interactive });
   }
 
-  if (upper === 'CMD_TIMINGS' || cleanUpper.includes('TIMING')) {
-    return respond(clinicInfo());
+  if (upper === 'CMD_TIMINGS' || cleanUpper.includes('TIMING') || text.includes('நேரம்')) {
+    return respond(clinicInfo(lang));
   }
 
-  if (['CMD_MENU', 'MENU', 'HI', 'HAI', 'HELLO', 'HEY', 'START', 'HELP', 'BOT', 'NAMASTE', 'ASSALAMU ALAIKUM'].includes(upper) || ['HI', 'HELLO', 'HEY', 'START', 'MENU', 'HELP'].includes(cleanUpper)) {
-    const m = menuPayload(patient);
+  if (upper === 'CMD_HOMECARE' || cleanUpper === 'HOMECARE' || cleanUpper === 'HOME CARE' || cleanUpper === 'HOME VISIT'
+      || text.includes('ஹோம்கேர்') || (cleanUpper === '9' && session.state === 'idle')) {
+    const r = startHomecare(waNumber, lang);
+    return respond(r.reply, r.state, r.context, { interactive: r.interactive });
+  }
+
+  if (['CMD_MENU', 'MENU', 'HI', 'HAI', 'HELLO', 'HEY', 'START', 'HELP', 'BOT', 'NAMASTE', 'VANAKKAM', 'ASSALAMU ALAIKUM'].includes(upper) || ['HI', 'HELLO', 'HEY', 'START', 'MENU', 'HELP'].includes(cleanUpper) || text.includes('வணக்கம்') || text.includes('முதன்மை மெனு')) {
+    const m = menuPayload(patient, lang);
     return respond(m.reply, 'idle', {}, { interactive: m.interactive });
   }
 
   if (upper.startsWith('CANCEL ') || upper.startsWith('CANCEL_')) {
     const ref = text.replace(/^cancel[ _]/i, '').trim();
-    return respond(cancelAppointment(waNumber, ref));
+    return respond(cancelAppointment(waNumber, ref, lang));
   }
   if (upper.startsWith('CONFIRM ') || upper.startsWith('CONFIRM_')) {
     const ref = text.replace(/^confirm[ _]/i, '').trim();
-    return respond(confirmAppointment(waNumber, ref));
+    return respond(confirmAppointment(waNumber, ref, lang));
   }
   if (['AGENT', 'HUMAN', 'TALK TO AGENT', 'CMD_AGENT'].includes(upper)) {
     const ref = logEnquiry({ waNumber, patient, subject: 'Asked to speak to the team',
       notes: 'Requested a human on WhatsApp', followUp: true });
     return respond(
-      `🙋 One moment — I am connecting you to our team (ref *${ref}*).\n\n` +
-      `Someone will reply here shortly. For anything urgent, please call ${config.clinic.whatsappNumber}.`,
+      tr(
+        lang,
+        `🙋 One moment — I am connecting you to our team (ref *${ref}*).\n\nSomeone will reply here shortly. For anything urgent, please call ${config.clinic.whatsappNumber}.`,
+        `🙋 ஒரு நிமிடம் — எங்கள் குழுவுடன் இணைக்கிறோம் (குறிப்பு எண் *${ref}*).\n\nவிரைவில் இங்கே பதில் அளிக்கப்படும். அவசரத்திற்கு ${config.clinic.whatsappNumber} அழைக்கவும்.`
+      ),
       'agent', {});
   }
   if (['STOP', 'UNSUBSCRIBE'].includes(upper)) {
-    return respond('You will no longer receive automated messages from us. Reply *START* to opt back in.');
+    return respond(tr(lang,
+      'You will no longer receive automated messages from us. Reply *START* to opt back in.',
+      'இனி தானியங்கி செய்திகள் வராது. மீண்டும் தொடங்க *START* என அனுப்பவும்.'));
   }
   if (['BYE', 'THANKS', 'THANK YOU', 'THANKS!', 'OK'].includes(upper) && session.state === 'idle') {
-    return respond(CLOSING());
+    return respond(CLOSING(lang));
   }
 
   // --- Department shortcut selection from any initial state ------------------
@@ -1201,7 +1414,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
       id: d.id, name: d.name, qualification: d.qualification,
       specialization: d.specialization, fee: d.consult_fee || d.fee || 400, slotMinutes: d.slot_minutes || d.slotMinutes || 15,
     }));
-    const p = doctorPrompt(dept, docList);
+    const p = doctorPrompt(dept, docList, lang);
     ctx = {
       ...ctx, departmentId: dept.id, departmentName: (dept.id === 2 || dept.code === 'IM') ? 'General Consult' : (dept.displayName || dept.name),
       doctors: docList, patientId: patient ? patient.id : null,
@@ -1228,7 +1441,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
       departmentId: ctx.departmentId || doc.department_id || 2,
       departmentName: ctx.departmentName || doc.dept_name || 'General Consult',
     };
-    const sp = slotPrompt(ctx);
+    const sp = slotPrompt(ctx, lang);
     return respond(sp.reply, sp.state, sp.context, { interactive: sp.interactive });
   }
 
@@ -1242,14 +1455,67 @@ function handleIncoming(waNumber, rawText, options = {}) {
       ctx = { ...ctx, date, time, mobile: waNumber };
       const patients = findPatients(waNumber);
       if (patients && patients.length > 0) {
-        const prompt = patientSelectPrompt(ctx, patients);
+        const prompt = patientSelectPrompt(ctx, patients, lang);
         return respond(prompt.reply, prompt.state, prompt.context, { interactive: prompt.interactive });
       }
       return respond(
-        `🕒 Selected Slot: *${scheduling.humanDate(ctx.date)}* at *${scheduling.to12h(ctx.time)}*\n` +
-        `Doctor: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
-        `👤 Please type the *patient's full name*:`,
+        `🕒 ${tr(lang, 'Selected Slot', 'தேர்ந்தெடுத்த நேரம்')}: *${scheduling.humanDate(ctx.date)}* · *${scheduling.to12h(ctx.time)}*\n` +
+        `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
+        `👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`,
         'book_name', ctx);
+    }
+  }
+
+  // --- Homecare Doctor shortcut selection ------------------------------------
+  if (text.startsWith('hc_doc_')) {
+    const docId = Number(text.slice(7));
+    const doc = homecare.getHomecareDoctor(docId);
+    if (doc) {
+      const sp = hcSelectDoctorStep(waNumber, ctx, doc, lang);
+      return respond(sp.reply, sp.state, sp.context, { interactive: sp.interactive });
+    }
+    return respond(
+      tr(
+        lang,
+        `That doctor is not currently scheduled for Homecare visits. Tap *🏡 Book Homecare* or reply *9* to see active Homecare doctors.`,
+        `இந்த மருத்துவர் தற்போது ஹோம்கேர் வருகைக்கு இல்லை. *🏡 ஹோம்கேர் பதிவு* அல்லது *9* அனுப்பவும்.`
+      ),
+      'idle',
+      {}
+    );
+  }
+
+  // --- Homecare Window shortcut selection (hc_sess_YYYY-MM-DD_HH:MM_HH:MM) ---
+  if (text.startsWith('hc_sess_')) {
+    const parts = text.slice(8).split('_');
+    if (parts.length >= 3 && /^\d{4}-\d{2}-\d{2}$/.test(parts[0])) {
+      const date = parts[0];
+      const start = parts[1];
+      const end = parts[2];
+      let winLabel = `${scheduling.to12h(start)} – ${scheduling.to12h(end)}`;
+      if (ctx.doctorId) {
+        const avail = homecare.availableWindowsForDoctor(ctx.doctorId, date);
+        const match = (avail.windows || []).find((w) => w.start_time === start && w.end_time === end);
+        if (!match) {
+          const sp = hcSlotPrompt(ctx, lang);
+          return respond(
+            `${tr(lang, 'Sorry, that visiting window is no longer available.', 'மன்னிக்கவும், அந்த நேரம் இப்போது இல்லை.')}\n\n${sp.reply}`,
+            sp.state,
+            sp.context,
+            { interactive: sp.interactive }
+          );
+        }
+        winLabel = match.label;
+      }
+      const nextCtx = {
+        ...ctx,
+        mobile: waNumber,
+        date,
+        time: start,
+        timeSlot: winLabel,
+      };
+      const p = hcPatientPrompt(waNumber, nextCtx, lang);
+      return respond(p.reply, p.state, p.context, { interactive: p.interactive });
     }
   }
 
@@ -1257,7 +1523,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
   if (text.startsWith('pat_')) {
     if (text === 'pat_new') {
       ctx = { ...ctx, patientId: null, patientName: null, age: null, gender: null, mobile: waNumber };
-      return respond(`👤 Please type the *patient's full name*:`, 'book_name', ctx);
+      return respond(`👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`, 'book_name', ctx);
     }
     const raw = text.slice(4);
     let selected = null;
@@ -1282,7 +1548,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
         mobile: waNumber,
         reason: ctx.reason || 'General consultation',
       };
-      const card = confirmationCard(ctx);
+      const card = confirmationCard(ctx, lang);
       return respond(card.reply, card.state, card.context, { interactive: card.interactive });
     }
   }
@@ -1291,42 +1557,61 @@ function handleIncoming(waNumber, rawText, options = {}) {
   switch (session.state) {
     case 'idle': {
       switch (text) {
+        case '0': {
+          const lp = languagePrompt(patient, false);
+          return respond(lp.reply, lp.state, lp.context, { interactive: lp.interactive });
+        }
         case '1': {
-          const r = startBooking(patient);
+          const r = startBooking(patient, lang);
           return respond(r.reply, r.state, r.context, { interactive: r.interactive });
         }
         case '2': {
-          const r = myAppointments(waNumber, patient);
+          const r = myAppointments(waNumber, patient, lang);
           return typeof r === 'string'
             ? respond(r)
             : respond(r.reply, 'idle', {}, { interactive: r.interactive });
         }
         case '3': {
-          const r = myAppointments(waNumber, patient);
+          const r = myAppointments(waNumber, patient, lang);
           const textOut = typeof r === 'string' ? r : r.reply;
           return respond(`${textOut}\n\n` +
-            `To cancel, type *CANCEL <reference>* — for example \`CANCEL APT26090001\`.\n` +
-            `To move an appointment, cancel it and book again with *1*.`);
+            tr(
+              lang,
+              `To cancel, type *CANCEL <reference>* — for example \`CANCEL APT26090001\`.\nTo move an appointment, cancel it and book again with *1*.`,
+              `ரத்து செய்ய *CANCEL <பதிவு எண்>* என அனுப்பவும் — எ.கா. \`CANCEL APT26090001\`.\nநேரம் மாற்ற ரத்து செய்துவிட்டு *1* மூலம் மீண்டும் பதிவு செய்யவும்.`
+            ));
         }
-        case '4': return respond(reportStatus(patient));
+        case '4': return respond(reportStatus(patient, lang));
         case '5':
-          return respond('💊 Please type the medicine names and quantities you need, in one message.',
+          return respond(tr(lang,
+            '💊 Please type the medicine names and quantities you need, in one message.',
+            '💊 உங்களுக்குத் தேவையான மருந்துகளின் பெயர்கள் மற்றும் அளவை ஒரே செய்தியில் அனுப்பவும்.'),
             'refill_text', {});
         case '6':
-          return respond(`🗣️ *Feedback or complaint*\n\nWhich is it?\n\n` +
-            `*1*. Compliment or feedback\n*2*. Complaint about a service\n*3*. Suggestion`,
-            'feedback_kind', {});
-        case '7': return respond(clinicInfo());
+          return respond(tr(
+            lang,
+            `🗣️ *Feedback or complaint*\n\nWhich is it?\n\n*1*. Compliment or feedback\n*2*. Complaint about a service\n*3*. Suggestion`,
+            `🗣️ *கருத்து அல்லது புகார்*\n\nஎதை அனுப்ப விரும்புகிறீர்கள்?\n\n*1*. பாராட்டு / கருத்து\n*2*. சேவை குறித்த புகார்\n*3*. ஆலோசனை`
+          ), 'feedback_kind', {});
+        case '7': return respond(clinicInfo(lang));
         case '8': {
           const ref = logEnquiry({ waNumber, patient, subject: 'Asked to speak to the team',
             notes: 'Requested a human on WhatsApp', followUp: true });
           return respond(
-            `🙋 Connecting you to our team (ref *${ref}*).\n\nPlease type your question — someone will reply here.\n` +
-            `For anything urgent, call ${config.clinic.whatsappNumber}.`, 'agent', {});
+            tr(
+              lang,
+              `🙋 Connecting you to our team (ref *${ref}*).\n\nPlease type your question — someone will reply here.\nFor anything urgent, call ${config.clinic.whatsappNumber}.`,
+              `🙋 எங்கள் குழுவுடன் இணைக்கிறோம் (குறிப்பு *${ref}*).\n\nஉங்கள் கேள்வியை அனுப்பவும் — விரைவில் பதில் அளிக்கப்படும்.\nஅவசரத்திற்கு ${config.clinic.whatsappNumber} அழைக்கவும்.`
+            ), 'agent', {});
+        }
+        case '9': {
+          const r = startHomecare(waNumber, lang);
+          return respond(r.reply, r.state, r.context, { interactive: r.interactive });
         }
         default: {
-          const m = menuPayload(patient);
-          return respond(`Sorry, I did not follow that.\n\n${m.reply}`, 'idle', {}, { interactive: m.interactive });
+          const m = menuPayload(patient, lang);
+          return respond(`${tr(lang, 'Sorry, I did not follow that.', 'மன்னிக்கவும், உங்கள் செய்தி புரியவில்லை.')}\n\n${m.reply}`,
+            'idle', {}, { interactive: m.interactive });
         }
       }
     }
@@ -1334,26 +1619,35 @@ function handleIncoming(waNumber, rawText, options = {}) {
     case 'refill_text': {
       const ref = logEnquiry({ waNumber, patient, subject: 'Medicine refill request', notes: text });
       return respond(
-        `💊 Refill request *${ref}* logged.\n\nOur pharmacist will check your last prescription and reply here.\n` +
-        `Please note: Schedule H medicines need a valid prescription.\n\n${CLOSING()}`);
+        tr(
+          lang,
+          `💊 Refill request *${ref}* logged.\n\nOur pharmacist will check your last prescription and reply here.\nPlease note: Schedule H medicines need a valid prescription.\n\n${CLOSING(lang)}`,
+          `💊 மருந்து மறுஆர்டர் பதிவு செய்யப்பட்டது (*${ref}*).\n\nஎங்கள் மருந்தாளர் உங்கள் பழைய மருந்துச்சீட்டைச் சரிபார்த்து இங்கே பதிலளிப்பார்.\n\n${CLOSING(lang)}`
+        ));
     }
 
     case 'feedback_kind': {
       const kinds = { 1: 'Compliment or feedback', 2: 'Complaint', 3: 'Suggestion' };
       const kind = kinds[text.trim()];
-      if (!kind) return respond('Please reply *1*, *2* or *3*.', 'feedback_kind', ctx);
-      return respond(`Thank you. Please type your ${kind.toLowerCase()} in one message — ` +
-        `include the department or doctor if it helps us look into it.`, 'feedback_text', { kind });
+      if (!kind) return respond(tr(lang, 'Please reply *1*, *2* or *3*.', '*1*, *2* அல்லது *3* என அனுப்பவும்.'), 'feedback_kind', ctx);
+      return respond(tr(
+        lang,
+        `Thank you. Please type your ${kind.toLowerCase()} in one message — include the department or doctor if it helps us look into it.`,
+        `நன்றி. உங்கள் கருத்தை/புகாரை ஒரே செய்தியில் விரிவாக அனுப்பவும்.`
+      ), 'feedback_text', { kind });
     }
 
     case 'feedback_text': {
       const ref = logEnquiry({ waNumber, patient, subject: ctx.kind || 'Feedback',
         notes: text, followUp: ctx.kind === 'Complaint' });
       return respond(
-        `🙏 Thank you — your ${(ctx.kind || 'feedback').toLowerCase()} is recorded as *${ref}*.\n\n` +
-        (ctx.kind === 'Complaint'
-          ? `Our patient-relations team will look into it and get back to you.\n\n`
-          : `We share every message with the team it concerns.\n\n`) + CLOSING());
+        tr(
+          lang,
+          `🙏 Thank you — your ${(ctx.kind || 'feedback').toLowerCase()} is recorded as *${ref}*.\n\n` +
+            (ctx.kind === 'Complaint' ? `Our patient-relations team will look into it and get back to you.\n\n` : `We share every message with the team it concerns.\n\n`) +
+            CLOSING(lang),
+          `🙏 நன்றி — உங்கள் பதிவு *${ref}* என்ற எண்ணில் சேமிக்கப்பட்டது. எங்கள் குழு விரைவில் கவனிக்கும்.\n\n${CLOSING(lang)}`
+        ));
     }
 
     // ------------------------------------------------------- booking steps
@@ -1428,7 +1722,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
         return respond(`Please reply with a number between 1 and ${(ctx.doctors || []).length}.`, 'book_doctor', ctx);
       }
       ctx = { ...ctx, doctorId: doc.id, doctorName: doc.name, fee: doc.fee, slotMinutes: doc.slotMinutes || 15 };
-      const sp = slotPrompt(ctx);
+      const sp = slotPrompt(ctx, lang);
       return respond(sp.reply, sp.state, sp.context, { interactive: sp.interactive });
     }
 
@@ -1441,47 +1735,52 @@ function handleIncoming(waNumber, rawText, options = {}) {
           ctx = { ...ctx, date: chosen.date, time: chosen.time, mobile: waNumber };
           const patients = findPatients(waNumber);
           if (patients && patients.length > 0) {
-            const prompt = patientSelectPrompt(ctx, patients);
+            const prompt = patientSelectPrompt(ctx, patients, lang);
             return respond(prompt.reply, prompt.state, prompt.context, { interactive: prompt.interactive });
           }
           return respond(
-            `🕒 Selected Slot: *${scheduling.humanDate(ctx.date)}* at *${scheduling.to12h(ctx.time)}*\n` +
-            `Doctor: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
-            `👤 Please type the *patient's full name*:`,
+            `🕒 ${tr(lang, 'Selected Slot', 'தேர்ந்தெடுத்த நேரம்')}: *${scheduling.humanDate(ctx.date)}* · *${scheduling.to12h(ctx.time)}*\n` +
+            `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
+            `👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`,
             'book_name', ctx);
         }
       }
 
-      const date = scheduling.parseDate(text);
+      const date = scheduling.parseDate(normalizeDateInput(text));
       if (!date) {
-        return respond(`Sorry, I could not read that date.\n\n` +
-          `Please type it like *tomorrow*, *05.09.26* or *5th of September*.`, 'book_date', ctx);
+        return respond(tr(lang,
+          `Sorry, I could not read that date.\n\nPlease type it like *tomorrow*, *05.09.26* or *5th of September*.`,
+          `தேதியைச் சரியாகப் படிக்க முடியவில்லை.\n\n*இன்று*, *நாளை*, அல்லது *05.09.26* போல அனுப்பவும்.`), 'book_date', ctx);
       }
       if (date < scheduling.dateKey(scheduling.getClinicNow())) {
-        return respond('That date has already passed. Please type a date from today onwards.', 'book_date', ctx);
+        return respond(tr(lang, 'That date has already passed. Please type a date from today onwards.',
+          'கடந்த தேதியைத் தேர்வுசெய்ய முடியாது. இன்று அல்லது வரும் தேதியை அனுப்பவும்.'), 'book_date', ctx);
       }
       if (scheduling.isOnLeave(ctx.doctorId, date)) {
         const open = scheduling.nextAvailableDates(ctx.doctorId, 3);
-        return respond(`${ctx.doctorName} is not available on ${scheduling.humanDate(date)}.\n\n` +
-          (open.length ? `Next open days: ${open.map((d) => d.label).join(' · ')}\n\nPlease type another date.`
-                       : 'Please type another date.'), 'book_date', ctx);
+        return respond(
+          tr(lang, `${ctx.doctorName} is not available on ${scheduling.humanDate(date)}.`, `${scheduling.humanDate(date)} அன்று ${ctx.doctorName} விடுப்பில் உள்ளார்.`) +
+          (open.length ? `\n\n${tr(lang, 'Next open days', 'அடுத்த நாட்கள்')}: ${open.map((d) => d.label).join(' · ')}\n\n${tr(lang, 'Please type another date.', 'வேறு தேதியை அனுப்பவும்.')}`
+                       : `\n\n${tr(lang, 'Please type another date.', 'வேறு தேதியை அனுப்பவும்.')}`), 'book_date', ctx);
       }
       const slots = scheduling.availableSlots(ctx.doctorId, date);
       if (!slots.length) {
         const open = scheduling.nextAvailableDates(ctx.doctorId, 3);
-        return respond(`Sorry, ${ctx.doctorName} is fully booked on ${scheduling.humanDate(date)}.\n\n` +
-          (open.length ? `Next open days: ${open.map((d) => d.label).join(' · ')}\n\nPlease type another date.`
-                       : 'Please type another date.'), 'book_date', ctx);
+        return respond(
+          tr(lang, `Sorry, ${ctx.doctorName} is fully booked on ${scheduling.humanDate(date)}.`, `${scheduling.humanDate(date)} அன்று ${ctx.doctorName}-க்கு நேரங்கள் முடிந்துவிட்டன.`) +
+          (open.length ? `\n\n${tr(lang, 'Next open days', 'அடுத்த நாட்கள்')}: ${open.map((d) => d.label).join(' · ')}\n\n${tr(lang, 'Please type another date.', 'வேறு தேதியை அனுப்பவும்.')}`
+                       : `\n\n${tr(lang, 'Please type another date.', 'வேறு தேதியை அனுப்பவும்.')}`), 'book_date', ctx);
       }
       ctx = { ...ctx, date };
-      return respond(timePrompt(ctx), 'book_time', ctx);
+      return respond(timePrompt(ctx, lang), 'book_time', ctx);
     }
 
     case 'book_time': {
       const time = scheduling.parseTime(text);
       if (!time) {
-        return respond(`Sorry, I could not read that time.\n\n` +
-          `Please type it like *15:00* or *3 pm*.`, 'book_time', ctx);
+        return respond(tr(lang,
+          `Sorry, I could not read that time.\n\nPlease type it like *15:00* or *3 pm*.`,
+          `நேரத்தைச் சரியாகப் படிக்க முடியவில்லை.\n\n*15:00* அல்லது *3 pm* போல அனுப்பவும்.`), 'book_time', ctx);
       }
       const now = scheduling.getClinicNow();
       const isToday = ctx.date === scheduling.dateKey(now);
@@ -1494,34 +1793,38 @@ function handleIncoming(waNumber, rawText, options = {}) {
             return (h * 60 + m) > nowMins + 5;
           });
         return respond(
-          `⚠️ ${scheduling.to12h(time)} has already passed today.\n\n` +
+          tr(lang, `⚠️ ${scheduling.to12h(time)} has already passed today.\n\n`, `⚠️ இன்று ${scheduling.to12h(time)} நேரம் முடிந்துவிட்டது.\n\n`) +
           (freeLater.length
-            ? `Upcoming open slots today: ${freeLater.slice(0, 5).map((s) => scheduling.to12h(s)).join(' · ')}\n\nPlease type one of those times, or *tomorrow*.`
-            : `There are no more visiting hours left today. Please type *tomorrow* or another date.`),
+            ? tr(lang,
+                `Upcoming open slots today: ${freeLater.slice(0, 5).map((s) => scheduling.to12h(s)).join(' · ')}\n\nPlease type one of those times, or *tomorrow*.`,
+                `இன்று கிடைக்கும் நேரங்கள்: ${freeLater.slice(0, 5).map((s) => scheduling.to12h(s)).join(' · ')}\n\nஅவற்றில் ஒன்றை அல்லது *நாளை* என அனுப்பவும்.`)
+            : tr(lang, `There are no more visiting hours left today. Please type *tomorrow* or another date.`,
+                `இன்று இனி நேரங்கள் இல்லை. *நாளை* அல்லது வேறு தேதியை அனுப்பவும்.`)),
           'book_time', ctx);
       }
       const near = scheduling.nearestSlots(ctx.doctorId, ctx.date, time);
       if (!near.exact) {
         if (!near.alternatives.length) {
-          return respond(`There are no free times left on ${scheduling.humanDate(ctx.date)}.\n\nPlease type another date.`,
+          return respond(tr(lang, `There are no free times left on ${scheduling.humanDate(ctx.date)}.\n\nPlease type another date.`,
+            `${scheduling.humanDate(ctx.date)} அன்று நேரங்கள் இல்லை. வேறு தேதியை அனுப்பவும்.`),
             'book_date', ctx);
         }
         return respond(
-          `${scheduling.to12h(time)} is not free on ${scheduling.humanDate(ctx.date)}.\n\n` +
-          `Closest available: ${near.alternatives.map((s) => scheduling.to12h(s)).join(' · ')}\n\n` +
-          `Please type one of those times, or another date.`, 'book_time', ctx);
+          tr(lang, `${scheduling.to12h(time)} is not free on ${scheduling.humanDate(ctx.date)}.\n\n`, `${scheduling.humanDate(ctx.date)} அன்று ${scheduling.to12h(time)} கிடைக்கவில்லை.\n\n`) +
+          `${tr(lang, 'Closest available', 'அடுத்த கிடைக்கும் நேரங்கள்')}: ${near.alternatives.map((s) => scheduling.to12h(s)).join(' · ')}\n\n` +
+          tr(lang, `Please type one of those times, or another date.`, `அவற்றில் ஒரு நேரத்தை அல்லது வேறு தேதியை அனுப்பவும்.`), 'book_time', ctx);
       }
       ctx = { ...ctx, time: near.exact, mobile: waNumber };
 
       const patients = findPatients(waNumber);
       if (patients && patients.length > 0) {
-        const prompt = patientSelectPrompt(ctx, patients);
+        const prompt = patientSelectPrompt(ctx, patients, lang);
         return respond(prompt.reply, prompt.state, prompt.context, { interactive: prompt.interactive });
       }
       return respond(
-        `🕒 Selected Slot: *${scheduling.humanDate(ctx.date)}* at *${scheduling.to12h(ctx.time)}*\n` +
-        `Doctor: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
-        `👤 Please type the *patient's full name*:`,
+        `🕒 ${tr(lang, 'Selected Slot', 'தேர்ந்தெடுத்த நேரம்')}: *${scheduling.humanDate(ctx.date)}* · *${scheduling.to12h(ctx.time)}*\n` +
+        `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName || 'Consulting Specialist'}* (${ctx.departmentName || 'General Consult'})\n\n` +
+        `👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`,
         'book_name', ctx);
     }
 
@@ -1538,10 +1841,11 @@ function handleIncoming(waNumber, rawText, options = {}) {
         cleanUpper === String(newOptionIdx) ||
         cleanUpper.includes('SOMEONE ELSE') ||
         cleanUpper.includes('NEW PATIENT') ||
-        cleanUpper.includes('NEW')
+        cleanUpper.includes('NEW') ||
+        text.includes('வேறு நபர்')
       ) {
         ctx = { ...ctx, patientId: null, patientName: null, age: null, gender: null, mobile: waNumber };
-        return respond(`👤 Please type the *patient's full name*:`, 'book_name', ctx);
+        return respond(`👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`, 'book_name', ctx);
       }
 
       // Check if user selected a patient by button/list id (pat_<id>)
@@ -1581,7 +1885,9 @@ function handleIncoming(waNumber, rawText, options = {}) {
 
       if (!selected) {
         return respond(
-          `Please select a patient by replying with a number between 1 and ${newOptionIdx}, or tap an option below:`,
+          tr(lang,
+            `Please select a patient by replying with a number between 1 and ${newOptionIdx}, or tap an option below:`,
+            `தயவுசெய்து *1* முதல் *${newOptionIdx}* வரை ஒரு எண்ணை அனுப்பவும் அல்லது கீழே உள்ள பட்டியலில் இருந்து தேர்வுசெய்யவும்:`),
           'book_select_patient',
           ctx
         );
@@ -1598,7 +1904,7 @@ function handleIncoming(waNumber, rawText, options = {}) {
         mobile: waNumber,
         reason: ctx.reason || 'General consultation',
       };
-      const card = confirmationCard(ctx);
+      const card = confirmationCard(ctx, lang);
       return respond(card.reply, card.state, card.context, { interactive: card.interactive });
     }
 
@@ -1607,29 +1913,31 @@ function handleIncoming(waNumber, rawText, options = {}) {
       // Direct jump: skip asking for mobile number or registration question
       ctx = { ...ctx, mobile: waNumber };
       if (!ctx.patientName) {
-        return respond(`👤 Please type the *patient's full name*:`, 'book_name', ctx);
+        return respond(`👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`, 'book_name', ctx);
       }
       if (!ctx.age) {
-        return respond(`🎂 Please type the patient's *age and gender* (e.g. 34 female or 28):`, 'book_age', ctx);
+        return respond(`🎂 ${tr(lang, "Please type the patient's *age and gender* (e.g. 34 female or 28):", 'தயவுசெய்து நோயாளியின் *வயது மற்றும் பாலினத்தை* அனுப்பவும் (எ.கா. 34 female அல்லது 28):')}`, 'book_age', ctx);
       }
       if (!ctx.reason) ctx.reason = 'General consultation';
-      const card = confirmationCard(ctx);
+      const card = confirmationCard(ctx, lang);
       return respond(card.reply, card.state, card.context, { interactive: card.interactive });
     }
 
     case 'book_name': {
-      if (text.length < 2) return respond(`Please type the patient's full name:`, 'book_name', ctx);
+      if (text.length < 2) return respond(tr(lang, `Please type the patient's full name:`, 'நோயாளியின் முழு பெயரை அனுப்பவும்:'), 'book_name', ctx);
       ctx = { ...ctx, patientName: text.trim(), mobile: waNumber };
-      return respond('🎂 Please type the patient\'s *age and gender* (e.g. 34 female or 28):', 'book_age', ctx);
+      return respond(`🎂 ${tr(lang, "Please type the patient's *age and gender* (e.g. 34 female or 28):", 'தயவுசெய்து நோயாளியின் *வயது மற்றும் பாலினத்தை* அனுப்பவும் (எ.கா. 34 பெண் / 28 ஆண்):')}`, 'book_age', ctx);
     }
 
     case 'book_age': {
       const m = text.match(/(\d{1,3})/);
-      if (!m) return respond('Please type the patient\'s age (e.g. *34* or *34 female*):', 'book_age', ctx);
+      if (!m) return respond(tr(lang, 'Please type the patient\'s age (e.g. *34* or *34 female*):', 'தயவுசெய்து நோயாளியின் வயதை அனுப்பவும் (எ.கா. *34* அல்லது *34 பெண்*):'), 'book_age', ctx);
       const age = parseInt(m[1], 10);
-      const gMatch = text.match(/(female|male|other|\bf\b|\bm\b)/i);
+      const gMatch = text.match(/(female|male|other|\bf\b|\bm\b|பெண்|ஆண்)/i);
       const g = gMatch ? gMatch[1].toLowerCase() : null;
-      const gender = g ? (g.startsWith('m') ? 'male' : g.startsWith('f') ? 'female' : 'other') : null;
+      const gender = g
+        ? (g === 'ஆண்' || g.startsWith('m') ? 'male' : (g === 'பெண்' || g.startsWith('f') ? 'female' : 'other'))
+        : null;
       ctx = {
         ...ctx,
         age,
@@ -1637,41 +1945,283 @@ function handleIncoming(waNumber, rawText, options = {}) {
         mobile: waNumber,
         reason: ctx.reason || 'General consultation',
       };
-      const card = confirmationCard(ctx);
+      const card = confirmationCard(ctx, lang);
       return respond(card.reply, card.state, card.context, { interactive: card.interactive });
     }
 
     case 'book_reason': {
       ctx.reason = text;
-      const card = confirmationCard(ctx);
+      const card = confirmationCard(ctx, lang);
       return respond(card.reply, card.state, card.context, { interactive: card.interactive });
     }
 
     case 'book_confirm': {
-      if (text === 'btn_confirm' || cleanUpper.includes('CONFIRM') || ['YES', 'Y', 'OK', 'CONFIRMED'].includes(cleanUpper)) {
-        const r = commitBooking(waNumber, ctx);
+      if (text === 'btn_confirm' || cleanUpper.includes('CONFIRM') || ['YES', 'Y', 'OK', 'CONFIRMED'].includes(cleanUpper) || isTaConfirm(text)) {
+        const r = commitBooking(waNumber, ctx, lang);
         return respond(r.reply, r.state, r.context, { interactive: r.interactive });
       }
-      if (text === 'btn_cancel' || cleanUpper.includes('CANCEL') || ['NO', 'N', 'RESTART'].includes(cleanUpper)) {
-        return respond('No problem — nothing has been booked.\n\nReply *1* to start again, or *MENU* for other options.',
+      if (text === 'btn_cancel' || cleanUpper.includes('CANCEL') || ['NO', 'N', 'RESTART'].includes(cleanUpper) || isTaCancel(text)) {
+        return respond(tr(lang,
+          'No problem — nothing has been booked.\n\nReply *1* to start again, or *MENU* for other options.',
+          'பரவாயில்லை — முன்பதிவு எதுவும் செய்யப்படவில்லை.\n\nமீண்டும் தொடங்க *1* அல்லது முதன்மை பட்டியலுக்கு *MENU* அனுப்பவும்.'),
           'idle', {}, {
             interactive: {
               type: 'button',
-              body: { text: 'Booking was cancelled. What would you like to do next?' },
+              body: { text: tr(lang, 'Booking was cancelled. What would you like to do next?', 'முன்பதிவு ரத்துசெய்யப்பட்டது. அடுத்து என்ன செய்ய விரும்புகிறீர்கள்?') },
               action: {
                 buttons: [
-                  { type: 'reply', reply: { id: 'cmd_book', title: '🏥 Book Appointment' } },
-                  { type: 'reply', reply: { id: 'cmd_my_appts', title: '📅 My Appointments' } },
+                  { type: 'reply', reply: { id: 'cmd_book', title: tr(lang, '🏥 Book Appointment', '🏥 முன்பதிவு') } },
+                  { type: 'reply', reply: { id: 'cmd_my_appts', title: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') } },
                 ],
               },
             },
           });
       }
-      return respond('Please reply *YES* to confirm or *NO* to start again.', 'book_confirm', ctx);
+      return respond(tr(lang,
+        'Please tap *Confirm* or reply *YES* to confirm, or *NO* to start again.',
+        'தயவுசெய்து *✅ உறுதிசெய்* தட்டவும் அல்லது *ஆம்* (உறுதி) / *வேண்டாம்* (ரத்து) என அனுப்பவும்.'), 'book_confirm', ctx);
+    }
+
+    case 'hc_doctor': {
+      const list = (ctx.doctors && ctx.doctors.length) ? ctx.doctors : getHomecareDoctors().doctors;
+      let chosen = null;
+      if (text.startsWith('hc_doc_')) {
+        const docId = Number(text.slice(7));
+        chosen = list.find((d) => d.id === docId);
+      } else {
+        const idx = pickIndex(text, list.length);
+        chosen = idx !== null
+          ? list[idx]
+          : list.find((d) => d.name.toLowerCase().includes(text.trim().toLowerCase()));
+      }
+      if (!chosen) {
+        return respond(tr(lang,
+          `Please select a doctor (1–${list.length}), or tap *Select Doctor* above.`,
+          `தயவுசெய்து ஒரு மருத்துவரைத் தேர்வுசெய்யவும் (1–${list.length}), அல்லது மேலே *மருத்துவர் தேர்வு* தட்டவும்.`),
+          'hc_doctor', { ...ctx, doctors: list });
+      }
+      const sp = hcSelectDoctorStep(waNumber, ctx, chosen, lang);
+      return respond(sp.reply, sp.state, sp.context, { interactive: sp.interactive });
+    }
+
+    case 'hc_service': {
+      const types = homecare.SERVICE_TYPES;
+      let chosen = null;
+      if (text.startsWith('hc_svc_')) {
+        const val = text.slice(7);
+        chosen = types.find((t) => t.value === val);
+      } else {
+        const idx = pickIndex(text, types.length);
+        chosen = idx !== null ? types[idx] : types.find((t) => t.label.toLowerCase().includes(text.toLowerCase()));
+      }
+      if (!chosen) {
+        return respond(tr(lang,
+          `Please reply with a number between 1 and ${types.length}.`,
+          `தயவுசெய்து 1 முதல் ${types.length} வரை ஒரு எண்ணை அனுப்பவும்.`), 'hc_service', ctx);
+      }
+      const nextCtx = { ...ctx, mobile: waNumber, hcServiceType: chosen.value, hcServiceLabel: chosen.label };
+      const p = hcPatientPrompt(waNumber, nextCtx, lang);
+      return respond(p.reply, p.state, p.context, { interactive: p.interactive });
+    }
+
+    case 'hc_patient': {
+      const list = ctx.existingPatients || [];
+      let selected = null;
+      if (text === 'hc_pat_new' || Number(text.trim()) === list.length + 1 || text.includes('வேறு நபர்')) {
+        return respond(`👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`, 'hc_name', { ...ctx, patientId: null });
+      }
+      if (text.startsWith('hc_pat_idx_')) {
+        selected = list[Number(text.slice(11))];
+      } else if (text.startsWith('hc_pat_')) {
+        const pid = Number(text.slice(7));
+        selected = list.find((p) => p.id === pid) || db.prepare('SELECT * FROM patients WHERE id = ?').get(pid);
+      } else {
+        const idx = pickIndex(text, list.length);
+        if (idx !== null) selected = list[idx];
+      }
+      if (!selected) {
+        return respond(tr(lang,
+          `Please reply with a number between 1 and ${list.length + 1}.`,
+          `தயவுசெய்து 1 முதல் ${list.length + 1} வரை ஒரு எண்ணை அனுப்பவும்.`), 'hc_patient', ctx);
+      }
+      const nextCtx = {
+        ...ctx,
+        patientId: selected.id || null,
+        patientName: `${selected.first_name} ${selected.last_name || ''}`.trim(),
+      };
+      if (nextCtx.date && nextCtx.timeSlot) {
+        return respond(
+          `📍 ${tr(lang,
+            'Please type your full *Home Address & Landmark* (door no, street, area):',
+            'தயவுசெய்து உங்கள் *முழு வீட்டு முகவரி & அடையாளத்தை* அனுப்பவும் (வீட்டு எண், தெரு, பகுதி):')}`,
+          'hc_address',
+          nextCtx
+        );
+      }
+      const dp = hcDatePrompt(nextCtx, lang);
+      return respond(dp.reply, dp.state, dp.context, { interactive: dp.interactive });
+    }
+
+    case 'hc_name': {
+      if (text.trim().length < 2) return respond(tr(lang, `Please type the patient's full name:`, 'நோயாளியின் முழு பெயரை அனுப்பவும்:'), 'hc_name', ctx);
+      const nextCtx = { ...ctx, patientId: null, patientName: text.trim() };
+      if (nextCtx.date && nextCtx.timeSlot) {
+        return respond(
+          `📍 ${tr(lang,
+            'Please type your full *Home Address & Landmark* (door no, street, area):',
+            'தயவுசெய்து உங்கள் *முழு வீட்டு முகவரி & அடையாளத்தை* அனுப்பவும் (வீட்டு எண், தெரு, பகுதி):')}`,
+          'hc_address',
+          nextCtx
+        );
+      }
+      const dp = hcDatePrompt(nextCtx, lang);
+      return respond(dp.reply, dp.state, dp.context, { interactive: dp.interactive });
+    }
+
+    case 'hc_date': {
+      const rawDate = text.startsWith('hc_date_') ? text.slice(8) : text;
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : scheduling.parseDate(normalizeDateInput(rawDate));
+      if (!date) {
+        return respond(tr(lang,
+          'Could not read that date. Please tap *Select Day & Time* above or reply *today*, *tomorrow*, or *DD/MM/YYYY*.',
+          'தேதியைச் சரியாகப் படிக்க முடியவில்லை. மேலே *நாள் & நேரம்* தட்டவும் அல்லது *இன்று*, *நாளை*, அல்லது *DD/MM/YYYY* அனுப்பவும்.'), 'hc_date', ctx);
+      }
+      if (date < scheduling.dateKey(scheduling.getClinicNow())) {
+        return respond(tr(lang,
+          'That date has already passed. Please choose today or a future date.',
+          'கடந்த தேதியைத் தேர்வுசெய்ய முடியாது. இன்று அல்லது வரும் தேதியைத் தேர்வுசெய்யவும்.'), 'hc_date', ctx);
+      }
+      if (ctx.doctorId) {
+        const avail = homecare.availableWindowsForDoctor(ctx.doctorId, date);
+        if (avail.reason === 'saturday_off' || avail.reason === 'day_off' || avail.reason === 'on_leave') {
+          const schedLabel = avail.doctor ? avail.doctor.schedule_label : (ctx.hcScheduleLabel || 'Sun–Fri · 4:00 PM – 6:00 PM');
+          const offReason = avail.reason === 'saturday_off'
+            ? tr(lang, 'Saturday is weekly off', 'சனிக்கிழமை வார விடுமுறை')
+            : avail.reason === 'on_leave'
+              ? tr(lang, 'the doctor is on leave', 'மருத்துவர் விடுப்பில் உள்ளார்')
+              : tr(lang, 'not a Homecare visiting day', 'ஹோம்கேர் வருகை நாள் அல்ல');
+          return respond(
+            tr(lang,
+              `❌ *${ctx.doctorName}* is unavailable for Homecare on *${scheduling.humanDate(date)}* (${offReason}).\n\n` +
+              `Homecare timings: *${schedLabel}*.\n\n` +
+              `Please tap *Select Day & Time* above or type another date.`,
+              `❌ *${scheduling.humanDate(date)}* அன்று *${ctx.doctorName}* ஹோம்கேர் வருகைக்கு இல்லை (${offReason}).\n\n` +
+              `ஹோம்கேர் நேரம்: *${schedLabel}*.\n\n` +
+              `மேலே *நாள் & நேரம்* தட்டவும் அல்லது வேறு தேதியை அனுப்பவும்.`),
+            'hc_date',
+            ctx
+          );
+        }
+        if (!avail.windows.length) {
+          return respond(tr(lang,
+            `All Homecare visiting hours for *${ctx.doctorName}* on *${scheduling.humanDate(date)}* have ended for today.\n\nPlease choose another date or tap *Select Day & Time* above.`,
+            `*${scheduling.humanDate(date)}* அன்று *${ctx.doctorName}* ஹோம்கேர் நேரங்கள் முடிந்துவிட்டன.\n\nவேறு தேதியை அனுப்பவும் அல்லது மேலே *நாள் & நேரம்* தட்டவும்.`),
+            'hc_date',
+            ctx
+          );
+        }
+        const tp = hcTimePrompt({
+          ...ctx,
+          date,
+          availableWindows: avail.windows,
+          hcHoursLabel: avail.doctor ? avail.doctor.hours_label : ctx.hcHoursLabel,
+        }, lang);
+        return respond(tp.reply, tp.state, tp.context, { interactive: tp.interactive });
+      }
+      const tp = hcTimePrompt({ ...ctx, date }, lang);
+      return respond(tp.reply, tp.state, tp.context, { interactive: tp.interactive });
+    }
+
+    case 'hc_time': {
+      const availWins = ctx.availableWindows && ctx.availableWindows.length ? ctx.availableWindows : null;
+      let chosenWin = null;
+      let timeSlot = null;
+
+      if (availWins) {
+        const idx = pickIndex(text, availWins.length);
+        if (idx !== null) {
+          chosenWin = availWins[idx];
+        } else {
+          const parsed = homecare.parseWindowRange(text.trim());
+          if (parsed) {
+            chosenWin = availWins.find((w) => {
+              if (parsed.end) return parsed.start >= w.start_time && parsed.end <= w.end_time;
+              return parsed.start >= w.start_time && parsed.start < w.end_time;
+            });
+          }
+          if (!chosenWin) {
+            chosenWin = availWins.find((w) => w.label.toLowerCase().includes(text.trim().toLowerCase()) || w.shortLabel.toLowerCase() === text.trim().toLowerCase());
+          }
+        }
+        if (!chosenWin) {
+          return respond(
+            tr(lang,
+              `Please choose one of the available timings (${availWins.map((w) => w.label).join(', ')}) or reply *1*–*${availWins.length}*.`,
+              `கிடைக்கும் நேரங்களில் ஒன்றைத் தேர்வுசெய்யவும் (${availWins.map((w) => w.label).join(', ')}) அல்லது *1*–*${availWins.length}* அனுப்பவும்.`),
+            'hc_time',
+            ctx
+          );
+        }
+        timeSlot = chosenWin.label;
+      } else {
+        const raw = text.startsWith('hc_win_') ? text.slice(7) : text.trim();
+        const slot = HC_SLOTS.find((s) => s.key === raw || s.label.toLowerCase().startsWith(raw.toLowerCase()));
+        timeSlot = slot ? slot.label : raw;
+        if (!timeSlot) return respond(tr(lang, 'Please choose a valid time window.', 'சரியான நேரத்தைத் தேர்வுசெய்யவும்.'), 'hc_time', ctx);
+      }
+
+      const nextCtx = { ...ctx, time: chosenWin ? chosenWin.start_time : ctx.time, timeSlot };
+      if (!nextCtx.patientName) {
+        const p = hcPatientPrompt(waNumber, nextCtx, lang);
+        return respond(p.reply, p.state, p.context, { interactive: p.interactive });
+      }
+      return respond(
+        `📍 ${tr(lang,
+          'Please type your full *Home Address & Landmark* (door no, street, area):',
+          'தயவுசெய்து உங்கள் *முழு வீட்டு முகவரி & அடையாளத்தை* அனுப்பவும் (வீட்டு எண், தெரு, பகுதி):')}`,
+        'hc_address',
+        nextCtx
+      );
+    }
+
+    case 'hc_address': {
+      if (text.trim().length < 5) {
+        return respond(tr(lang,
+          'Please enter your complete home address with area/landmark:',
+          'பகுதி/அடையாளத்துடன் உங்கள் முழு வீட்டு முகவரியை அனுப்பவும்:'), 'hc_address', ctx);
+      }
+      const card = hcConfirmationCard({ ...ctx, address: text.trim() }, lang);
+      return respond(card.reply, card.state, card.context, { interactive: card.interactive });
+    }
+
+    case 'hc_confirm': {
+      if (text === 'hc_confirm' || cleanUpper.includes('CONFIRM') || ['YES', 'Y', 'OK'].includes(cleanUpper) || isTaConfirm(text)) {
+        const r = commitHomecareBooking(waNumber, ctx, lang);
+        return respond(r.reply, r.state, r.context);
+      }
+      if (text === 'hc_cancel' || cleanUpper.includes('CANCEL') || ['NO', 'N'].includes(cleanUpper) || isTaCancel(text)) {
+        return respond(tr(lang,
+          'Homecare request cancelled. Reply *9* to book Homecare again, or *MENU* for other options.',
+          'ஹோம்கேர் முன்பதிவு ரத்துசெய்யப்பட்டது. மீண்டும் பதிவுசெய்ய *9* அல்லது முதன்மை பட்டியலுக்கு *MENU* அனுப்பவும்.'), 'idle', {}, {
+          interactive: {
+            type: 'button',
+            body: { text: tr(lang, 'Homecare booking cancelled. What would you like to do next?', 'ஹோம்கேர் முன்பதிவு ரத்துசெய்யப்பட்டது. அடுத்து என்ன செய்ய விரும்புகிறீர்கள்?') },
+            action: {
+              buttons: [
+                { type: 'reply', reply: { id: 'cmd_homecare', title: tr(lang, '🏡 Book Homecare', '🏡 ஹோம்கேர் பதிவு') } },
+                { type: 'reply', reply: { id: 'cmd_book', title: tr(lang, '🏥 Book Appointment', '🏥 முன்பதிவு') } },
+              ],
+            },
+          },
+        });
+      }
+      return respond(tr(lang,
+        'Please tap *✅ Confirm Homecare* or reply *YES* to confirm, or *NO* to cancel.',
+        'தயவுசெய்து *✅ உறுதிசெய்* தட்டவும் அல்லது *ஆம்* (உறுதி) / *வேண்டாம்* (ரத்து) என அனுப்பவும்.'), 'hc_confirm', ctx);
     }
 
     default:
-      return respond(menuText(patient));
+      return respond(menuText(patient, lang));
   }
 }
 
@@ -1699,6 +2249,372 @@ async function closeIdleConversations(minutes = 30) {
 /** Hand a conversation back to the bot after a person has finished with it. */
 function releaseToBot(waNumber) {
   setState(waNumber, 'idle', {});
+}
+
+// --------------------------------------------------------- homecare booking
+const HC_SLOTS = [
+  { key: '1', label: 'Morning (9:00 AM – 1:00 PM)' },
+  { key: '2', label: 'Afternoon (1:00 PM – 5:00 PM)' },
+  { key: '3', label: 'Evening (5:00 PM – 9:00 PM)' },
+];
+
+function getHomecareDoctors() {
+  const { hcSvc, doctors } = homecare.homecareDoctors();
+  return {
+    hcSvc,
+    doctors: doctors.map((d) => ({
+      id: d.id,
+      name: d.name,
+      qualification: d.qualification || '',
+      specialization: d.specialization || '',
+      fee: Number(d.hc_fee || (hcSvc && hcSvc.price) || 400),
+      slotMinutes: d.hc_slot_minutes || 30,
+      scheduleLabel: d.schedule_label,
+      hoursLabel: d.hours_label,
+    })),
+  };
+}
+
+function hcSelectDoctorStep(waNumber, ctx, doc, lang = 'en') {
+  const { hcSvc } = homecare.homecareDoctors();
+  const nextCtx = {
+    ...ctx,
+    mobile: waNumber,
+    hcServiceType: ctx.hcServiceType || 'doctor_visit',
+    hcServiceLabel: ctx.hcServiceLabel || (hcSvc ? hcSvc.name : 'Doctor Home Visit'),
+    hcServiceId: ctx.hcServiceId || (hcSvc ? hcSvc.id : null),
+    doctorId: doc.id,
+    doctorName: doc.name,
+    fee: Number(doc.hc_fee || doc.fee || (hcSvc && hcSvc.price) || 400),
+    hcScheduleLabel: doc.schedule_label || doc.scheduleLabel || '',
+    hcHoursLabel: doc.hours_label || doc.hoursLabel || '4:00 PM – 6:00 PM',
+  };
+  return hcSlotPrompt(nextCtx, lang);
+}
+
+function startHomecare(waNumber, lang = 'en') {
+  const { hcSvc, doctors } = getHomecareDoctors();
+  const baseCtx = {
+    mobile: waNumber,
+    hcServiceType: 'doctor_visit',
+    hcServiceLabel: hcSvc ? hcSvc.name : 'Doctor Home Visit',
+    hcServiceId: hcSvc ? hcSvc.id : null,
+    doctors,
+  };
+  if (!doctors.length) {
+    return {
+      reply: tr(lang,
+        `🏡 *Book Homecare Visit*\n\nHomecare doctor visits are not scheduled yet. Please call us on ${config.clinic.whatsappNumber} or reply *8* to speak to our team.`,
+        `🏡 *ஹோம்கேர் வருகை பதிவு*\n\nதற்போது ஹோம்கேர் மருத்துவர் வருகைகள் திட்டமிடப்படவில்லை. தயவுசெய்து ${config.clinic.whatsappNumber} எண்ணை அழைக்கவும் அல்லது *8* என அனுப்பவும்.`),
+      state: 'idle',
+      context: {},
+    };
+  }
+  const qualText = (d) => {
+    const q = d.qualification || '';
+    const s = d.specialization ? `(${d.specialization})` : '';
+    return [q, s].filter(Boolean).join(' ');
+  };
+  const reply = tr(lang,
+    `🏡 *Book Homecare Visit*\n\nPlease select a doctor for your home visit:\n\n`,
+    `🏡 *ஹோம்கேர் வருகை பதிவு*\n\nவீட்டிற்கு வரும் மருத்துவரைத் தேர்வுசெய்யவும்:\n\n`) +
+    numbered(doctors, (d) => `${d.name}${qualText(d) ? ` — ${qualText(d)}` : ''}\n   ${d.scheduleLabel} · ${config.clinic.currencySymbol}${d.fee}`) +
+    tr(lang,
+      `\n\nTap *Select Doctor* below or reply with a number (1–${doctors.length}).`,
+      `\n\nகீழே *மருத்துவர் தேர்வு* தட்டவும் அல்லது எண்ணை (1–${doctors.length}) அனுப்பவும்.`);
+  const interactive = {
+    type: 'list',
+    header: { type: 'text', text: tr(lang, '🏡 Homecare Doctors', '🏡 ஹோம்கேர் மருத்துவர்கள்') },
+    body: { text: tr(lang,
+      'Select a doctor for your homecare visit to view available dates & time slots:',
+      'கிடைக்கும் நாட்கள் & நேரங்களைப் பார்க்க மருத்துவரைத் தேர்வுசெய்யவும்:') },
+    footer: { text: tr(lang, 'Type MENU to cancel', 'ரத்துசெய்ய MENU அனுப்பவும்') },
+    action: {
+      button: tr(lang, 'Select Doctor', 'மருத்துவர் தேர்வு'),
+      sections: [{
+        title: tr(lang, 'Homecare Doctors', 'ஹோம்கேர் மருத்துவர்கள்'),
+        rows: doctors.map((d) => {
+          const meta = qualText(d);
+          const desc = `${meta ? meta + ' · ' : ''}${d.hoursLabel} · ${config.clinic.currencySymbol}${d.fee}`;
+          return {
+            id: `hc_doc_${d.id}`,
+            title: d.name.slice(0, 24),
+            description: desc.slice(0, 72),
+          };
+        }),
+      }],
+    },
+  };
+  return { reply, interactive, state: 'hc_doctor', context: baseCtx };
+}
+
+function hcSlotPrompt(ctx, lang = 'en') {
+  const doc = ctx.doctorId ? homecare.getHomecareDoctor(ctx.doctorId) : null;
+  const openDays = ctx.doctorId ? homecare.nextHomecareDates(ctx.doctorId, 8) : [];
+  const winRows = [];
+  for (const day of openDays) {
+    for (const w of (day.windows || [])) {
+      if (winRows.length >= 10) break;
+      const dayShort = day.label.includes('(today)')
+        ? tr(lang, 'Today', 'இன்று')
+        : day.label.includes('(tomorrow)')
+          ? tr(lang, 'Tomorrow', 'நாளை')
+          : day.label.split(' (')[0];
+      const title = `${dayShort} ${w.shortLabel}`.slice(0, 24);
+      winRows.push({
+        id: `hc_sess_${day.date}_${w.start_time}_${w.end_time}`,
+        date: day.date,
+        start: w.start_time,
+        end: w.end_time,
+        title,
+        description: `${day.label} · ${w.label}`.slice(0, 72),
+      });
+    }
+    if (winRows.length >= 10) break;
+  }
+
+  const schedText = doc ? doc.schedule_label : (ctx.hcScheduleLabel || 'Sun–Fri · 4:00 PM – 6:00 PM');
+  const reply =
+    `🏡 *${tr(lang, 'Homecare', 'ஹோம்கேர்')} — ${ctx.doctorName || tr(lang, 'Doctor Visit', 'மருத்துவர் வருகை')}*\n` +
+    (schedText ? `\n_${tr(lang, 'Homecare hours', 'ஹோம்கேர் நேரம்')}:_ ${schedText}\n` : '') +
+    (openDays.length ? `\n${tr(lang, 'Upcoming visits', 'வரும் நாட்கள்')}:\n${openDays.slice(0, 5).map((d) => `• ${d.label}: ${d.hours}`).join('\n')}\n` : '') +
+    (winRows.length
+      ? tr(lang,
+          `\nTap *Select Day & Time* below, or type a date (e.g. *tomorrow*).`,
+          `\nகீழே *நாள் & நேரம்* தட்டவும் அல்லது தேதியை அனுப்பவும் (எ.கா. *நாளை*).`)
+      : tr(lang,
+          `\nNo open visiting windows found in the next 3 weeks. Please call ${config.clinic.whatsappNumber}.`,
+          `\nஅடுத்த 3 வாரங்களில் ஹோம்கேர் நேரங்கள் இல்லை. தயவுசெய்து ${config.clinic.whatsappNumber} அழைக்கவும்.`));
+
+  const interactive = winRows.length ? {
+    type: 'list',
+    header: { type: 'text', text: `🕒 ${ctx.doctorName || tr(lang, 'Homecare Timings', 'ஹோம்கேர் நேரம்')}`.slice(0, 60) },
+    body: { text: tr(lang,
+      `Homecare (${schedText}).\nSelect your preferred day & visiting time window for ${ctx.doctorName || 'your homecare visit'}:`,
+      `ஹோம்கேர் (${schedText}).\n${ctx.doctorName || 'மருத்துவர்'} வருகைக்கான நாள் & நேரத்தைத் தேர்வுசெய்யவும்:`) },
+    footer: { text: tr(lang, 'Homecare Visiting Windows', 'ஹோம்கேர் வருகை நேரங்கள்') },
+    action: {
+      button: tr(lang, 'Select Day & Time', 'நாள் & நேரம்'),
+      sections: [{
+        title: tr(lang, 'Available Timings', 'கிடைக்கும் நேரங்கள்'),
+        rows: winRows.map((s) => ({
+          id: s.id,
+          title: s.title,
+          description: s.description,
+        })),
+      }],
+    },
+  } : undefined;
+
+  return {
+    reply,
+    interactive,
+    state: winRows.length ? 'hc_date' : 'idle',
+    context: winRows.length ? { ...ctx, slotRows: winRows, hcScheduleLabel: schedText } : {},
+  };
+}
+
+function hcPatientPrompt(waNumber, ctx, lang = 'en') {
+  const patients = findPatients(waNumber);
+  const slotNote = (ctx.date && ctx.timeSlot)
+    ? `🕒 ${scheduling.humanDate(ctx.date)} (${ctx.timeSlot})\n`
+    : '';
+  const docNote = ctx.doctorName ? `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName}*\n` : '';
+  if (patients && patients.length > 0) {
+    const reply = `👤 *${tr(lang, 'Who is this Homecare visit for?', 'இந்த ஹோம்கேர் வருகை யாருக்கு?')}*\n\n${docNote}${slotNote}` +
+      numbered(patients, (p) => `${p.first_name} ${p.last_name || ''}`.trim() + (p.uhid ? ` (${p.uhid})` : '')) +
+      `\n*${patients.length + 1}*. ${tr(lang, 'Someone else (new patient)', 'வேறு நபர் (புதிய நோயாளி)')}` +
+      `\n\n${tr(lang, 'Reply with a number.', 'எண்ணை அனுப்பவும்.')}`;
+    const rows = patients.slice(0, 8).map((p, idx) => ({
+      id: p.id ? `hc_pat_${p.id}` : `hc_pat_idx_${idx}`,
+      title: `${p.first_name} ${p.last_name || ''}`.trim().slice(0, 24),
+      description: p.uhid || tr(lang, 'Tap to select', 'தேர்வுசெய்ய தட்டவும்'),
+    }));
+    rows.push({
+      id: 'hc_pat_new',
+      title: tr(lang, 'Someone else', 'வேறு நபர்'),
+      description: tr(lang, 'Enter a new patient name', 'புதிய நோயாளி பெயரை உள்ளிடவும்'),
+    });
+    return {
+      reply,
+      interactive: {
+        type: 'list',
+        header: { type: 'text', text: `👤 ${tr(lang, 'Select Patient', 'நோயாளி தேர்வு')}` },
+        body: { text: `${docNote}${slotNote}${tr(lang, 'Who needs the homecare visit?', 'யாருக்கு ஹோம்கேர் வருகை தேவை?')}`.trim() },
+        action: { button: tr(lang, 'Select Patient', 'நோயாளி தேர்வு'), sections: [{ title: tr(lang, 'Patients', 'நோயாளிகள்'), rows }] },
+      },
+      state: 'hc_patient',
+      context: { ...ctx, existingPatients: patients },
+    };
+  }
+  return {
+    reply: `🏡 *${ctx.hcServiceLabel || tr(lang, 'Homecare Visit', 'ஹோம்கேர் வருகை')}*\n${docNote}${slotNote}\n👤 ${tr(lang, "Please type the *patient's full name*:", 'தயவுசெய்து *நோயாளியின் முழு பெயரை* அனுப்பவும்:')}`,
+    state: 'hc_name',
+    context: ctx,
+  };
+}
+
+function hcDatePrompt(ctx, lang = 'en') {
+  const today = scheduling.dateKey(scheduling.getClinicNow());
+  const tomD = new Date(`${today}T00:00:00Z`);
+  tomD.setUTCDate(tomD.getUTCDate() + 1);
+  const tomorrow = tomD.toISOString().slice(0, 10);
+  return {
+    reply: tr(lang,
+      `📅 Which *date* would you like the home visit` + (ctx.patientName ? ` for *${ctx.patientName}*` : '') + `?\n\n` +
+      `Reply *today*, *tomorrow*, or a date (e.g. *${tomorrow.split('-').reverse().join('/')}*).`,
+      `📅 ` + (ctx.patientName ? `*${ctx.patientName}* அவர்களுக்கு ` : '') + `ஹோம்கேர் வருகை எந்த *தேதியில்* வேண்டும்?\n\n` +
+      `*இன்று*, *நாளை*, அல்லது தேதி (எ.கா. *${tomorrow.split('-').reverse().join('/')}*) அனுப்பவும்.`),
+    interactive: {
+      type: 'button',
+      body: {
+        text: tr(lang,
+          `📅 Select preferred date` + (ctx.patientName ? ` for *${ctx.patientName}*` : '') + `:`,
+          `📅 ` + (ctx.patientName ? `*${ctx.patientName}* — ` : '') + `விரும்பிய தேதியைத் தேர்வுசெய்யவும்:`),
+      },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: `hc_date_${today}`, title: tr(lang, '📅 Today', '📅 இன்று') } },
+          { type: 'reply', reply: { id: `hc_date_${tomorrow}`, title: tr(lang, '📅 Tomorrow', '📅 நாளை') } },
+        ],
+      },
+    },
+    state: 'hc_date',
+    context: ctx,
+  };
+}
+
+function hcTimePrompt(ctx, lang = 'en') {
+  const wins = ctx.availableWindows && ctx.availableWindows.length ? ctx.availableWindows : null;
+  if (wins) {
+    const label = scheduling.humanDate(ctx.date);
+    const useButtons = wins.length <= 3;
+    return {
+      reply: tr(lang,
+        `🕒 Homecare timings on *${label}* for *${ctx.doctorName || 'Doctor Visit'}*:\n\n`,
+        `🕒 *${label}* அன்று *${ctx.doctorName || 'மருத்துவர்'}* ஹோம்கேர் நேரங்கள்:\n\n`) +
+        numbered(wins, (w) => w.label) +
+        tr(lang,
+          `\n\nPlease tap a timing button or reply *1*${wins.length > 1 ? `–*${wins.length}*` : ''}.`,
+          `\n\nநேரத்தைத் தட்டவும் அல்லது *1*${wins.length > 1 ? `–*${wins.length}*` : ''} என அனுப்பவும்.`),
+      interactive: useButtons ? {
+        type: 'button',
+        header: { type: 'text', text: `🕒 ${label}`.slice(0, 60) },
+        body: { text: tr(lang,
+          `Select Homecare timing for ${ctx.doctorName || 'Doctor Visit'} on *${label}*:`,
+          `*${label}* அன்று ${ctx.doctorName || 'மருத்துவர்'} ஹோம்கேர் நேரத்தைத் தேர்வுசெய்யவும்:`) },
+        action: {
+          buttons: wins.map((w) => ({
+            type: 'reply',
+            reply: { id: `hc_sess_${ctx.date}_${w.start_time}_${w.end_time}`, title: w.label.slice(0, 20) },
+          })),
+        },
+      } : {
+        type: 'list',
+        header: { type: 'text', text: `🕒 ${label}`.slice(0, 60) },
+        body: { text: tr(lang,
+          `Pick a Homecare timing for ${ctx.doctorName || 'Doctor Visit'}:`,
+          `${ctx.doctorName || 'மருத்துவர்'} ஹோம்கேர் நேரத்தைத் தேர்வுசெய்யவும்:`) },
+        action: {
+          button: tr(lang, 'Select Time', 'நேரம் தேர்வு'),
+          sections: [{
+            title: tr(lang, 'Homecare Timings', 'ஹோம்கேர் நேரங்கள்'),
+            rows: wins.slice(0, 10).map((w) => ({
+              id: `hc_sess_${ctx.date}_${w.start_time}_${w.end_time}`,
+              title: w.label.slice(0, 24),
+              description: `${label} · ${tr(lang, 'Homecare Visit', 'ஹோம்கேர் வருகை')}`.slice(0, 72),
+            })),
+          }],
+        },
+      },
+      state: 'hc_time',
+      context: ctx,
+    };
+  }
+  return {
+    reply: `🕒 ${tr(lang, `Preferred time window on *${scheduling.humanDate(ctx.date)}*?`, `*${scheduling.humanDate(ctx.date)}* அன்று எந்த நேரம்?`)}\n\n` +
+      HC_SLOTS.map((s) => `*${s.key}*. ${s.label}`).join('\n') +
+      tr(lang,
+        `\n\nReply *1*, *2*, *3* or type a time window (e.g. *4:00 PM – 6:00 PM*).`,
+        `\n\n*1*, *2*, *3* என அனுப்பவும் அல்லது நேரத்தைத் தட்டச்சு செய்யவும் (எ.கா. *4:00 PM – 6:00 PM*).`),
+    interactive: {
+      type: 'button',
+      body: { text: `🕒 ${tr(lang, `Preferred time on *${scheduling.humanDate(ctx.date)}*:`, `*${scheduling.humanDate(ctx.date)}* அன்று விரும்பிய நேரம்:`)}` },
+      action: {
+        buttons: HC_SLOTS.map((s) => ({
+          type: 'reply',
+          reply: { id: `hc_win_${s.key}`, title: s.label.split(' ')[0] },
+        })),
+      },
+    },
+    state: 'hc_time',
+    context: ctx,
+  };
+}
+
+function hcConfirmationCard(ctx, lang = 'en') {
+  const reply = `🏡 *${tr(lang, 'Please confirm your Homecare booking', 'உங்கள் ஹோம்கேர் முன்பதிவை உறுதிசெய்யவும்')}*\n\n` +
+    (ctx.doctorName ? `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${ctx.doctorName}*\n` : '') +
+    `${tr(lang, 'Service', 'சேவை')}: *${ctx.hcServiceLabel || tr(lang, 'Doctor Home Visit', 'மருத்துவர் வீட்டு வருகை')}*\n` +
+    `${tr(lang, 'Patient', 'நோயாளி')}: *${ctx.patientName}*\n` +
+    `${tr(lang, 'Date', 'தேதி')}: *${scheduling.humanDate(ctx.date)}*\n` +
+    `${tr(lang, 'Time', 'நேரம்')}: *${ctx.timeSlot}*\n` +
+    `${tr(lang, 'Address', 'முகவரி')}: ${ctx.address}\n` +
+    `${tr(lang, 'Mobile', 'மொபைல்')}: ${ctx.mobile}`;
+  const interactive = {
+    type: 'button',
+    header: { type: 'text', text: tr(lang, '🏡 Confirm Homecare', '🏡 ஹோம்கேர் உறுதி') },
+    body: { text: reply },
+    footer: { text: config.clinic.name },
+    action: {
+      buttons: [
+        { type: 'reply', reply: { id: 'hc_confirm', title: tr(lang, '✅ Confirm Homecare', '✅ உறுதிசெய்') } },
+        { type: 'reply', reply: { id: 'hc_cancel', title: tr(lang, '❌ Cancel', '❌ ரத்துசெய்') } },
+      ],
+    },
+  };
+  return { reply, interactive, state: 'hc_confirm', context: ctx };
+}
+
+function commitHomecareBooking(waNumber, ctx, lang = 'en') {
+  let created;
+  try {
+    const waBranch = branches.current() || (branches.defaultBranch() && branches.defaultBranch().id) || null;
+    created = homecare.createRequest({
+      patientId: ctx.patientId || null,
+      patientName: ctx.patientName,
+      contactPhone: ctx.mobile || waNumber,
+      serviceType: ctx.hcServiceType || 'doctor_visit',
+      serviceId: ctx.hcServiceId || null,
+      assignedStaffId: ctx.doctorId || null,
+      scheduledDate: ctx.date,
+      timeSlot: ctx.timeSlot,
+      address: ctx.address,
+      notes: 'Booked via WhatsApp',
+      source: 'whatsapp',
+      branchId: waBranch,
+    });
+  } catch (err) {
+    return {
+      reply: tr(lang,
+        `❌ Could not complete booking: ${err.message}\n\nPlease tap *🏡 Book Homecare* or reply *9* to pick another slot.`,
+        `❌ முன்பதிவு செய்ய முடியவில்லை: ${err.message}\n\n*🏡 ஹோம்கேர் பதிவு* தட்டவும் அல்லது *9* அனுப்பவும்.`),
+      state: 'idle',
+      context: {},
+    };
+  }
+  const reply = `✅ *${tr(lang, 'Homecare Booking Confirmed!', 'ஹோம்கேர் முன்பதிவு உறுதிசெய்யப்பட்டது!')}*\n\n` +
+    `${tr(lang, 'Reference', 'குறிப்பு எண்')}: *${created.hc_no}*\n` +
+    (created.assigned_staff_name || ctx.doctorName ? `${tr(lang, 'Doctor', 'மருத்துவர்')}: *${created.assigned_staff_name || ctx.doctorName}*\n` : '') +
+    `${tr(lang, 'Service', 'சேவை')}: ${ctx.hcServiceLabel || tr(lang, 'Doctor Home Visit', 'மருத்துவர் வீட்டு வருகை')}\n` +
+    `${tr(lang, 'Patient', 'நோயாளி')}: ${created.patient_name}\n` +
+    `${tr(lang, 'Date', 'தேதி')}: ${scheduling.humanDate(created.scheduled_date)}\n` +
+    `${tr(lang, 'Time', 'நேரம்')}: ${created.time_slot || tr(lang, 'Flexible', 'நெகிழ்வான நேரம்')}\n` +
+    `${tr(lang, 'Address', 'முகவரி')}: ${created.address}\n\n` +
+    tr(lang,
+      `Our Homecare team has scheduled this visit. We will call you before arrival.\nTo cancel, reply *CANCEL ${created.hc_no}*.\n\n${CLOSING(lang)}`,
+      `எங்கள் ஹோம்கேர் குழு இந்த வருகையைத் திட்டமிட்டுள்ளது. வருவதற்கு முன் உங்களை அழைப்போம்.\nரத்துசெய்ய *CANCEL ${created.hc_no}* என அனுப்பவும்.\n\n${CLOSING(lang)}`);
+  return { reply, state: 'idle', context: {} };
 }
 
 module.exports = {

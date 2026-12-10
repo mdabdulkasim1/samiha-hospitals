@@ -831,6 +831,7 @@ CREATE TABLE IF NOT EXISTS whatsapp_sessions (
   patient_id      INTEGER REFERENCES patients(id),
   state           TEXT NOT NULL DEFAULT 'idle',
   context         TEXT NOT NULL DEFAULT '{}',   -- JSON
+  preferred_lang  TEXT,
   last_message_at TEXT NOT NULL DEFAULT (datetime('now')),
   expires_at      TEXT
 );
@@ -2107,3 +2108,33 @@ CREATE TABLE IF NOT EXISTS display_slides (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_slides_order ON display_slides(active, sort_order);
+
+CREATE TABLE IF NOT EXISTS homecare_visits (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  hc_no             TEXT NOT NULL UNIQUE,
+  patient_id        INTEGER REFERENCES patients(id),
+  patient_name      TEXT NOT NULL,
+  contact_phone     TEXT NOT NULL,
+  service_type      TEXT NOT NULL DEFAULT 'doctor_visit',
+  service_id        INTEGER REFERENCES services(id),
+  assigned_staff_id INTEGER REFERENCES users(id),
+  scheduled_date    TEXT NOT NULL,
+  time_slot         TEXT,
+  address           TEXT NOT NULL,
+  landmark          TEXT,
+  notes             TEXT,
+  visit_summary     TEXT,
+  vitals_id         INTEGER REFERENCES vitals(id),
+  invoice_id        INTEGER REFERENCES invoices(id),
+  source            TEXT NOT NULL DEFAULT 'desk',
+  status            TEXT NOT NULL DEFAULT 'requested',
+  dispatched_at     TEXT,
+  completed_at      TEXT,
+  cancel_reason     TEXT,
+  branch_id         INTEGER REFERENCES branches(id),
+  created_by        INTEGER REFERENCES users(id),
+  created_at        TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_hc_date ON homecare_visits(scheduled_date, status);
+CREATE INDEX IF NOT EXISTS idx_hc_patient ON homecare_visits(patient_id);
+CREATE INDEX IF NOT EXISTS idx_hc_staff ON homecare_visits(assigned_staff_id, scheduled_date);

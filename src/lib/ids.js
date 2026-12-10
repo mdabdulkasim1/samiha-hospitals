@@ -86,6 +86,7 @@ const generators = {
   uhid:        () => `SPD${yy()}${pad(nextSeq(`uhid-${yy()}`), 6)}`,
   enquiry:     () => `ENQ${yymm()}${pad(nextSeq(`enq-${yymm()}`), 4)}`,
   appointment: () => `APT${yymm()}${pad(nextSeq(`apt-${yymm()}`), 4)}`,
+  homecare:    () => `HC${yymm()}${pad(nextSeq(`hc-${yymm()}`), 4)}`,
   visit:       () => `OP${yymm()}${pad(nextSeq(`visit-${yymm()}`), 5)}`,
   admission:   () => `IP${yymm()}${pad(nextSeq(`adm-${yymm()}`), 4)}`,
   labOrder:    () => `LAB${yymm()}${pad(nextSeq(`lab-${yymm()}`), 5)}`,

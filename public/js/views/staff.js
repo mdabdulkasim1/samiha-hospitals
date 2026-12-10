@@ -525,6 +525,11 @@
             ${UI.field({ name: 'roomNo', label: 'Consulting room',
               value: existing ? existing.room_no || '' : '' })}
           </div>
+          <div class="mt">
+            ${UI.checkbox({ name: 'homecareEnabled', label: 'Provides Homecare doctor visits',
+              checked: Boolean(existing && existing.homecare_enabled) })}
+            <div class="muted small">Assign multiple timings per day (e.g. Mon 10 AM–12 PM &amp; 4–6 PM) under <b>Homecare → Assign doctor &amp; timing</b>.</div>
+          </div>
         </fieldset>
 
         <fieldset><legend>Access</legend>
