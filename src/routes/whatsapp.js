@@ -73,8 +73,15 @@ router.post('/webhook', (req, res) => {
         }
         // Delivery receipts
         for (const status of value.statuses || []) {
-          db.prepare('UPDATE whatsapp_messages SET status = ? WHERE provider_message_id = ?')
-            .run(str(status.status) || 'sent', status.id);
+          const err = status.errors && status.errors[0];
+          const errMsg = err ? `[${err.code}] ${err.title || err.message || 'delivery failed'}` : null;
+          if (errMsg) {
+            db.prepare('UPDATE whatsapp_messages SET status = ?, error = ? WHERE provider_message_id = ?')
+              .run(str(status.status) || 'failed', errMsg, status.id);
+          } else {
+            db.prepare('UPDATE whatsapp_messages SET status = ? WHERE provider_message_id = ?')
+              .run(str(status.status) || 'sent', status.id);
+          }
         }
       }
     }

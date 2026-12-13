@@ -10,9 +10,11 @@ const audit = require('../lib/audit');
 
 const vitals = require('../services/vitals');
 const labOrders = require('../services/labOrders');
+const billShare = require('../services/billShare');
 
 const router = express.Router();
 const viewRoles = requireRole('lab', 'doctor', 'nurse', 'reception', 'cashier');
+const shareRoles = requireRole('lab', 'doctor', 'reception', 'cashier');
 
 /**
  * Diagnostics: "Place Lab Orders Listed on Results Page" through to a verified,
@@ -99,7 +101,7 @@ router.get('/orders', viewRoles, wrap((req, res) => {
   const like = `%${q}%`;
   const rows = db.prepare(
     `SELECT o.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
-            p.age_years, p.gender, u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no,
+            p.age_years, p.gender, p.phone, p.whatsapp, u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no,
             -- What was ordered, not what it expands into: a worklist that named
             -- all twenty-three parameters of a blood count would be unreadable.
             (SELECT COUNT(*) FROM lab_order_items i
@@ -511,69 +513,49 @@ router.put('/orders/:id', requireRole('lab', 'doctor', 'admin'), wrap((req, res)
 
 /** Printable report payload. */
 router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
-  const id = int(req.params.id);
-  /*
-   * The referring doctor is named on a report, and named in full.
-   *
-   * A report travels — to a specialist, to another hospital, back to whoever
-   * asked for it — and every one of those readers has to know who ordered it.
-   * A code means nothing outside this building. The prescription is the
-   * opposite case and still carries the code alone: it goes home with the
-   * patient and on to a pharmacist, neither of whom needs a way to reach the
-   * doctor directly. Both fields travel; the sheet decides which it prints.
-   */
-  const order = db.prepare(
-    `SELECT o.*, p.uhid, p.first_name, p.last_name, p.age_years, p.gender, p.phone,
-            p.aadhaar_number, o.referred_by, o.referrer_name,
-            u.name AS doctor_name, dp.doctor_code
-       FROM lab_orders o
-       JOIN patients p ON p.id = o.patient_id
-       LEFT JOIN users u ON u.id = o.doctor_id
-       LEFT JOIN doctor_profiles dp ON dp.user_id = o.doctor_id
-      WHERE o.id = ?`
-  ).get(id);
-  if (!order) throw notFound('Order not found');
-  assertReleased(order);
-  if (!['result_entered', 'verified', 'reported'].includes(order.status)) {
-    throw conflict('Results are not ready for this order yet.');
+  res.json(labOrders.reportData(int(req.params.id)));
+}));
+
+/** Letterhead A4 diagnostic report PDF (header, watermark, and footer on every page). */
+router.get('/orders/:id/pdf', viewRoles, wrap((req, res) => {
+  const doc = billShare.build('lab_report', int(req.params.id));
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${doc.filename}"`);
+  res.end(doc.content);
+}));
+
+function requestBaseUrl(req) {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');
+  const host = req.get('host');
+  if (host && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
+    return `${req.protocol}://${host}`;
   }
-  // A report is dated when it was reported, so that is the reading it carries.
-  order.vitals = vitals.asOf(order.patient_id, order.reported_at || order.ordered_at);
-  // An X-ray or a scan is a narrative, not a number, and the printed report has
-  // to know which it is holding.
-  order.items = db.prepare(
-    `SELECT i.*, t.code, t.category, t.bill_group, t.sample_type, t.discipline, t.sub_group, t.method,
-            t.result_kind, t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
-            t.sort_order AS test_sort_order,
-            COALESCE(NULLIF(t.ref_text, ''), i.ref_range) AS ref_range,
-            ru.name AS result_by_name, vu.name AS verified_by_name
-       FROM lab_order_items i
-       LEFT JOIN lab_tests t ON t.id = i.test_id
-       LEFT JOIN users ru ON ru.id = i.result_by
-       LEFT JOIN users vu ON vu.id = i.verified_by
-      -- A panel keeps its parameters directly beneath it on the printed sheet.
-      WHERE i.order_id = ?
-      ORDER BY COALESCE(i.parent_item_id, i.id), COALESCE(t.sort_order, i.sort_order, 0), i.id`
-  ).all(id);
+  return null;
+}
 
-  /*
-   * Who is answerable for this sheet.
-   *
-   * A report leaving the building with an unattributed blank box beside the
-   * word "signature" is a report nobody has put their name to. The box stays —
-   * the clinic's stamp goes in it by hand — but the names are printed beside
-   * it, so a reader elsewhere knows who ran the sample and who released it
-   * without having to decipher a signature.
-   */
-  const signer = (col) => db.prepare(
-    `SELECT u.name, u.role FROM lab_order_items i JOIN users u ON u.id = i.${col}
-      WHERE i.order_id = ? AND i.${col} IS NOT NULL
-      ORDER BY i.${col === 'verified_by' ? 'verified_at' : 'result_at'} DESC LIMIT 1`
-  ).get(id) || null;
-  order.performed_by = signer('result_by');
-  order.verified_by = signer('verified_by');
+/** Send the letterhead diagnostic report PDF to a WhatsApp number. */
+router.post('/orders/:id/whatsapp', shareRoles, wrap(async (req, res) => {
+  const id = int(req.params.id);
+  const out = await billShare.sendToWhatsApp({
+    kind: 'lab_report', refId: id, to: str(req.body.to), userId: req.user.id, baseUrl: requestBaseUrl(req),
+  });
+  audit.log(req, 'share', 'lab_order', id, {
+    channel: 'whatsapp', to: out.to, sent: out.sent, docNo: out.docNo, error: out.error,
+  });
+  res.json(out);
+}));
 
-  res.json(order);
+/** Tokenised link to the diagnostic report PDF without sending on WhatsApp. */
+router.post('/orders/:id/share-link', shareRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = billShare.linkOnly({ kind: 'lab_report', refId: id, userId: req.user.id, baseUrl: requestBaseUrl(req) });
+  audit.log(req, 'share', 'lab_order', id, { channel: 'link', docNo: out.docNo });
+  res.json(out);
+}));
+
+/** Every shared copy of this diagnostic report, newest first. */
+router.get('/orders/:id/shares', viewRoles, wrap((req, res) => {
+  res.json(billShare.history('lab_report', int(req.params.id)));
 }));
 
 module.exports = router;

@@ -33,6 +33,8 @@ const pharmacy = require('./pharmacy');
 const upi = require('./upi');
 const whatsapp = require('./whatsapp');
 const invoicePdf = require('../lib/invoicePdf');
+const { labReportPdf } = require('../lib/labReportPdf');
+const labOrders = require('./labOrders');
 const { badRequest, notFound } = require('../lib/http');
 
 /** How long a sent bill stays fetchable. Long enough for a reimbursement. */
@@ -41,6 +43,7 @@ const LINK_DAYS = Number(process.env.BILL_LINK_DAYS || 90);
 const KINDS = {
   invoice: { label: 'Invoice', prefix: 'Invoice' },
   pharmacy_sale: { label: 'Pharmacy bill', prefix: 'Pharmacy-bill' },
+  lab_report: { label: 'Diagnostic report', prefix: 'Lab-Report' },
 };
 
 /**
@@ -216,14 +219,31 @@ function buildPharmacySale(id) {
   };
 }
 
-/** The PDF for a bill of either kind, built fresh. */
+/** The diagnostic report as an A4 letterhead PDF. */
+function buildLabReport(id) {
+  const order = labOrders.reportData(id);
+  const patientName = `${order.first_name || ''} ${order.last_name || ''}`.trim();
+  return {
+    docNo: order.order_no,
+    filename: `${KINDS.lab_report.prefix}-${order.order_no}.pdf`,
+    content: labReportPdf(order),
+    patientName,
+    suggestedNumber: order.whatsapp || order.phone || null,
+    net: 0,
+    balance: 0,
+  };
+}
+
+/** The PDF for a document of any supported kind, built fresh. */
 function build(kind, refId) {
   if (kind === 'invoice') return buildInvoice(refId);
   if (kind === 'pharmacy_sale') return buildPharmacySale(refId);
+  if (kind === 'lab_report') return buildLabReport(refId);
   throw badRequest(`Unknown document kind: ${kind}`);
 }
 
-const linkFor = (token) => `${config.appUrl}/d/${token}`;
+const linkFor = (token, baseUrl = config.appUrl) => `${String(baseUrl || config.appUrl).replace(/\/$/, '')}/d/${token}`;
+const isLocalUrl = (u) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(u || ''));
 
 /**
  * Empty out the bills whose links have run out.
@@ -264,6 +284,11 @@ function store({ kind, refId, doc, waNumber, channel, userId }) {
  */
 function caption(kind, doc) {
   const name = clinic.profile().name;
+  if (kind === 'lab_report') {
+    return `${name} — Diagnostic Report ${doc.docNo}`
+      + (doc.patientName ? `\nPatient: ${doc.patientName}` : '')
+      + '\nYour diagnostic report is attached as a PDF.';
+  }
   const head = kind === 'pharmacy_sale'
     ? `${config.pharmacy.name} — bill ${doc.docNo}`
     : `${name} — bill ${doc.docNo}`;
@@ -288,70 +313,77 @@ function caption(kind, doc) {
  * account up, and a clinic whose approved wording has three variables
  * instead of four should not need the code changed.
  */
-function templateParams(kind, doc) {
+function templateParams(kind, doc, url = '') {
   const owed = Number(doc.balance) > 0.009
     ? `Balance to pay: ${money(doc.balance)}`
     : 'Paid in full - nothing further to pay';
   const values = {
     patient: doc.patientName || 'Patient',
     billNo: doc.docNo,
+    orderNo: doc.docNo,
     total: money(doc.net),
     balance: owed,
     clinic: kind === 'pharmacy_sale' ? config.pharmacy.name : clinic.profile().name,
     date: new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }),
+    url,
   };
-  return String(config.whatsapp.billTemplate.body || '')
+  const tpl = kind === 'lab_report' ? config.whatsapp.labTemplate : config.whatsapp.billTemplate;
+  return String((tpl && tpl.body) || '')
     .split('|').map((part) => part.trim()).filter(Boolean)
     .map((part) => part.replace(/\{(\w+)\}/g, (_, key) => (
       values[key] === undefined ? '' : String(values[key]))));
 }
 
-/** Whether a template has been named for bills, and is therefore available. */
-const templateReady = () => Boolean(String(config.whatsapp.billTemplate.name || '').trim());
+/** Whether a template has been named for this document kind, and is therefore available. */
+const templateReady = (kind = 'invoice') => Boolean(String(
+  (kind === 'lab_report' ? config.whatsapp.labTemplate?.name : config.whatsapp.billTemplate?.name) || ''
+).trim());
 
-/**
- * Send a bill to a number.
- *
- * Free-form first: inside the 24 hours after a patient's own last message
- * WhatsApp allows anything, the document carries a caption in the clinic's
- * own words, and Meta charges nothing for it.
- *
- * Outside that window WhatsApp refuses, and the fallback is an approved
- * template — the only thing it will carry to somebody who has not written
- * in. If no template has been configured, the refusal is reported as it
- * stands: the bill is built and stored either way, so the counter can print
- * it or read out the link while the patient is still there.
- *
- * The line with the link follows only a send that actually landed; after a
- * refusal it would be refused too, and would put a second failure in the
- * record for the same bill.
- */
-async function sendToWhatsApp({ kind, refId, to, userId }) {
+async function sendToWhatsApp({ kind, refId, to, userId, baseUrl = null }) {
   const number = dial(to);
   if (!number) throw badRequest('Enter the patient\'s WhatsApp number — ten digits, or with its country code.');
 
   const doc = build(kind, refId);
   const share = store({ kind, refId, doc, waNumber: number, channel: 'whatsapp', userId });
-  const url = linkFor(share.token);
+  const effectiveBase = baseUrl || config.appUrl;
+  const url = linkFor(share.token, effectiveBase);
   const note = caption(kind, doc);
+  const windowOpen = whatsapp.hasRecentInbound(number, 24);
+  const canTemplate = templateReady(kind);
+  const tpl = kind === 'lab_report' ? config.whatsapp.labTemplate : config.whatsapp.billTemplate;
 
   let via = 'document';
-  let message = await whatsapp.sendDocument(number, {
-    link: url, filename: doc.filename, caption: note,
-  });
-  let failed = Boolean(message && message.status === 'failed');
-
-  // The window has closed and the clinic has a template for exactly this.
-  const windowClosed = failed && whatsapp.isWindowClosed({ message: message.error });
-  if (windowClosed && templateReady()) {
-    const template = config.whatsapp.billTemplate;
-    const sentUnder = await whatsapp.sendDocumentTemplate(number, {
-      name: template.name.trim(),
-      language: template.language,
+  let message;
+  // If we know the 24-hour window isn't open on this DB and a template is configured,
+  // send via the approved template straight away so Meta doesn't drop a free-form message.
+  if (!windowOpen && canTemplate) {
+    via = 'template';
+    message = await whatsapp.sendDocumentTemplate(number, {
+      name: tpl.name.trim(),
+      language: tpl.language,
       link: url,
       filename: doc.filename,
-      params: templateParams(kind, doc),
+      params: templateParams(kind, doc, url),
       body: note,
+      content: doc.content,
+    });
+  } else {
+    message = await whatsapp.sendDocument(number, {
+      link: url, filename: doc.filename, caption: note, content: doc.content,
+    });
+  }
+  let failed = Boolean(message && message.status === 'failed');
+
+  const windowClosed = failed && whatsapp.isWindowClosed({ message: message.error });
+  if (windowClosed && canTemplate && via !== 'template') {
+    const sentUnder = await whatsapp.sendDocumentTemplate(number, {
+      name: tpl.name.trim(),
+      language: tpl.language,
+      link: url,
+      filename: doc.filename,
+      params: templateParams(kind, doc, url),
+      body: note,
+      content: doc.content,
     });
     if (sentUnder) {
       message = sentUnder;
@@ -363,9 +395,12 @@ async function sendToWhatsApp({ kind, refId, to, userId }) {
   if (message) {
     db.prepare('UPDATE document_shares SET message_id = ? WHERE id = ?').run(message.id, share.id);
   }
-  if (!failed) {
-    // The link in words, for a phone that will not open the attachment.
-    await whatsapp.send(number, `Your bill ${doc.docNo} can also be opened here:\n${url}\n`
+  const localOnly = isLocalUrl(effectiveBase);
+  if (!failed && !localOnly && via === 'document') {
+    // Only send the clickable URL as free-form text when the 24-hour window is open
+    // and the URL is reachable from a patient's phone (non-localhost).
+    const docLabel = kind === 'lab_report' ? 'diagnostic report' : 'bill';
+    await whatsapp.send(number, `Your ${docLabel} ${doc.docNo} can also be opened here:\n${url}\n`
       + `The link works for ${LINK_DAYS} days.`);
   }
 
@@ -380,19 +415,20 @@ async function sendToWhatsApp({ kind, refId, to, userId }) {
     provider: config.whatsapp.provider,
     expiresAt: share.expires_at,
     error: failed ? message.error : null,
-    // So the counter can be told the one thing that would have got it
-    // through, rather than only that it did not.
     windowClosed: Boolean(windowClosed),
-    templateReady: templateReady(),
+    windowOpen: Boolean(windowOpen),
+    isLocalUrl: localOnly,
+    clinicNumber: config.clinic.whatsappNumber || config.clinic.phone || '',
+    templateReady: canTemplate,
   };
 }
 
 /** A link with nothing sent: the counter shows the patient a QR, or copies it. */
-function linkOnly({ kind, refId, userId }) {
+function linkOnly({ kind, refId, userId, baseUrl = null }) {
   const doc = build(kind, refId);
   const share = store({ kind, refId, doc, waNumber: null, channel: 'link', userId });
   return {
-    token: share.token, url: linkFor(share.token), filename: doc.filename,
+    token: share.token, url: linkFor(share.token, baseUrl || config.appUrl), filename: doc.filename,
     docNo: doc.docNo, expiresAt: share.expires_at,
   };
 }

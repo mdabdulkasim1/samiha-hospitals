@@ -21,6 +21,7 @@
   const ENDPOINT = {
     invoice: (id) => `/api/billing/invoices/${id}`,
     pharmacy_sale: (id) => `/api/pharmacy/sales/${id}`,
+    lab_report: (id) => `/api/lab/orders/${id}`,
   };
 
   /*
@@ -35,8 +36,14 @@
   const MAY_SEND = {
     invoice: ['owner', 'admin', 'cashier', 'counselor'],
     pharmacy_sale: ['owner', 'admin', 'pharmacy', 'pharmacy_sales', 'cashier'],
+    lab_report: ['owner', 'admin', 'lab', 'doctor', 'reception', 'cashier'],
   };
-  const maySend = (kind) => Boolean(window.APP && APP.user && MAY_SEND[kind].includes(APP.user.role));
+  const DOC_LABEL = {
+    invoice: { title: 'Bill', noun: 'bill', printLabel: 'Print it' },
+    pharmacy_sale: { title: 'Bill', noun: 'bill', printLabel: 'Print it' },
+    lab_report: { title: 'Report', noun: 'report', printLabel: 'Print PDF' },
+  };
+  const maySend = (kind) => Boolean(window.APP && APP.user && (MAY_SEND[kind] || []).includes(APP.user.role));
 
   /** Ten digits is what a counter types; the country code is added for them. */
   function dial(value) {
@@ -56,17 +63,29 @@
   }
 
   /** It landed. Which way it went matters only to whoever pays Meta. */
-  function sentNote(res) {
-    return `<div class="alert ok mt"><b>Sent to ${UI.esc(pretty(res.to))}.</b>
-      ${UI.esc(res.filename)} — the link works for 90 days.
+  function sentNote(res, noun = 'bill') {
+    const needsWindowHint = res.provider === 'meta' && res.via === 'document' && !res.windowOpen;
+    const waText = res.isLocalUrl
+      ? `Hello, your ${noun} (${res.docNo}) from SAMIHA Polyclinic & Diagnosis is ready.`
+      : `Hello, here is your ${noun} (${res.docNo}) from SAMIHA Polyclinic & Diagnosis: ${res.url}`;
+    const waWebUrl = `https://wa.me/${encodeURIComponent(res.to)}?text=${encodeURIComponent(waText)}`;
+    return `<div class="alert ${needsWindowHint ? 'warn' : 'ok'} mt">
+      <b>${needsWindowHint ? 'Submitted to WhatsApp' : 'Sent to'} ${needsWindowHint ? 'for ' : ''}${UI.esc(pretty(res.to))}.</b>
+      ${UI.esc(res.filename)} — the PDF was uploaded to Meta.
       ${res.via === 'template'
     ? '<br><span class="muted">The patient had not written to the clinic recently, so it went '
-        + 'under the approved template. Meta charges for that one.</span>' : ''}
+        + 'under the approved template.</span>' : ''}
+      ${needsWindowHint
+    ? `<br><span class="muted"><b>Important:</b> Meta only delivers free-form WhatsApp PDFs if the patient has messaged the clinic number (${UI.esc(res.clinicNumber || '+91 72007 50420')}) within the last 24 hours${res.templateReady ? '' : ' — otherwise Meta drops it after queuing (no approved Utility template is configured yet)'}. Ask the patient to send <b>Hi</b> on WhatsApp first, or use WhatsApp Web below.</span>`
+    : ''}
       ${res.provider === 'mock'
     ? '<br><span class="muted">WhatsApp is in demo mode on this system, so nothing left the '
         + 'building. The message is in WhatsApp → Conversations.</span>' : ''}
-      <div class="mt"><a href="${UI.esc(res.url)}" target="_blank" rel="noopener">Open the bill</a>
-      · <button class="btn ghost sm" data-act="copy" data-url="${UI.esc(res.url)}">Copy the link</button></div>
+      <div class="mt" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <a href="${UI.esc(res.url)}" target="_blank" rel="noopener">Open the ${UI.esc(noun)}</a>
+        <button class="btn ghost sm" data-act="copy" data-url="${UI.esc(res.url)}">Copy the link</button>
+        <a class="btn ghost sm" href="${UI.esc(waWebUrl)}" target="_blank" rel="noopener">Open in WhatsApp Web</a>
+      </div>
     </div>`;
   }
 
@@ -79,15 +98,19 @@
    * carry to them. Either way the bill exists and the link works, so what
    * the cashier can do right now comes first.
    */
-  function refusedNote(res) {
-    const why = res.windowClosed
-      ? (res.templateReady
-        ? 'The patient has not written to the clinic in the last 24 hours, and the approved '
-          + 'template was refused too — ask the administrator to check it under WhatsApp → Setup guide.'
-        : 'The patient has not written to the clinic in the last 24 hours. WhatsApp allows only an '
-          + 'approved template then, and none is set up yet — WhatsApp → Setup guide has the wording '
-          + 'to submit to Meta.')
-      : 'Print the bill, or read the patient the link.';
+  function refusedNote(res, noun = 'bill') {
+    const errText = String(res.error || '');
+    const missingTemplate = /132001|does not exist in the translation/i.test(errText);
+    const why = missingTemplate
+      ? 'The template <code>samiha_lab_report</code> has not been created or approved in Meta Business Manager yet (tried <code>en</code>, <code>en_US</code>, <code>en_GB</code>, <code>en_IN</code>). Create &amp; approve it under <b>Meta WhatsApp Manager → Message templates</b> with category <b>Utility</b> and a <b>Document</b> header, or copy/open the link below.'
+      : res.windowClosed
+        ? (res.templateReady
+          ? 'The patient has not written to the clinic in the last 24 hours, and the approved '
+            + 'template was refused too — ask the administrator to check it under WhatsApp → Setup guide.'
+          : 'The patient has not written to the clinic in the last 24 hours. WhatsApp allows only an '
+            + 'approved template then, and none is set up yet — WhatsApp → Setup guide has the wording '
+            + 'to submit to Meta.')
+        : `Print the ${noun}, or read the patient the link.`;
     return `<div class="alert danger mt"><b>WhatsApp would not take it.</b>
       ${UI.esc(res.error || 'No reason given.')}
       <br>${why}
@@ -96,7 +119,7 @@
   }
 
   /**
-   * Ask how the bill should go out.
+   * Ask how the document should go out.
    *
    * `print` is called when the counter chooses paper. It is called straight
    * from the click so the print window is opened while the browser can still
@@ -107,19 +130,21 @@
     const base = ENDPOINT[kind];
     if (!base) return UI.err('That document cannot be sent.');
 
+    const labels = DOC_LABEL[kind] || DOC_LABEL.invoice;
     const number = suggested ? String(suggested).replace(/\D/g, '') : '';
     const allowed = maySend(kind);
     let sending = false;
 
     UI.modal({
-      title: `Bill ${docNo || ''}`.trim(),
+      title: `${labels.title} ${docNo || ''}`.trim(),
       size: 'narrow',
       body: `
         <p class="muted" style="margin-top:0">
           ${patientName ? `For <b>${UI.esc(patientName)}</b>. ` : ''}${allowed
-    ? 'Print it, or send it to a WhatsApp number as a PDF — the patient keeps the bill and '
-                    + 'the clinic keeps the paper.'
-    : 'Print it. Sending a bill to a patient is the counter\u2019s to do, not this desk\u2019s.'}
+    ? (kind === 'lab_report'
+      ? 'Print the PDF with clinic letterhead, or send it to a WhatsApp number — the patient keeps the report on their phone.'
+      : 'Print it, or send it to a WhatsApp number as a PDF — the patient keeps the bill and the clinic keeps the paper.')
+    : `Print it. Sending a ${labels.noun} to a patient is not enabled for this role.`}
         </p>
         <div class="mt"${allowed ? '' : ' hidden'}>
           ${UI.field({
@@ -127,18 +152,18 @@
             value: number ? (number.length === 12 && number.startsWith('91') ? number.slice(2) : number) : '',
             placeholder: '98765 43210',
             hint: number
-              ? 'The number on the patient record. Change it to send the bill somewhere else.'
+              ? `The number on the patient record. Change it to send the ${labels.noun} somewhere else.`
               : 'Ten digits, or with the country code for a number outside India.',
           })}
         </div>
         <div id="bd-result"></div>`,
-      footer: `<button class="btn ghost" data-act="print">Print it</button>
+      footer: `<button class="btn ghost" data-act="print">${UI.esc(labels.printLabel)}</button>
                ${allowed ? '<button class="btn teal" data-act="send">Send on WhatsApp</button>' : ''}
                <button class="btn ghost" data-act="__close">Close</button>`,
       onAction: async (act, modal, btn) => {
         if (act === 'print') {
           // Claimed on the click, before anything is fetched.
-          if (print) print(UI.openPrintWindow());
+          if (print) print(kind === 'lab_report' ? null : UI.openPrintWindow());
           return 'keep';
         }
         if (act === 'copy') {
@@ -160,11 +185,11 @@
         }
 
         sending = true;
-        result.innerHTML = `<div class="alert info mt">Sending the bill to ${UI.esc(pretty(to))}…</div>`;
+        result.innerHTML = `<div class="alert info mt">Sending the ${UI.esc(labels.noun)} to ${UI.esc(pretty(to))}…</div>`;
         try {
           const res = await API.post(`${base(id)}/whatsapp`, { to });
-          result.innerHTML = res.sent ? sentNote(res) : refusedNote(res);
-          if (res.sent) UI.ok(`Bill sent to ${pretty(res.to)}.`);
+          result.innerHTML = res.sent ? sentNote(res, labels.noun) : refusedNote(res, labels.noun);
+          if (res.sent) UI.ok(`${labels.title} sent to ${pretty(res.to)}.`);
         } catch (err) {
           result.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
         } finally {
@@ -175,5 +200,5 @@
     });
   }
 
-  window.BillDelivery = { open, dial, pretty };
+  window.BillDelivery = { open, dial, pretty, supports: (kind) => Boolean(ENDPOINT[kind]) };
 })();

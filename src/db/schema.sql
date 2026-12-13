@@ -1653,7 +1653,7 @@ CREATE INDEX IF NOT EXISTS idx_positions ON ledger_positions(as_on);
 CREATE TABLE IF NOT EXISTS document_shares (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   token         TEXT NOT NULL UNIQUE,
-  kind          TEXT NOT NULL CHECK (kind IN ('invoice','pharmacy_sale')),
+  kind          TEXT NOT NULL CHECK (kind IN ('invoice','pharmacy_sale','lab_report')),
   ref_id        INTEGER NOT NULL,
   doc_no        TEXT,
   filename      TEXT NOT NULL,

@@ -1764,6 +1764,7 @@ input.rate-box {
   padding: 13px 18px;
   border-top: 1px solid var(--line);
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
   background: #FAFCFC;

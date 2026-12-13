@@ -158,5 +158,12 @@ module.exports = {
         ? '{patient}|{billNo}|{total}|{balance}'
         : env.WHATSAPP_BILL_TEMPLATE_BODY,
     },
+    labTemplate: {
+      name: env.WHATSAPP_LAB_TEMPLATE || '',
+      language: env.WHATSAPP_TEMPLATE_LANG || 'en',
+      body: env.WHATSAPP_LAB_TEMPLATE_BODY === undefined
+        ? '{patient}|{orderNo}|{clinic}|{date}'
+        : env.WHATSAPP_LAB_TEMPLATE_BODY,
+    },
   },
 };

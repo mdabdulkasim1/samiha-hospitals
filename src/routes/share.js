@@ -60,16 +60,17 @@ router.get('/:token', (req, res) => {
   if (!row) {
     return billShare.expired(token)
       ? notice(res, 410, 'This link has expired',
-        'For safety, a bill we send stays available for a few months and then stops.')
-      : notice(res, 404, 'We could not find that bill',
+        'For safety, a document we send stays available for a few months and then stops.')
+      : notice(res, 404, 'We could not find that document',
         'The link may have been copied incompletely.');
   }
+  const content = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${row.filename.replace(/"/g, '')}"`);
   res.setHeader('Cache-Control', 'private, no-store');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-  res.setHeader('Content-Length', row.content.length);
-  return res.end(row.content);
+  res.setHeader('Content-Length', content.length);
+  return res.end(content);
 });
 
 module.exports = router;

@@ -22,6 +22,8 @@
 const { db } = require('../db');
 const { generate } = require('../lib/ids');
 const clinicClock = require('../lib/clinicClock');
+const { notFound, conflict } = require('../lib/http');
+const vitals = require('./vitals');
 
 const stampNow = () => clinicClock.wallAt();
 
@@ -184,4 +186,56 @@ function fromPaidInvoice(invoiceId) {
   });
 }
 
-module.exports = { create, fromPaidInvoice, expandInto, refRangeText };
+function assertReleased(order) {
+  if (order.released_at) return;
+  throw conflict(
+    `${order.order_no} has not been paid for yet — settle at the cash counter before verifying or printing the report.`
+  );
+}
+
+/**
+ * Full printable/PDF diagnostic report payload for an order, with items in
+ * panel-and-parameter order and the performing/verifying staff names attached.
+ */
+function reportData(id) {
+  const order = db.prepare(
+    `SELECT o.*, p.uhid, p.first_name, p.last_name, p.age_years, p.gender, p.phone, p.whatsapp,
+            p.aadhaar_number, o.referred_by, o.referrer_name,
+            u.name AS doctor_name, dp.doctor_code
+       FROM lab_orders o
+       JOIN patients p ON p.id = o.patient_id
+       LEFT JOIN users u ON u.id = o.doctor_id
+       LEFT JOIN doctor_profiles dp ON dp.user_id = o.doctor_id
+      WHERE o.id = ?`
+  ).get(id);
+  if (!order) throw notFound('Order not found');
+  assertReleased(order);
+  if (!['result_entered', 'verified', 'reported'].includes(order.status)) {
+    throw conflict('Results are not ready for this order yet.');
+  }
+  order.vitals = vitals.asOf(order.patient_id, order.reported_at || order.ordered_at);
+  order.items = db.prepare(
+    `SELECT i.*, t.code, t.category, t.bill_group, t.sample_type, t.discipline, t.sub_group, t.method,
+            t.result_kind, t.interpretation, t.low_note, t.high_note, t.ref_verified_at,
+            t.sort_order AS test_sort_order,
+            COALESCE(NULLIF(t.ref_text, ''), i.ref_range) AS ref_range,
+            ru.name AS result_by_name, vu.name AS verified_by_name
+       FROM lab_order_items i
+       LEFT JOIN lab_tests t ON t.id = i.test_id
+       LEFT JOIN users ru ON ru.id = i.result_by
+       LEFT JOIN users vu ON vu.id = i.verified_by
+      WHERE i.order_id = ?
+      ORDER BY COALESCE(i.parent_item_id, i.id), COALESCE(t.sort_order, i.sort_order, 0), i.id`
+  ).all(id);
+
+  const signer = (col) => db.prepare(
+    `SELECT u.name, u.role FROM lab_order_items i JOIN users u ON u.id = i.${col}
+      WHERE i.order_id = ? AND i.${col} IS NOT NULL
+      ORDER BY i.${col === 'verified_by' ? 'verified_at' : 'result_at'} DESC LIMIT 1`
+  ).get(id) || null;
+  order.performed_by = signer('result_by');
+  order.verified_by = signer('verified_by');
+  return order;
+}
+
+module.exports = { create, fromPaidInvoice, expandInto, refRangeText, assertReleased, reportData };

@@ -172,8 +172,11 @@
         { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || o.referral || '—') },
         { label: 'Reported', render: (o) => UI.esc(UI.dateTime(o.reported_at || o.ordered_at)) },
         {
-          label: '', render: (o) =>
-            `<button class="btn ghost sm" data-print="${o.id}">Print report</button>`
+          label: '', render: (o) => `<div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn ghost sm" data-print="${o.id}">Print report</button>
+            <button class="btn ghost sm" data-pdf="${o.id}">Print PDF</button>
+            <button class="btn teal sm" data-wa="${o.id}">WhatsApp</button>
+          </div>`
         },
       ], rows, {
         emptyText: term
@@ -188,12 +191,29 @@
        */
       if (!listHost._labPrintBound) {
         listHost._labPrintBound = true;
+        listHost._labRows = rows;
         listHost.addEventListener('click', (e) => {
           const b = e.target.closest('[data-print]');
-          if (!b) return;
-          e.stopPropagation();
-          APP.printLabReport(Number(b.dataset.print), UI.openPrintWindow());
+          if (b) {
+            e.stopPropagation();
+            APP.printLabReport(Number(b.dataset.print), UI.openPrintWindow());
+            return;
+          }
+          const pdfBtn = e.target.closest('[data-pdf]');
+          if (pdfBtn) {
+            e.stopPropagation();
+            openReportPdf(Number(pdfBtn.dataset.pdf));
+            return;
+          }
+          const waBtn = e.target.closest('[data-wa]');
+          if (waBtn) {
+            e.stopPropagation();
+            const row = (listHost._labRows || []).find((r) => r.id === Number(waBtn.dataset.wa));
+            if (row) deliverReport(row).catch((err) => UI.err(err.message));
+          }
         });
+      } else {
+        listHost._labRows = rows;
       }
       // The row itself still opens the order, for anyone wanting the detail.
       UI.bindRows(listHost, rows, (o) => openOrder(o.id));
@@ -990,8 +1010,12 @@
         <button class="btn ghost" data-act="requisition">Print the order</button>
         ${['result_entered', 'verified', 'reported'].includes(o.status)
           ? (o.released
-            ? '<button class="btn ghost" data-act="print">Print report</button>'
-            : '<button class="btn ghost" disabled title="Payment required at the cash counter before printing or handing over the report">Print report (unpaid)</button>')
+            ? `<button class="btn ghost" data-act="print">Print report</button>
+               <button class="btn teal" data-act="print-pdf">Print PDF</button>
+               <button class="btn teal" data-act="whatsapp">Send to WhatsApp</button>`
+            : `<button class="btn ghost" disabled title="Payment required at the cash counter before printing or handing over the report">Print report (unpaid)</button>
+               <button class="btn ghost" disabled title="Payment required at the cash counter before printing the report PDF">Print PDF (unpaid)</button>
+               <button class="btn ghost" disabled title="Payment required at the cash counter before sending the report">Send to WhatsApp (unpaid)</button>`)
           : ''}
         ${canEdit && (!o.status || o.status === 'ordered') ? '<button class="btn teal" data-act="collect">Collect sample</button>' : ''}
         ${canEdit && o.status === 'sample_collected' ? '<button class="btn teal" data-act="start">Start processing</button>' : ''}
@@ -1009,6 +1033,22 @@
             return 'keep';
           }
           return printReport(o);
+        }
+        if (act === 'print-pdf') {
+          if (!o.released) {
+            UI.warn('Payment is required at the cash counter before printing the report PDF.');
+            return 'keep';
+          }
+          openReportPdf(o.id);
+          return 'keep';
+        }
+        if (act === 'whatsapp') {
+          if (!o.released) {
+            UI.warn('Payment is required at the cash counter before sending the report on WhatsApp.');
+            return 'keep';
+          }
+          await deliverReport(o);
+          return 'keep';
         }
         if (act === 'requisition') { printRequisition(o); return 'keep'; }
         if (act === 'collect') {
@@ -1562,6 +1602,38 @@
     `;
 
     UI.printSheet(html, `Report ${o.order_no}`, win, { watermark: false, width: 900, height: 1150 });
+  }
+
+  function openReportPdf(orderId) {
+    const w = window.open(`/api/lab/orders/${orderId}/pdf`, '_blank');
+    if (!w) UI.err('Allow pop-ups to open the PDF report.');
+  }
+
+  async function ensureBillDelivery() {
+    if (window.BillDelivery && window.BillDelivery.supports && window.BillDelivery.supports('lab_report')) {
+      return window.BillDelivery;
+    }
+    await new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = `/js/bill-delivery.js?v=${Date.now()}`;
+      sc.onload = resolve;
+      sc.onerror = () => reject(new Error('Could not load WhatsApp delivery module.'));
+      document.head.appendChild(sc);
+    });
+    if (!window.BillDelivery) throw new Error('WhatsApp delivery module failed to initialise.');
+    return window.BillDelivery;
+  }
+
+  async function deliverReport(o) {
+    const bd = await ensureBillDelivery();
+    bd.open({
+      kind: 'lab_report',
+      id: o.id,
+      docNo: o.order_no,
+      patientName: o.patient_name || `${o.first_name || ''} ${o.last_name || ''}`.trim(),
+      suggested: o.whatsapp || o.phone,
+      print: () => openReportPdf(o.id),
+    });
   }
 
   /*

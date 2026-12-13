@@ -144,8 +144,43 @@ function isWindowClosed(err) {
  * The caption is what shows above the attachment in the chat. The filename is
  * what the patient sees when they save it, so it carries the bill number.
  */
-const sendDocumentViaMeta = (to, { link, filename, caption }) =>
-  postToMeta(to, { type: 'document', document: { link, filename, caption } });
+const sendDocumentViaMeta = async (to, { link, filename, caption, content }) => {
+  if (content) {
+    const mediaId = await uploadMediaViaMeta({ content, filename });
+    return postToMeta(to, { type: 'document', document: { id: mediaId, filename, caption } });
+  }
+  return postToMeta(to, { type: 'document', document: { link, filename, caption } });
+};
+
+/**
+ * Upload a document buffer (PDF) straight to Meta's Media API so Meta does
+ * not need to fetch a public URL (works even from localhost / private LAN).
+ */
+async function uploadMediaViaMeta({ content, filename, mimeType = 'application/pdf' }) {
+  const { token, phoneNumberId, apiVersion } = config.whatsapp;
+  if (!token || !phoneNumberId) {
+    throw new Error('WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID must be set for provider "meta".');
+  }
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', mimeType);
+  form.append('file', new Blob([buf], { type: mimeType }), filename || 'document.pdf');
+
+  const res = await fetch(`https://graph.facebook.com/${apiVersion}/${phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || !json.id) {
+    const err = new Error(json?.error?.message || `Meta media upload responded ${res.status}`);
+    err.code = json?.error?.code || null;
+    err.details = json?.error?.error_data?.details || null;
+    throw err;
+  }
+  return json.id;
+}
 
 /**
  * Send a document now.
@@ -156,12 +191,12 @@ const sendDocumentViaMeta = (to, { link, filename, caption }) =>
  * own last one — so the failure is recorded against the conversation and
  * handed back, not swallowed.
  */
-async function sendDocument(to, { link, filename, caption = '' } = {}) {
-  if (!to || !link) return null;
+async function sendDocument(to, { link, filename, caption = '', content = null } = {}) {
+  if (!to || (!link && !content)) return null;
   const payload = { link, filename };
   if (config.whatsapp.provider === 'meta') {
     try {
-      const id = await sendDocumentViaMeta(to, { link, filename, caption });
+      const id = await sendDocumentViaMeta(to, { link, filename, caption, content });
       return logMessage({
         waNumber: to, direction: 'out', body: caption, messageType: 'document',
         payload, providerMessageId: id, status: 'sent',
@@ -195,10 +230,15 @@ async function sendDocument(to, { link, filename, caption = '' } = {}) {
 const flatten = (v) => String(v === null || v === undefined ? '' : v)
   .replace(/\s+/g, ' ').trim();
 
-async function sendTemplateDocumentViaMeta(to, { name, language, link, filename, params = [] }) {
+async function sendTemplateDocumentViaMeta(to, { name, language, link, filename, params = [], content = null, mediaId = null }) {
+  let docParam = { link, filename };
+  const resolvedMediaId = mediaId || (content ? await uploadMediaViaMeta({ content, filename }) : null);
+  if (resolvedMediaId) {
+    docParam = { id: resolvedMediaId, filename };
+  }
   const components = [{
     type: 'header',
-    parameters: [{ type: 'document', document: { link, filename } }],
+    parameters: [{ type: 'document', document: docParam }],
   }];
   if (params.length) {
     components.push({
@@ -219,22 +259,36 @@ async function sendTemplateDocumentViaMeta(to, { name, language, link, filename,
  * name kept on the row: a clinic looking at a bill that did not arrive
  * needs to know which template was used and what was put in it.
  */
-async function sendDocumentTemplate(to, { name, language, link, filename, params = [], body = '' } = {}) {
-  if (!to || !link || !name) return null;
-  const payload = { link, filename, template: name, language: language || 'en', params };
+async function sendDocumentTemplate(to, { name, language, link, filename, params = [], body = '', content = null } = {}) {
+  if (!to || (!link && !content) || !name) return null;
+  const primaryLang = language || 'en';
+  const payload = { link, filename, template: name, language: primaryLang, params };
   if (config.whatsapp.provider === 'meta') {
+    const langs = [primaryLang, ...['en_US', 'en', 'en_GB', 'en_IN'].filter((l) => l !== primaryLang)];
+    let lastErr = null;
     try {
-      const id = await sendTemplateDocumentViaMeta(to, { name, language, link, filename, params });
-      return logMessage({
-        waNumber: to, direction: 'out', body, messageType: 'template',
-        payload, providerMessageId: id, status: 'sent',
-      });
-    } catch (err) {
-      return logMessage({
-        waNumber: to, direction: 'out', body, messageType: 'template',
-        payload, status: 'failed', error: metaError(err),
-      });
+      const mediaId = content ? await uploadMediaViaMeta({ content, filename }) : null;
+      for (const lang of langs) {
+        try {
+          const id = await sendTemplateDocumentViaMeta(to, { name, language: lang, link, filename, params, mediaId });
+          return logMessage({
+            waNumber: to, direction: 'out', body, messageType: 'template',
+            payload: { ...payload, language: lang }, providerMessageId: id, status: 'sent',
+          });
+        } catch (err) {
+          lastErr = err;
+          const isMissingTranslation = Number(err.code) === 132001
+            || /does not exist in the translation/i.test(String(err.message || ''));
+          if (!isMissingTranslation) break;
+        }
+      }
+    } catch (uploadErr) {
+      lastErr = uploadErr;
     }
+    return logMessage({
+      waNumber: to, direction: 'out', body, messageType: 'template',
+      payload, status: 'failed', error: metaError(lastErr),
+    });
   }
   return logMessage({
     waNumber: to, direction: 'out', body, messageType: 'template', payload, status: 'sent',
@@ -397,6 +451,17 @@ function recentNumbers(limit = 30) {
   ).all(limit);
 }
 
+function hasRecentInbound(waNumber, hours = 24) {
+  if (!waNumber) return false;
+  const since = new Date(Date.now() - hours * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
+  const row = db.prepare(
+    `SELECT 1 FROM whatsapp_messages
+      WHERE wa_number = ? AND direction = 'in' AND created_at >= ?
+      LIMIT 1`
+  ).get(waNumber, since);
+  return Boolean(row);
+}
+
 module.exports = {
-  send, sendInteractiveList, sendInteractiveButtons, sendDocument, sendDocumentTemplate, listTemplates, isWindowClosed, logMessage, dispatchPending, notify, conversation, recentNumbers,
+  send, sendInteractiveList, sendInteractiveButtons, sendDocument, sendDocumentTemplate, listTemplates, isWindowClosed, hasRecentInbound, logMessage, dispatchPending, notify, conversation, recentNumbers,
 };

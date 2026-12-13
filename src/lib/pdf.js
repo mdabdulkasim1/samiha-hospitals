@@ -145,11 +145,14 @@ const SIZES = {
  * flipped on the way into the content stream.
  */
 class Document {
-  constructor({ size = 'A5', margin = 28, landscape = false } = {}) {
+  constructor({ size = 'A5', margin = 28, marginTop = null, marginBottom = null, landscape = false } = {}) {
     const [w, h] = SIZES[size] || SIZES.A5;
     this.width = landscape ? h : w;
     this.height = landscape ? w : h;
     this.margin = margin;
+    this.marginTop = marginTop !== null ? marginTop : margin;
+    this.marginBottom = marginBottom !== null ? marginBottom : margin;
+    this.images = [];
     this.pages = [];
     this.newPage();
   }
@@ -157,16 +160,29 @@ class Document {
   newPage() {
     this.ops = [];
     this.pages.push(this.ops);
-    this.y = this.margin;
+    this.y = this.marginTop;
     this.page = this.pages.length;
     if (this.onPage) this.onPage(this);
+    return this;
+  }
+
+  /** Run a drawing callback against an existing page (e.g. to stamp page totals). */
+  onPageAt(pageIndex, fn) {
+    const prevOps = this.ops;
+    const prevPage = this.page;
+    this.ops = this.pages[pageIndex];
+    this.page = pageIndex + 1;
+    try { fn(this); } finally {
+      this.ops = prevOps;
+      this.page = prevPage;
+    }
     return this;
   }
 
   /** The width between the margins. */
   get inner() { return this.width - this.margin * 2; }
   get right() { return this.width - this.margin; }
-  get bottom() { return this.height - this.margin; }
+  get bottom() { return this.height - this.marginBottom; }
   /** What is left before the page runs out. */
   get room() { return this.bottom - this.y; }
 
@@ -190,11 +206,62 @@ class Document {
     if (align === 'right') left = x - w;
     else if (align === 'center') left = x + (width - w) / 2;
     const [r, g, b] = rgb(color);
-    this.ops.push(`BT /${font === 'bold' ? 'F2' : 'F1'} ${f(size)} Tf`
+    const fontKey = font === 'bold' ? 'F2' : (font === 'italic' ? 'F3' : 'F1');
+    this.ops.push(`BT /${fontKey} ${f(size)} Tf`
       + (letterSpacing ? ` ${f(letterSpacing)} Tc` : '')
       + ` ${f(r)} ${f(g)} ${f(b)} rg ${f(left)} ${f(this.height - y)} Td ${literal(s)} Tj`
       + (letterSpacing ? ' 0 Tc' : '') + ' ET');
     return w;
+  }
+
+  /**
+   * Register a JPEG buffer once so it can be stamped on any number of pages
+   * without repeating its bytes in the PDF.
+   */
+  registerJpeg(buffer) {
+    const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+      throw new Error('Invalid JPEG image buffer.');
+    }
+    let pos = 2;
+    let width = 0;
+    let height = 0;
+    let components = 3;
+    while (pos < buf.length) {
+      while (pos < buf.length && buf[pos] === 0xff) pos += 1;
+      if (pos >= buf.length) break;
+      const marker = buf[pos];
+      pos += 1;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (pos + 2 > buf.length) break;
+      const len = buf.readUInt16BE(pos);
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        height = buf.readUInt16BE(pos + 3);
+        width = buf.readUInt16BE(pos + 5);
+        components = buf[pos + 7];
+        break;
+      }
+      pos += len;
+    }
+    if (!width || !height) throw new Error('Could not read JPEG dimensions.');
+    const colorSpace = components === 1 ? 'DeviceGray' : (components === 4 ? 'DeviceCMYK' : 'DeviceRGB');
+    const img = {
+      name: `Im${this.images.length + 1}`,
+      buffer: buf,
+      width,
+      height,
+      colorSpace,
+      objId: null,
+    };
+    this.images.push(img);
+    return img;
+  }
+
+  /** Draw a registered JPEG image with top-left at (x, y) in top-down coords. */
+  image(img, x, y, w, h) {
+    if (!img || !img.name) return this;
+    this.ops.push(`q ${f(w)} 0 0 ${f(h)} ${f(x)} ${f(this.height - y - h)} cm /${img.name} Do Q`);
+    return this;
   }
 
   /** Text measured without drawing it — for deciding what fits. */
@@ -302,12 +369,22 @@ class Document {
     }
     const fontRegular = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
     const fontBold = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    const fontItalic = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>');
+    for (const img of this.images) {
+      const dataStr = img.buffer.toString('latin1');
+      img.objId = add(`<< /Type /XObject /Subtype /Image /Width ${img.width} /Height ${img.height} `
+        + `/ColorSpace /${img.colorSpace} /BitsPerComponent 8 /Filter /DCTDecode `
+        + `/Length ${img.buffer.length} >>\nstream\n${dataStr}\nendstream`);
+    }
+    const xobjDict = this.images.length
+      ? ` /XObject << ${this.images.map((im) => `/${im.name} ${im.objId} 0 R`).join(' ')} >>`
+      : '';
     const pagesId = objects.length + this.pages.length + 1;
 
     this.pages.forEach((_, i) => {
       pageIds[i] = add(`<< /Type /Page /Parent ${pagesId} 0 R `
         + `/MediaBox [0 0 ${f(this.width)} ${f(this.height)}] `
-        + `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R >> >> `
+        + `/Resources << /Font << /F1 ${fontRegular} 0 R /F2 ${fontBold} 0 R /F3 ${fontItalic} 0 R >>${xobjDict} >> `
         + `/Contents ${contentIds[i]} 0 R >>`);
     });
     const realPagesId = add(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] `
