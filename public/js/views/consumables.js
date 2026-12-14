@@ -147,16 +147,6 @@
           </div>` : ''}</div>` : ''}
 
         <div class="card"><div class="card-head"><h3>The store</h3>
-          <select id="cs-area" style="max-width:260px">
-            <option value="">Everywhere</option>
-            ${meta.areas.map((a) => `<option value="${UI.esc(a.code)}"${
-  state.area === a.code ? ' selected' : ''}>${UI.esc(a.label)} (${a.items})</option>`).join('')}
-          </select>
-          <select id="cs-filter" style="max-width:190px">
-            <option value="">Everything</option>
-            <option value="low"${state.filter === 'low' ? ' selected' : ''}>Running low</option>
-            <option value="out"${state.filter === 'out' ? ' selected' : ''}>Nothing left</option>
-          </select>
           <input type="search" id="cs-q" placeholder="Gauze, cannula, bin liner…"
             value="${UI.esc(state.q)}" style="max-width:220px">
           <button class="btn sm" id="cs-add">+ Add an item</button>
@@ -164,6 +154,22 @@
           <button class="btn ghost sm" id="cs-print">Print the list</button>
         </div>
         <div class="card-body tight" id="cs-list"></div></div>`;
+
+      const prependFilters = `
+        <div class="dt-filter-item">
+          <select id="cs-area" class="dt-filter" title="Filter by Area" aria-label="Filter by Area">
+            <option value="">Everywhere</option>
+            ${meta.areas.map((a) => `<option value="${UI.esc(a.code)}"${
+  state.area === a.code ? ' selected' : ''}>${UI.esc(a.label)} (${a.items})</option>`).join('')}
+          </select>
+        </div>
+        <div class="dt-filter-item">
+          <select id="cs-filter" class="dt-filter" title="Filter by Stock status" aria-label="Filter by Stock status">
+            <option value="">Everything</option>
+            <option value="low"${state.filter === 'low' ? ' selected' : ''}>Running low</option>
+            <option value="out"${state.filter === 'out' ? ' selected' : ''}>Nothing left</option>
+          </select>
+        </div>`;
 
       const host = body.querySelector('#cs-list');
       /*
@@ -196,7 +202,11 @@
             : (r.on_hand <= r.reorder_level ? UI.badge('Low', 'warn') : ''))) },
         { label: 'Last moved', render: (r) => (r.last_moved
           ? UI.esc(UI.dateShort(r.last_moved)) : '<span class="muted">—</span>') },
-      ], data.rows, { emptyText: 'Nothing matches that.' });
+      ], data.rows, {
+        emptyText: 'Nothing matches that.',
+        prependFilters,
+        keepBar: true,
+      });
       UI.bindRows(host, data.rows, (r) => openItem(r.id, draw));
 
       body.querySelector('#cs-area').addEventListener('change', (e) => {

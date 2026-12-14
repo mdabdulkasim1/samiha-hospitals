@@ -51,15 +51,6 @@
         <div id="a-tiles"></div>
         <div class="card"><div class="card-head"><h3>Asset register</h3>
           <input type="search" id="a-q" placeholder="Name, model, serial, supplier…" style="max-width:220px">
-          <select id="a-cat" style="max-width:190px"><option value="">Every category</option>
-            ${meta.categories.map((c) => `<option>${UI.esc(c)}</option>`).join('')}</select>
-          <select id="a-due" style="max-width:190px"><option value="">Any calibration state</option>
-            <option value="expired">Expired</option>
-            <option value="due_soon">Due within ${UI.esc(meta.soonDays)} days</option>
-            <option value="unset">No date entered yet</option>
-            <option value="ok">In date</option></select>
-          <select id="a-status" style="max-width:160px"><option value="">Any status</option>
-            ${meta.statuses.map((s) => `<option value="${UI.esc(s)}">${UI.esc(UI.titleise(s))}</option>`).join('')}</select>
           ${canKeep() ? '<button class="btn sm" id="a-add" style="margin-left:auto">' +
     '+ Add a machine or tool</button>' : ''}
         </div>
@@ -78,18 +69,49 @@
       const add = el.querySelector('#a-add');
       if (add) add.addEventListener('click', () => openAsset({}, () => APP.reload()));
 
+      let catVal = '';
+      let dueVal = '';
+      let statusVal = '';
+
+      const renderFilters = () => `
+        <div class="dt-filter-item">
+          <select id="a-cat" class="dt-filter" title="Filter by Category" aria-label="Filter by Category">
+            <option value="">Every category</option>
+            ${meta.categories.map((c) => `<option value="${UI.esc(c)}"${catVal === c ? ' selected' : ''}>${UI.esc(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="dt-filter-item">
+          <select id="a-due" class="dt-filter" title="Filter by Calibration" aria-label="Filter by Calibration">
+            <option value="">Any calibration state</option>
+            <option value="expired"${dueVal === 'expired' ? ' selected' : ''}>Expired</option>
+            <option value="due_soon"${dueVal === 'due_soon' ? ' selected' : ''}>Due within ${UI.esc(meta.soonDays)} days</option>
+            <option value="unset"${dueVal === 'unset' ? ' selected' : ''}>No date entered yet</option>
+            <option value="ok"${dueVal === 'ok' ? ' selected' : ''}>In date</option>
+          </select>
+        </div>
+        <div class="dt-filter-item">
+          <select id="a-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+            <option value="">Any status</option>
+            ${meta.statuses.map((s) => `<option value="${UI.esc(s)}"${statusVal === s ? ' selected' : ''}>${UI.esc(UI.titleise(s))}</option>`).join('')}
+          </select>
+        </div>`;
+
       const load = async () => {
         const data = await API.get('/api/assets' + API.qs({
           q: el.querySelector('#a-q').value.trim(),
-          category: el.querySelector('#a-cat').value,
-          due: el.querySelector('#a-due').value,
-          status: el.querySelector('#a-status').value,
+          category: catVal,
+          due: dueVal,
+          status: statusVal,
           limit: 500,
         }));
         el.querySelector('#a-tiles').innerHTML = tiles(data.summary);
         const host = el.querySelector('#a-list');
-        host.innerHTML = UI.table(columns(), data.rows,
-          { emptyText: 'Nothing on the register for this filter.', exportName: 'assets-register' });
+        host.innerHTML = UI.table(columns(), data.rows, {
+          emptyText: 'Nothing on the register for this filter.',
+          exportName: 'assets-register',
+          prependFilters: renderFilters(),
+          keepBar: true,
+        });
         UI.bindRows(host, data.rows, (a) => APP.navigate('assets', { id: a.id }));
         host._assetRows = data.rows;
         if (!host._assetBound) {
@@ -138,22 +160,25 @@
         printBtn.onclick = () => CountSheet.assets(data.rows, {
           filters: {
             Filter: el.querySelector('#a-q').value.trim(),
-            Category: el.querySelector('#a-cat').value,
-            Calibration: el.querySelector('#a-due').value
-              ? UI.titleise(el.querySelector('#a-due').value.replace('_', ' ')) : '',
-            Status: el.querySelector('#a-status').value
-              ? UI.titleise(el.querySelector('#a-status').value) : '',
+            Category: catVal,
+            Calibration: dueVal
+              ? UI.titleise(dueVal.replace('_', ' ')) : '',
+            Status: statusVal
+              ? UI.titleise(statusVal) : '',
           },
         });
         // Clicking an alert tile filters the list to what it counted.
         el.querySelectorAll('[data-filter]').forEach((t) => t.addEventListener('click', () => {
-          el.querySelector('#a-due').value = t.dataset.filter;
+          dueVal = t.dataset.filter;
           load();
         }));
       };
 
-      ['#a-cat', '#a-due', '#a-status'].forEach((s) =>
-        el.querySelector(s).addEventListener('change', load));
+      el.querySelector('#a-list').addEventListener('change', (e) => {
+        if (e.target.id === 'a-cat') { catVal = e.target.value; load(); }
+        else if (e.target.id === 'a-due') { dueVal = e.target.value; load(); }
+        else if (e.target.id === 'a-status') { statusVal = e.target.value; load(); }
+      });
 
       /*
        * A scanner is a keyboard that types very fast and presses Enter, so
@@ -220,11 +245,11 @@
     { label: 'Asset code', render: (a) => (a.asset_code
       ? `<code class="a-code">${UI.esc(a.asset_code)}</code>`
       : '<span class="muted small">not labelled yet</span>') },
-    { label: 'Category', render: (a) => UI.esc(a.category || '—') },
+    { label: 'Category', filterable: false, render: (a) => UI.esc(a.category || '—') },
     { label: 'Where', render: (a) => UI.esc(a.location || a.department_name || '—') +
       (a.serial_no ? `<div class="muted small">SN ${UI.esc(a.serial_no)}</div>` : '') },
     { label: 'Qty', num: true, render: (a) => UI.num(a.quantity) },
-    { label: 'Status', render: (a) => UI.badge(UI.titleise(a.status),
+    { label: 'Status', filterable: false, render: (a) => UI.badge(UI.titleise(a.status),
       a.status === 'in_use' ? 'ok' : a.status === 'under_repair' ? 'warn' : '') },
     { label: 'Calibration', render: dueCell },
     ...(canCode() ? [{ label: '', render: (a) => (a.asset_code

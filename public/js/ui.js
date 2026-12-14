@@ -536,12 +536,39 @@
       });
       document.addEventListener('change', (e) => {
         const sel = e.target.closest('.dt-wrap .dt-size');
-        if (!sel) return;
-        const wrap = sel.closest('.dt-wrap');
+        if (sel) {
+          const wrap = sel.closest('.dt-wrap');
+          const st = UI._tables.get(wrap?.id);
+          if (!st) return;
+          st.pageSize = Number(sel.value) || 0;
+          st.page = 1;
+          UI._dtRefresh(wrap, st);
+          prune();
+          return;
+        }
+        const flt = e.target.closest('.dt-wrap .dt-filter[data-filter-key]');
+        if (flt) {
+          const wrap = flt.closest('.dt-wrap');
+          const st = UI._tables.get(wrap?.id);
+          if (!st) return;
+          const key = flt.dataset.filterKey;
+          if (!st.filters) st.filters = {};
+          if (flt.value === '') delete st.filters[key];
+          else st.filters[key] = flt.value;
+          st.page = 1;
+          UI._dtRefresh(wrap, st);
+          prune();
+        }
+      });
+      document.addEventListener('click', (e) => {
+        const clr = e.target.closest('.dt-wrap .dt-filter-clear');
+        if (!clr) return;
+        const wrap = clr.closest('.dt-wrap');
         const st = UI._tables.get(wrap?.id);
         if (!st) return;
-        st.pageSize = Number(sel.value) || 0;
+        st.filters = {};
         st.page = 1;
+        wrap.querySelectorAll('.dt-filter[data-filter-key]').forEach((s) => { s.value = ''; });
         UI._dtRefresh(wrap, st);
         prune();
       });
@@ -576,6 +603,192 @@
       }
       return { empty: false, num: 0, str: s, isNum: false };
     },
+    _dtFilterAllLabel(label) {
+      const lbl = String(label || '').trim();
+      const low = lbl.toLowerCase();
+      if (low === 'status') return 'All Statuses';
+      if (low === 'diagnosis') return 'All Diagnoses';
+      if (low === 'by') return 'All Staff';
+      if (/\bby$/i.test(low)) return `All ${lbl}`;
+      if (low === 'payment') return 'All Payments';
+      if (/[/&]/.test(lbl)) return `All (${lbl})`;
+      if (low.endsWith('s')) return `All ${lbl}`;
+      if (/[bcdfghjklmnpqrstvwxz]y$/i.test(lbl)) return `All ${lbl.slice(0, -1)}ies`;
+      return `All ${lbl}s`;
+    },
+    _dtRowPayState(r) {
+      if (!r || typeof r !== 'object') return '';
+      if (r.voided_at) return 'Voided';
+      if (r.status) {
+        const st = String(r.status).toLowerCase();
+        if (st === 'part_paid' || st === 'partially_paid' || st === 'partial') return 'Partial';
+        if (st === 'void' || st === 'voided') return 'Voided';
+        if (st === 'paid' || st === 'unpaid') return UI.titleise(st);
+      }
+      if (r.sale_type === 'prescription' && (r.paid_amount == null || Number(r.paid_amount) === 0)) {
+        return 'On visit bill';
+      }
+      const hasPaid = r.paid !== undefined || r.paid_amount !== undefined;
+      const hasBal = r.balance !== undefined || r.outstanding !== undefined;
+      const hasTot = r.net !== undefined || r.total !== undefined || r.total_amount !== undefined || r.amount !== undefined;
+      if (!hasPaid && !hasBal) return '';
+      const tot = Number(r.net ?? r.total ?? r.total_amount ?? r.amount ?? 0);
+      const pd = Number(r.paid ?? r.paid_amount ?? 0);
+      const bal = hasBal ? Number(r.balance ?? r.outstanding ?? 0) : (tot - pd);
+      if (tot <= 0 && pd <= 0 && bal <= 0) return '';
+      if (bal <= 0.01) return 'Paid';
+      if (pd > 0.01) return 'Partial';
+      return 'Unpaid';
+    },
+    _dtBuildFilters(st) {
+      if (st.opts.filterable === false || st.opts.searchable === false || !st.rows || st.rows.length < 2) {
+        return [];
+      }
+      const HIGH_PRIORITY = new Set([
+        'doctor', 'consultant', 'doctor / staff', 'doctor / dept', 'ordered by', 'referred by',
+        'status', 'stage', 'state', 'payment', 'paid', 'mode', 'department', 'dept', 'role',
+        'type', 'kind', 'category', 'bill group', 'branch', 'ward', 'ward / bed', 'insurer',
+        'insurer / tpa', 'supplier', 'source', 'came via', 'booked via', 'flag', 'flags',
+        'active', 'signed', 'decision', 'result', 'direction', 'band', 'schedule', 'mfr', 'form',
+        'movement', 'action', 'entity', 'area', 'service', 'by', 'entered by', 'collected by',
+        'billed by', 'administered by', 'given by', 'counselor', 'done by', 'taken by',
+        'sub-group', 'route', 'template', 'day', 'manufacturer',
+      ]);
+      const STRICT_ENTITY = new Set([
+        'doctor', 'consultant', 'doctor / staff', 'doctor / dept', 'ordered by', 'referred by',
+        'status', 'stage', 'state', 'payment', 'mode', 'department', 'dept', 'role', 'active',
+        'signed', 'decision', 'result', 'direction', 'band', 'branch', 'flag', 'flags',
+      ]);
+      const DOCTOR_COLS = new Set([
+        'doctor', 'consultant', 'doctor / staff', 'doctor / dept', 'ordered by', 'referred by',
+      ]);
+
+      for (let i = 0; i < st.rows.length; i++) UI._dtPrepareRow(st, i);
+
+      const candidates = [];
+      let hasDoctorFilter = false;
+      let hasPayStatusFilter = false;
+
+      for (let ci = 0; ci < st.columns.length; ci += 1) {
+        const col = st.columns[ci];
+        if (col.filterable === false || col.action === true) continue;
+        const lbl = col.label != null ? String(col.label).trim() : '';
+        if (!lbl) continue;
+        const low = lbl.toLowerCase();
+        const explicit = col.filterable === true || typeof col.filterValue === 'function';
+        if (!explicit && !HIGH_PRIORITY.has(low)) continue;
+        // Skip numeric/money Paid column here — handled below by semantic Paid/Unpaid filter.
+        if (low === 'paid' && col.num && !explicit) continue;
+
+        const isDocCol = DOCTOR_COLS.has(low);
+        const vals = st.rows.map((r, ri) => {
+          if (typeof col.filterValue === 'function') return String(col.filterValue(r, ri) ?? '').trim();
+          if (isDocCol && r && (r.doctor_name || r.doctor_code)) {
+            return String(r.doctor_name || r.doctor_code).trim();
+          }
+          const txt = st.cache[ri].texts[ci];
+          return txt === '—' || txt === '-' ? '' : txt;
+        });
+
+        const counts = new Map();
+        for (const v of vals) {
+          if (!v) continue;
+          counts.set(v, (counts.get(v) || 0) + 1);
+        }
+        if (counts.size < 2 || counts.size > 40) continue;
+        // Skip ID/visit-number/reference code columns that aren't true categories (e.g. Source = OP261200001).
+        if (!explicit) {
+          let codeLike = 0;
+          for (const k of counts.keys()) {
+            if (/\d{5,}/.test(k)) codeLike += 1;
+          }
+          if (codeLike * 2 >= counts.size) continue;
+        }
+        // Skip 1-to-1 unique directory/summary columns (e.g. a doctor summary table with 1 row per doctor).
+        if (!explicit && isDocCol && st.rows.length >= 4 && counts.size === st.rows.length) {
+          continue;
+        }
+        if (!explicit && !STRICT_ENTITY.has(low) && st.rows.length > 5 && counts.size >= st.rows.length * 0.75) {
+          continue;
+        }
+
+        if (isDocCol) hasDoctorFilter = true;
+        if (low === 'status' || low === 'payment' || low === 'state') {
+          const lowerOpts = [...counts.keys()].map((k) => k.toLowerCase());
+          if (lowerOpts.some((x) => x === 'paid' || x === 'unpaid' || x === 'partial')) {
+            hasPayStatusFilter = true;
+          }
+        }
+
+        const options = [...counts.entries()]
+          .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
+          .map(([value, count]) => ({ value, count }));
+
+        let priority = 50;
+        if (isDocCol) priority = 10;
+        else if (low === 'status' || low === 'stage' || low === 'state') priority = 15;
+        else if (low === 'payment' || low === 'mode' || low === 'direction') priority = 20;
+        else if (low === 'department' || low === 'type' || low === 'kind' || low === 'category') priority = 30;
+        if (explicit) priority = 5;
+
+        candidates.push({
+          key: `col:${ci}`,
+          label: low === 'by' ? 'Staff' : lbl,
+          allLabel: UI._dtFilterAllLabel(lbl),
+          priority,
+          options,
+          getValue: (r, ri) => vals[ri],
+        });
+      }
+
+      // Synthetic Doctor filter if rows carry doctor_name / doctor_code without a Doctor column.
+      if (!hasDoctorFilter) {
+        const vals = st.rows.map((r) => (r && (r.doctor_name || r.doctor_code)) ? String(r.doctor_name || r.doctor_code).trim() : '');
+        const counts = new Map();
+        for (const v of vals) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+        if (counts.size >= 2 && counts.size <= 35 && !(st.rows.length >= 4 && counts.size === st.rows.length)) {
+          candidates.push({
+            key: 'syn:doctor',
+            label: 'Doctor',
+            allLabel: 'All Doctors',
+            priority: 12,
+            options: [...counts.entries()]
+              .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }))
+              .map(([value, count]) => ({ value, count })),
+            getValue: (_r, ri) => vals[ri],
+          });
+        }
+      }
+
+      // Synthetic Paid / Unpaid filter when rows represent bills/invoices/expenses/purchases.
+      const hasCustomStatus = Boolean(st.opts.prependFilters && /id="(?:i-status|ex-status)"|Filter by Status/i.test(String(st.opts.prependFilters)));
+      if (!hasPayStatusFilter && !hasCustomStatus) {
+        const vals = st.rows.map((r) => UI._dtRowPayState(r));
+        const counts = new Map();
+        for (const v of vals) if (v) counts.set(v, (counts.get(v) || 0) + 1);
+        if (counts.size >= 2) {
+          const order = ['Paid', 'Unpaid', 'Partial', 'On visit bill', 'Voided'];
+          const options = [...counts.entries()]
+            .sort((a, b) => {
+              const ia = order.indexOf(a[0]);
+              const ib = order.indexOf(b[0]);
+              return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+            })
+            .map(([value, count]) => ({ value, count }));
+          candidates.push({
+            key: 'syn:payment',
+            label: 'Payment',
+            allLabel: 'All Payments (Paid/Unpaid)',
+            priority: 18,
+            options,
+            getValue: (_r, ri) => vals[ri],
+          });
+        }
+      }
+
+      candidates.sort((a, b) => a.priority - b.priority);
+      return candidates.slice(0, 5);
+    },
     _dtPrepareRow(st, i) {
       if (st.cache[i]) return st.cache[i];
       const r = st.rows[i];
@@ -599,10 +812,21 @@
     _dtFilteredIndices(st) {
       const q = (st.query || '').trim().toLowerCase();
       const terms = q ? q.split(/\s+/).filter(Boolean) : [];
+      const activeFilters = Object.entries(st.filters || {}).filter(([, val]) => val !== '' && val != null);
+      const filterDefs = st.filterDefs || [];
       const out = [];
       for (let i = 0; i < st.rows.length; i++) {
         const row = UI._dtPrepareRow(st, i);
-        if (!terms.length || terms.every((t) => row.search.includes(t))) out.push(i);
+        if (terms.length && !terms.every((t) => row.search.includes(t))) continue;
+        if (activeFilters.length) {
+          let ok = true;
+          for (const [fKey, fVal] of activeFilters) {
+            const def = filterDefs.find((d) => d.key === fKey);
+            if (def && def.getValue(st.rows[i], i) !== fVal) { ok = false; break; }
+          }
+          if (!ok) continue;
+        }
+        out.push(i);
       }
       if (st.sortIdx >= 0 && st.columns[st.sortIdx]) {
         const c = st.sortIdx;
@@ -629,7 +853,15 @@
     _dtRenderBody(st, indices) {
       const { columns, opts } = st;
       if (!indices.length) {
-        return `<tr class="dt-empty-row"><td colspan="${columns.length}">No matching rows for "${esc(st.query.trim())}".</td></tr>`;
+        if (!st.rows.length) {
+          return `<tr class="dt-empty-row"><td colspan="${columns.length}">${esc(opts.emptyText || 'Nothing to show yet.')}</td></tr>`;
+        }
+        const hasQ = Boolean((st.query || '').trim());
+        const hasF = Object.values(st.filters || {}).some((v) => v !== '' && v != null);
+        const msg = hasQ
+          ? `No matching rows for "${esc(st.query.trim())}".`
+          : (hasF ? 'No rows match the selected filters.' : 'No matching rows.');
+        return `<tr class="dt-empty-row"><td colspan="${columns.length}">${msg}</td></tr>`;
       }
       const clickable = opts.onRow || st.rowBound ? 'clickable' : '';
       return indices.map((origIdx) => {
@@ -677,8 +909,14 @@
     _dtRefresh(wrap, st) {
       if (st.opts.stateKey) {
         UI._dtStates.set(st.opts.stateKey, {
-          sortIdx: st.sortIdx, sortDir: st.sortDir, query: st.query, page: st.page, pageSize: st.pageSize,
+          sortIdx: st.sortIdx, sortDir: st.sortDir, query: st.query,
+          filters: { ...(st.filters || {}) }, page: st.page, pageSize: st.pageSize,
         });
+      }
+      const clrBtn = wrap.querySelector('.dt-filter-clear');
+      if (clrBtn) {
+        const hasActive = Object.values(st.filters || {}).some((v) => v !== '' && v != null);
+        clrBtn.style.display = hasActive ? '' : 'none';
       }
       const { matched, slice, start, end, totalPages } = UI._dtPageSlice(st);
       const theadTr = wrap.querySelector('thead tr');
@@ -743,7 +981,8 @@
     },
     table(columns, rows, opts = {}) {
       const { emptyText = 'Nothing to show yet.' } = opts;
-      if (!rows || !rows.length) return UI.empty(emptyText);
+      rows = rows || [];
+      if (!rows.length && !opts.keepBar && !opts.prependFilters) return UI.empty(emptyText);
       UI._dtBindDoc();
       const id = opts.id || `dt_${++UI._dtSeq}`;
       const colMeta = columns.map((c) => {
@@ -774,11 +1013,21 @@
         colMeta,
         cache: new Array(rows.length),
         query: saved?.query ?? '',
+        filters: saved?.filters ? { ...saved.filters } : {},
+        filterDefs: [],
         sortIdx: saved?.sortIdx ?? -1,
         sortDir: saved?.sortDir ?? 'asc',
         page: saved?.page ?? 1,
         pageSize: saved?.pageSize ?? defaultSize,
       };
+      st.filterDefs = UI._dtBuildFilters(st);
+      // Drop any saved filter value that no longer exists in the refreshed dataset.
+      for (const k of Object.keys(st.filters)) {
+        const def = st.filterDefs.find((d) => d.key === k);
+        if (!def || !def.options.some((o) => o.value === st.filters[k])) {
+          delete st.filters[k];
+        }
+      }
       UI._tables.set(id, st);
       const { matched, slice, start, end, totalPages } = UI._dtPageSlice(st);
       const head = columns.map((c, ci) => {
@@ -795,10 +1044,27 @@
       const showSearch = opts.searchable !== false;
       const showExport = opts.exportable !== false;
       const showPaginate = opts.paginate !== false;
-      const showBar = showSearch || showExport || showPaginate || opts.actions;
+      const hasFilters = st.filterDefs.length > 0 || Boolean(opts.prependFilters);
+      const showBar = showSearch || showExport || showPaginate || opts.actions || hasFilters;
+      const hasActiveFilters = Object.values(st.filters).some((v) => v !== '' && v != null);
+      const filterBar = hasFilters
+        ? `<div class="dt-filters">`
+          + (opts.prependFilters || '')
+          + st.filterDefs.map((f) => {
+              const cur = st.filters[f.key] ?? '';
+              return `<div class="dt-filter-item">`
+                + `<select class="dt-filter" data-filter-key="${esc(f.key)}" title="Filter by ${esc(f.label)}" aria-label="Filter by ${esc(f.label)}">`
+                + `<option value="">${esc(f.allLabel)}</option>`
+                + f.options.map((o) => `<option value="${esc(o.value)}"${cur === o.value ? ' selected' : ''}>${esc(o.value)} (${o.count})</option>`).join('')
+                + `</select></div>`;
+            }).join('')
+          + (st.filterDefs.length ? `<button type="button" class="btn ghost sm dt-filter-clear" style="${hasActiveFilters ? '' : 'display:none'}">Clear filters</button>` : '')
+          + `</div>`
+        : '';
       return `<div class="dt-wrap" id="${id}" data-dt="${id}">`
         + (showBar ? `<div class="dt-bar">`
           + (showSearch ? `<div class="dt-search-wrap"><input type="search" class="dt-search" placeholder="${esc(opts.searchPlaceholder || 'Search…')}" value="${esc(st.query)}" aria-label="Search table"></div>` : '<div></div>')
+          + filterBar
           + `<div class="dt-controls">`
             + (opts.actions ? `<div class="dt-actions">${opts.actions}</div>` : '')
             + (showPaginate ? `<select class="dt-size" aria-label="Rows per page">${sizeOptions}</select>` : '')
@@ -1178,6 +1444,7 @@
         const isEmpty = !opt || opt.value === '';
         textEl.textContent = label || 'Select…';
         textEl.classList.toggle('is-placeholder', isEmpty);
+        wrap.classList.toggle('is-filtered', sel.classList.contains('dt-filter') && !isEmpty);
         btn.disabled = sel.disabled;
         wrap.classList.toggle('is-disabled', sel.disabled);
         wrap.classList.toggle('ss-compact', Boolean(sel.closest('td, .dt-controls, .rx-slot-row')));

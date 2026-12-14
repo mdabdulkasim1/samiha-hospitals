@@ -63,17 +63,25 @@
         <div class="card">
           <div class="card-head">
             <h3>Homecare schedule &amp; requests</h3>
-            <input type="date" id="hc-date" value="${UI.esc(initDate)}" style="max-width:160px" title="Filter by scheduled date (clear for all dates)">
-            <select id="hc-status" style="max-width:165px">
-              <option value="">All statuses</option>
-              ${metaCache.statuses.map((s) => `<option value="${UI.esc(s)}">${UI.esc(UI.titleise(s))}</option>`).join('')}
-            </select>
-            <input type="search" id="hc-q" placeholder="Ref, patient, phone, address…" style="max-width:240px">
-            <button type="button" class="btn ghost sm" id="hc-clear">All dates</button>
             ${canEdit ? '<button type="button" class="btn sm" id="hc-add" style="margin-left:auto">+ Book Homecare</button>' : ''}
           </div>
           <div class="card-body tight" id="hc-list">${UI.loading()}</div>
         </div>`;
+
+      let dateVal = initDate;
+      let statusVal = '';
+
+      const renderFilters = () => `
+        <div class="dt-filter-item dt-filter-date">
+          <input type="date" id="hc-date" class="dt-filter-input" value="${UI.esc(dateVal)}" title="Filter by scheduled date (clear for all dates)" aria-label="Scheduled date">
+        </div>
+        <div class="dt-filter-item">
+          <select id="hc-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+            <option value="">All statuses</option>
+            ${metaCache.statuses.map((s) => `<option value="${UI.esc(s)}"${statusVal === s ? ' selected' : ''}>${UI.esc(UI.titleise(s))}</option>`).join('')}
+          </select>
+        </div>
+        ${dateVal ? '<button type="button" class="btn ghost sm dt-filter-clear" id="hc-clear">All dates</button>' : ''}`;
 
       const typeLabel = (val) => {
         const found = metaCache.serviceTypes.find((t) => t.value === val);
@@ -130,9 +138,8 @@
 
       const load = async () => {
         const data = await API.get('/api/homecare' + API.qs({
-          date: el.querySelector('#hc-date').value,
-          status: el.querySelector('#hc-status').value,
-          q: el.querySelector('#hc-q').value.trim(),
+          date: dateVal,
+          status: statusVal,
         }));
 
         const s = data.summary || {};
@@ -160,7 +167,7 @@
               : '<span style="color:var(--warn)">Unassigned</span>'}</div>` },
           { label: 'Address', render: (r) => `<div style="max-width:220px;white-space:normal">${UI.esc(r.address)}`
             + (r.landmark ? `<div class="muted small">${UI.esc(r.landmark)}</div>` : '') + '</div>' },
-          { label: 'Status', render: (r) => UI.badge(UI.titleise(r.status), STATUS_TONE[r.status] || '') },
+          { label: 'Status', filterable: false, render: (r) => UI.badge(UI.titleise(r.status), STATUS_TONE[r.status] || '') },
           ...(APP.seesPrices() ? [{
             label: 'Bill',
             render: (r) => r.invoice_id
@@ -175,7 +182,13 @@
               ${r.status === 'scheduled' && canEdit ? `<button type="button" class="btn teal sm" data-quick-status="${r.id}" data-next="dispatched">Dispatch</button>` : ''}
             </div>`,
           },
-        ], data.rows, { emptyText: 'No homecare requests match this filter.', exportName: 'homecare-visits' });
+        ], data.rows, {
+          emptyText: 'No homecare requests match this filter.',
+          exportName: 'homecare-visits',
+          searchPlaceholder: 'Ref, patient, phone, address…',
+          prependFilters: renderFilters(),
+          keepBar: true,
+        });
 
         host._hcRows = data.rows;
         if (!host._hcBound) {
@@ -212,18 +225,17 @@
         await load();
       };
 
-      el.querySelector('#hc-date').addEventListener('change', load);
-      el.querySelector('#hc-status').addEventListener('change', load);
-      let timer;
-      el.querySelector('#hc-q').addEventListener('input', () => {
-        clearTimeout(timer);
-        timer = setTimeout(load, 220);
+      const listHost = el.querySelector('#hc-list');
+      listHost.addEventListener('change', (e) => {
+        if (e.target.id === 'hc-date') { dateVal = e.target.value; load(); }
+        else if (e.target.id === 'hc-status') { statusVal = e.target.value; load(); }
       });
-      el.querySelector('#hc-clear').addEventListener('click', () => {
-        el.querySelector('#hc-date').value = '';
-        el.querySelector('#hc-status').value = '';
-        el.querySelector('#hc-q').value = '';
-        load();
+      listHost.addEventListener('click', (e) => {
+        if (e.target.id === 'hc-clear') {
+          dateVal = '';
+          statusVal = '';
+          load();
+        }
       });
       if (el.querySelector('#hc-add')) {
         el.querySelector('#hc-add').addEventListener('click', () => openBookingModal(null, reloadAll));

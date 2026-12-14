@@ -181,30 +181,56 @@
         },
 
         invoices() {
-          body.innerHTML = `
-            <div class="search-row"><select id="i-status">
-              <option value="">All statuses</option>
-              ${['unpaid','partial','paid','written_off','cancelled'].map((s) =>
-                `<option value="${s}"${params.status === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
-            </select></div>
-            <div class="card"><div class="card-body tight" id="i-list"></div></div>`;
-          body.querySelector('#i-status').addEventListener('change', (e) =>
-            APP.navigate('billing', { status: e.target.value }));
+          body.innerHTML = `<div class="card"><div class="card-body tight" id="i-list"></div></div>`;
           const host = body.querySelector('#i-list');
-          host.innerHTML = UI.table([
-            { label: 'Invoice', render: (i) => `<code>${UI.esc(i.invoice_no)}</code>` },
-            { label: 'Patient', render: (i) => `<b>${UI.esc(i.patient_name)}</b><div class="muted small">${UI.esc(i.uhid)}</div>` },
-            { label: 'Source', render: (i) => UI.esc(i.visit_no || i.ip_no || UI.titleise(i.kind)) },
-            { label: 'Date', render: (i) => UI.esc(UI.date(i.created_at)) },
-            { label: 'Gross', num: true, render: (i) => UI.money(i.gross) },
-            { label: 'Concession', num: true, render: (i) =>
-              UI.money(i.discount + (i.bill_discount || 0) + i.sliding_discount + i.assistance_covered) },
-            { label: 'Net', num: true, render: (i) => `<b>${UI.money(i.net)}</b>` },
-            { label: 'Balance', num: true, render: (i) => i.balance > 0
-              ? `<b style="color:var(--danger)">${UI.money(i.balance)}</b>` : UI.money(0) },
-            { label: 'Status', render: (i) => UI.statusBadge(i.status) },
-          ], invoices.rows, { emptyText: 'No invoices yet.' });
-          UI.bindRows(host, invoices.rows, (i) => APP.navigate('billing', { invoiceId: i.id }));
+          let statusVal = params.status || '';
+          let firstLoad = true;
+
+          const renderFilters = () => `
+            <div class="dt-filter-item">
+              <select id="i-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+                <option value="">All statuses</option>
+                ${['unpaid', 'partial', 'paid', 'written_off', 'cancelled'].map((s) =>
+                  `<option value="${s}"${statusVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+              </select>
+            </div>`;
+
+          const drawInvoices = async () => {
+            let listData;
+            if (firstLoad) {
+              firstLoad = false;
+              listData = invoices;
+            } else {
+              host.innerHTML = UI.loading();
+              listData = await API.get('/api/billing/invoices' + API.qs({ status: statusVal, limit: 500 }));
+            }
+            host.innerHTML = UI.table([
+              { label: 'Invoice', render: (i) => `<code>${UI.esc(i.invoice_no)}</code>` },
+              { label: 'Patient', render: (i) => `<b>${UI.esc(i.patient_name)}</b><div class="muted small">${UI.esc(i.uhid)}</div>` },
+              { label: 'Source', render: (i) => UI.esc(i.visit_no || i.ip_no || UI.titleise(i.kind)) },
+              { label: 'Date', render: (i) => UI.esc(UI.date(i.created_at)) },
+              { label: 'Gross', num: true, render: (i) => UI.money(i.gross) },
+              { label: 'Concession', num: true, render: (i) =>
+                UI.money(i.discount + (i.bill_discount || 0) + i.sliding_discount + i.assistance_covered) },
+              { label: 'Net', num: true, render: (i) => `<b>${UI.money(i.net)}</b>` },
+              { label: 'Balance', num: true, render: (i) => i.balance > 0
+                ? `<b style="color:var(--danger)">${UI.money(i.balance)}</b>` : UI.money(0) },
+              { label: 'Status', filterable: false, render: (i) => UI.statusBadge(i.status) },
+            ], listData.rows, {
+              emptyText: 'No invoices yet.',
+              prependFilters: renderFilters(),
+              keepBar: true,
+            });
+            UI.bindRows(host, listData.rows, (i) => APP.navigate('billing', { invoiceId: i.id }));
+          };
+
+          host.addEventListener('change', (e) => {
+            if (e.target.id === 'i-status') {
+              statusVal = e.target.value;
+              drawInvoices();
+            }
+          });
+          drawInvoices();
         },
         plans() {
           body.innerHTML = `<div class="card"><div class="card-head"><h3>Active payment-plan agreements</h3></div>
@@ -227,7 +253,13 @@
         el.querySelectorAll('#b-tabs button').forEach((x) => x.classList.toggle('active', x === b));
         tabs[b.dataset.tab]();
       }));
-      tabs.today();
+      if (params.status) {
+        const invBtn = el.querySelector('#b-tabs [data-tab="invoices"]');
+        el.querySelectorAll('#b-tabs button').forEach((x) => x.classList.toggle('active', x === invBtn));
+        tabs.invoices();
+      } else {
+        tabs.today();
+      }
     },
   });
 

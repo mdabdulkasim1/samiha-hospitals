@@ -25,31 +25,38 @@
             <div class="foot">Call these back</div></div>
         </div>
 
-        <div class="search-row">
-          <select id="f-status">
-            <option value="">All statuses</option>
-            ${['new','contacted','converted','closed','lost'].map((s) =>
-              `<option value="${s}"${params.status === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
-          </select>
-          <select id="f-source">
-            <option value="">All sources</option>
-            ${['whatsapp','walk_in','phone','web','referral','camp'].map((s) =>
-              `<option value="${s}"${params.source === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
-          </select>
-        </div>
         <div class="card"><div class="card-body tight" id="elist">${UI.loading()}</div></div>`;
 
+      const host = el.querySelector('#elist');
+      let statusVal = params.status || '';
+      let sourceVal = params.source || '';
+
+      const renderFilters = () => `
+        <div class="dt-filter-item">
+          <select id="f-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+            <option value="">All statuses</option>
+            ${['new', 'contacted', 'converted', 'closed', 'lost'].map((s) =>
+              `<option value="${s}"${statusVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="dt-filter-item">
+          <select id="f-source" class="dt-filter" title="Filter by Source" aria-label="Filter by Source">
+            <option value="">All sources</option>
+            ${['whatsapp', 'walk_in', 'phone', 'web', 'referral', 'camp'].map((s) =>
+              `<option value="${s}"${sourceVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+          </select>
+        </div>`;
+
       const load = async () => {
-        const host = el.querySelector('#elist');
         host.innerHTML = UI.loading();
         const res = await API.get('/api/enquiries' + API.qs({
-          status: el.querySelector('#f-status').value,
-          source: el.querySelector('#f-source').value,
+          status: statusVal,
+          source: sourceVal,
           limit: 500,
         }));
         host.innerHTML = UI.table([
           { label: 'Ref', render: (e) => `<code>${UI.esc(e.ref_no)}</code>` },
-          { label: 'Source', render: (e) => UI.badge(UI.titleise(e.source), e.source === 'whatsapp' ? 'wa' : 'info') },
+          { label: 'Source', filterable: false, render: (e) => UI.badge(UI.titleise(e.source), e.source === 'whatsapp' ? 'wa' : 'info') },
           { label: 'Name', render: (e) => `<b>${UI.esc(e.name)}</b>` +
             (e.uhid ? `<div class="muted small">${UI.esc(e.uhid)}</div>` : '') },
           { label: 'Patient', render: (e) => e.patient_stage === 'enquiry'
@@ -57,15 +64,27 @@
             : e.patient_stage === 'registered' ? UI.badge('Registered', 'ok') : '—' },
           { label: 'Phone', render: (e) => UI.esc(e.phone || '—') },
           { label: 'Subject', render: (e) => UI.esc(e.subject || e.notes || '—') },
-          { label: 'Status', render: (e) => UI.statusBadge(e.status) },
+          { label: 'Status', filterable: false, render: (e) => UI.statusBadge(e.status) },
           { label: 'Appointment', render: (e) => e.appt_no ? UI.badge(e.appt_no, 'ok') : '—' },
           { label: 'Logged', render: (e) => UI.esc(UI.ago(e.created_at)) },
-        ], res.rows, { emptyText: 'No enquiries match this filter.' });
+        ], res.rows, {
+          emptyText: 'No enquiries match this filter.',
+          prependFilters: renderFilters(),
+          keepBar: true,
+        });
         UI.bindRows(host, res.rows, openDetail);
       };
 
-      el.querySelector('#f-status').addEventListener('change', load);
-      el.querySelector('#f-source').addEventListener('change', load);
+      host.addEventListener('change', (e) => {
+        if (e.target.id === 'f-status') {
+          statusVal = e.target.value;
+          load();
+        } else if (e.target.id === 'f-source') {
+          sourceVal = e.target.value;
+          load();
+        }
+      });
+
       await load();
     },
   });

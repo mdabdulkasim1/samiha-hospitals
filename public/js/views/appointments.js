@@ -21,25 +21,32 @@
           <button type="button" class="active" id="tab-dayview">📅 Day Schedule</button>
           <button type="button" id="tab-upcoming">◷ Upcoming Appointment List</button>
         </div>
-        <div class="search-row">
-          <input type="date" id="a-date" value="${UI.esc(date)}">
-          <select id="a-status">
-            <option value="">All statuses</option>
-            ${['booked','confirmed','checked_in','completed','cancelled','no_show'].map((s) =>
-              `<option value="${s}">${UI.titleise(s)}</option>`).join('')}
-          </select>
-        </div>
         <div class="card"><div class="card-body tight" id="alist">${UI.loading()}</div></div>
         <div id="lab-bookings"></div>`;
 
       el.querySelector('#tab-upcoming').addEventListener('click', () => APP.navigate('upcoming-appointments'));
 
+      const host = el.querySelector('#alist');
+      let dateVal = date;
+      let statusVal = '';
+
+      const renderFilters = () => `
+        <div class="dt-filter-item dt-filter-date">
+          <input type="date" id="a-date" class="dt-filter-input" value="${UI.esc(dateVal)}" title="Appointment date" aria-label="Appointment date">
+        </div>
+        <div class="dt-filter-item">
+          <select id="a-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+            <option value="">All statuses</option>
+            ${['booked', 'confirmed', 'checked_in', 'completed', 'cancelled', 'no_show'].map((s) =>
+              `<option value="${s}"${statusVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+          </select>
+        </div>`;
+
       const load = async () => {
-        const host = el.querySelector('#alist');
         host.innerHTML = UI.loading();
         const res = await API.get('/api/appointments' + API.qs({
-          date: el.querySelector('#a-date').value,
-          status: el.querySelector('#a-status').value,
+          date: dateVal,
+          status: statusVal,
         }));
         host.innerHTML = UI.table([
           { label: 'Time', render: (a) => a.has_time === 0 ? '<span class="muted">Anytime</span>' : `<b>${UI.esc(UI.time(a.scheduled_at))}</b>` },
@@ -49,16 +56,27 @@
             `<div class="muted small">${UI.esc(a.uhid || 'Not registered')} · ${UI.esc(a.patient_phone || a.guest_phone || '')}</div>` },
           { label: 'Doctor', render: (a) => `${UI.esc(a.doctor_name || '—')}<div class="muted small">${UI.esc(a.department_name || '')}</div>` },
           { label: 'Source', render: (a) => UI.badge(UI.titleise(a.source), a.source === 'whatsapp' ? 'wa' : 'info') },
-          { label: 'Status', render: (a) => UI.statusBadge(a.status) },
+          { label: 'Status', filterable: false, render: (a) => UI.statusBadge(a.status) },
           { label: 'Reason', render: (a) => UI.esc(a.reason || '—') },
-        ], res.rows, { emptyText: 'No appointments for this day.' });
+        ], res.rows, {
+          emptyText: 'No appointments for this day.',
+          prependFilters: renderFilters(),
+          keepBar: true,
+        });
         UI.bindRows(host, res.rows, openAppointment);
         await drawLabBookings(el.querySelector('#lab-bookings'));
-        APP.setSubtitle(`${res.rows.length} appointment(s) on ${UI.date(el.querySelector('#a-date').value)}`);
+        APP.setSubtitle(`${res.rows.length} appointment(s) on ${UI.date(dateVal)}`);
       };
 
-      el.querySelector('#a-date').addEventListener('change', load);
-      el.querySelector('#a-status').addEventListener('change', load);
+      host.addEventListener('change', (e) => {
+        if (e.target.id === 'a-date') {
+          dateVal = e.target.value;
+          load();
+        } else if (e.target.id === 'a-status') {
+          statusVal = e.target.value;
+          load();
+        }
+      });
       await load();
     },
   });

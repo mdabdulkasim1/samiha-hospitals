@@ -33,20 +33,14 @@
           ${APP.can(['lab']) ? '<button data-tab="reports">Reports</button>' : ''}
         </div>
         <div id="l-body">
-          <div class="search-row">
-            <select id="l-status">
-              <option value="">All statuses</option>
-              ${['ordered', 'sample_collected', 'in_process', 'result_entered', 'reported', 'cancelled'].map((s) =>
-            `<option value="${s}"${params.status === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
-            </select>
-          </div>
-
           <div class="card"><div class="card-body tight" id="lo-list"></div></div>
           <div id="lo-held"></div>
         </div>`;
 
       const body = el.querySelector('#l-body');
       const ordersHtml = body.innerHTML;
+      let statusVal = params.status || '';
+      let ordersRes = res;
 
       /*
        * The bench's list is what has been paid for. What has not appears
@@ -55,10 +49,18 @@
        * ready — without being able to start it before the counter has been
        * paid. Clicking one says where it is, rather than doing nothing.
        */
-      const waiting = res.rows.filter((o) => !o.released);
-      const work = res.rows.filter((o) => o.released);
+      const renderOrdersFilters = () => `
+        <div class="dt-filter-item">
+          <select id="l-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
+            <option value="">All statuses</option>
+            ${['ordered', 'sample_collected', 'in_process', 'result_entered', 'reported', 'cancelled'].map((s) =>
+              `<option value="${s}"${statusVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+          </select>
+        </div>`;
 
       const drawOrders = (into) => {
+        const waiting = ordersRes.rows.filter((o) => !o.released);
+        const work = ordersRes.rows.filter((o) => o.released);
         into.innerHTML = UI.table([
           {
             label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` +
@@ -73,10 +75,14 @@
               : (o.doctor_name ? UI.esc(o.doctor_name)
                 : `<span class="muted">${UI.esc(o.referral || '—')}</span>`)
           },
-          { label: 'Status', render: (o) => UI.statusBadge(o.status || 'ordered') },
+          { label: 'Status', filterable: false, render: (o) => UI.statusBadge(o.status || 'ordered') },
           { label: 'Ordered', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
           ...(APP.seesPrices() ? [{ label: 'Amount', num: true, render: (o) => UI.money(o.total_price) }] : []),
-        ], work, { emptyText: 'Nothing paid for is waiting to be run.' });
+        ], work, {
+          emptyText: 'Nothing paid for is waiting to be run.',
+          prependFilters: renderOrdersFilters(),
+          keepBar: true,
+        });
         UI.bindRows(into, work, (o) => openOrder(o.id));
 
         const heldHost = body.querySelector('#lo-held');
@@ -108,9 +114,15 @@
 
       const showOrders = () => {
         body.innerHTML = ordersHtml;
-        body.querySelector('#l-status').addEventListener('change', (e) =>
-          APP.navigate('lab', { status: e.target.value }));
-        drawOrders(body.querySelector('#lo-list'));
+        const listHost = body.querySelector('#lo-list');
+        listHost.addEventListener('change', async (e) => {
+          if (e.target.id !== 'l-status') return;
+          statusVal = e.target.value;
+          listHost.innerHTML = UI.loading();
+          ordersRes = await API.get('/api/lab/orders' + API.qs({ status: statusVal, visitId: params.visitId }));
+          drawOrders(listHost);
+        });
+        drawOrders(listHost);
       };
 
       el.querySelectorAll('#l-tabs button').forEach((b) => b.addEventListener('click', () => {
