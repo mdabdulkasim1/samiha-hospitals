@@ -125,6 +125,7 @@ function buildPharmacySale(id) {
 
   const items = db.prepare(
     `SELECT i.*, dr.generic_name, dr.form, dr.strength, dr.manufacturer, dr.schedule_type,
+            dr.pack_size, dr.units_per_pack,
             COALESCE(dr.mfr, b.mfr, '') AS mfr,
             COALESCE(i.hsn, dr.hsn, '3004') AS hsn_code
        FROM pharmacy_sale_items i
@@ -137,6 +138,11 @@ function buildPharmacySale(id) {
     if (!it.taxable) {
       const g = pharmacy.gstOnLine({ mrp: it.mrp, qty: it.qty, taxPct: it.tax_pct });
       Object.assign(it, { taxable: g.taxable, cgst: g.cgst, sgst: g.sgst });
+    }
+    if (!it.unit && it.form) {
+      const meta = pharmacy.drugUnitMeta(it);
+      if (meta.units_per_pack > 1) it.unit = meta.unit_label;
+      else if (meta.is_ml) it.unit = 'ml';
     }
     it.tax = pharmacy.round2(it.cgst + it.sgst);
   }

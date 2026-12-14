@@ -434,6 +434,7 @@ function migrate() {
   // per line because the GST on that line is charged on the discounted value,
   // and the invoice has to be able to show its working.
   ensureColumn('pharmacy_sale_items', 'discount', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('pharmacy_sale_items', 'unit', 'TEXT');
 
   /*
    * The patient's Aadhaar. Kept apart from the generic photo-ID fields because

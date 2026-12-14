@@ -581,6 +581,7 @@ CREATE TABLE IF NOT EXISTS pharmacy_sale_items (
   batch_no     TEXT,
   expiry_date  TEXT,
   qty          REAL NOT NULL,
+  unit         TEXT,
   mrp          REAL NOT NULL,
   tax_pct      REAL NOT NULL DEFAULT 0,
   amount       REAL NOT NULL

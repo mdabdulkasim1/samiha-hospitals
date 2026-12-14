@@ -1054,6 +1054,7 @@ CREATE TABLE `pharmacy_sale_items` (
   `batch_no` VARCHAR(255) NULL,
   `expiry_date` DATE NULL,
   `qty` DOUBLE NULL,
+  `unit` VARCHAR(50) NULL,
   `mrp` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   `tax_pct` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
   `amount` DECIMAL(12, 2) NOT NULL DEFAULT 0.00,

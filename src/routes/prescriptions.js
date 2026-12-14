@@ -63,6 +63,7 @@ const PER_DAY = { OD: 1, BD: 2, TDS: 3, QID: 4, HS: 1, SOS: 1, STAT: 1 };
  */
 const UNIT_BY_FORM = {
   tablet: 'tablet', capsule: 'capsule', syrup: 'ml', suspension: 'ml', solution: 'ml',
+  infusion: 'ml', iv_fluid: 'ml', wash: 'ml', liquid: 'ml', respule: 'ml',
   drops: 'drop', injection: 'dose', ointment: 'application', cream: 'application',
   gel: 'application', sachet: 'sachet', inhaler: 'puff', spray: 'spray',
   lotion: 'application', suppository: 'suppository',
@@ -185,6 +186,7 @@ function buildItem(it) {
   const { slots, perDay, frequency } = doseSchedule(it);
   const days = int(it.durationDays, 0);
   const unit = str(it.doseUnit)
+    || (drug && pharmacy.isMlDrug(drug) ? 'ml' : null)
     || (drug && UNIT_BY_FORM[String(drug.form || '').toLowerCase()])
     || 'dose';
   const qty = it.quantity !== undefined && it.quantity !== ''

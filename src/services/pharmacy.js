@@ -5,6 +5,76 @@ const { conflict, badRequest } = require('../lib/http');
 const config = require('../config');
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const round6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
+
+const ML_FORMS = new Set([
+  'injection', 'syrup', 'solution', 'suspension', 'infusion', 'iv_fluid',
+  'drops', 'lotion', 'wash', 'liquid', 'shampoo', 'respule',
+]);
+
+/**
+ * Whether a medicine is measured/dispensed by liquid volume (ml).
+ * Multi-dose vials/bottles/infusions/syrups with ml pack sizes or volumes > 1 ml
+ * can be billed by the ml (e.g. 15 ml out of a 100 ml bottle).
+ */
+function isMlDrug(drug) {
+  if (!drug) return false;
+  const f = String(drug.form || '').toLowerCase().trim();
+  if (f === 'tablet' || f === 'capsule') return false;
+  const ps = String(drug.pack_size || '').toUpperCase().trim();
+  const st = String(drug.strength || '').toUpperCase().trim();
+  const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+
+  if (ML_FORMS.has(f)) {
+    if (upp > 1 && !/AMP/i.test(ps) && !/\d+\s*S$/i.test(ps)) return true;
+    if (/\b\d+(?:\.\d+)?\s*M{1,2}L\b/i.test(ps) && !/[*xX]|AMP/i.test(ps)) return true;
+    if (!/\/|MG|MCG|GM|IU|%/i.test(st) && /^\d+(?:\.\d+)?\s*M{1,2}L$/i.test(st)) return true;
+    return false;
+  }
+  return upp > 1 && /\b\d+(?:\.\d+)?\s*M{1,2}L\b/i.test(ps) && !/[*xX]|AMP/i.test(ps);
+}
+
+/**
+ * Pack and dispensable sub-unit labels for a medicine.
+ * Tablets/capsules count in tablets per strip; liquid/ml medicines count in ml per bottle/vial.
+ */
+function drugUnitMeta(drug) {
+  const upp = Math.max(1, Number(drug && drug.units_per_pack) || 1);
+  const f = String((drug && drug.form) || '').toLowerCase().trim();
+  if (f === 'tablet' || f === 'capsule') {
+    const isCap = f === 'capsule';
+    return {
+      units_per_pack: upp,
+      is_ml: false,
+      pack_label: 'strip',
+      pack_label_plural: 'strips',
+      unit_label: isCap ? 'capsule' : 'tablet',
+      unit_short: isCap ? 'cap' : 'tab',
+      unit_label_plural: isCap ? 'capsules' : 'tablets',
+    };
+  }
+  if (isMlDrug(drug)) {
+    const isVial = f === 'injection';
+    return {
+      units_per_pack: upp,
+      is_ml: true,
+      pack_label: isVial ? 'vial' : 'bottle',
+      pack_label_plural: isVial ? 'vials' : 'bottles',
+      unit_label: 'ml',
+      unit_short: 'ml',
+      unit_label_plural: 'ml',
+    };
+  }
+  return {
+    units_per_pack: upp,
+    is_ml: false,
+    pack_label: 'pack',
+    pack_label_plural: 'packs',
+    unit_label: 'unit',
+    unit_short: 'unit',
+    unit_label_plural: 'units',
+  };
+}
 
 /**
  * GST on a medicine line.
@@ -194,15 +264,16 @@ function receiveStock({ drugId, batchNo, expiryDate, qty, mrp, purchasePrice, su
 function allocate(drugId, qty) {
   const batches = availableBatches(drugId);
   const drug = db.prepare('SELECT name FROM drugs WHERE id = ?').get(drugId);
-  let remaining = qty;
+  let remaining = round6(qty);
   const picks = [];
   for (const b of batches) {
-    if (remaining <= 0) break;
-    const take = Math.min(remaining, b.qty_available);
+    if (remaining <= 1e-6) break;
+    const take = round6(Math.min(remaining, Number(b.qty_available) || 0));
+    if (take <= 0) continue;
     picks.push({ batch: b, qty: take });
-    remaining -= take;
+    remaining = round6(remaining - take);
   }
-  if (remaining > 0) {
+  if (remaining > 1e-4) {
     throw conflict(
       `Insufficient stock for ${drug ? drug.name : 'drug #' + drugId}: short by ${round2(remaining)} unit(s).`
     );
@@ -211,9 +282,12 @@ function allocate(drugId, qty) {
 }
 
 function consume(batchId, qty) {
+  const q = round6(qty);
   const res = db.prepare(
-    'UPDATE drug_batches SET qty_available = qty_available - ? WHERE id = ? AND qty_available >= ?'
-  ).run(qty, batchId, qty);
+    `UPDATE drug_batches
+        SET qty_available = CASE WHEN qty_available - ? < 0.000001 THEN 0 ELSE ROUND(qty_available - ?, 6) END
+      WHERE id = ? AND qty_available + 0.000001 >= ?`
+  ).run(q, q, batchId, q);
   if (res.changes === 0) throw conflict('Stock changed while dispensing — please retry.');
 }
 
@@ -313,35 +387,52 @@ function assertPositive(qty, label) {
 }
 
 /**
- * Determine the number of individual tablets/capsules/units in a strip or pack.
- * For tablets/capsules, standard Indian packs are e.g. 10S, 15S, 10x6, 14S, etc.
- * Liquids, ointments, injections, etc. are single units (1).
+ * Determine the number of individual tablets/capsules/ml in a strip, bottle, or pack.
+ * For tablets/capsules, standard packs are e.g. 10S, 15S, 10x6, 14S.
+ * For liquid/ml medicines (injection, syrup, solution, infusion, drops, etc.),
+ * pack sizes like 100ML or 30ML resolve to their volume in ml (100, 30) so partial
+ * ml doses (e.g. 15 ml out of 100 ml) can be billed accurately.
  */
-function parseUnitsPerPack(form, packSize) {
+function parseUnitsPerPack(form, packSize, strength = '') {
   const f = String(form || '').toLowerCase().trim();
   const ps = String(packSize || '').toUpperCase().trim();
-  if (f !== 'tablet' && f !== 'capsule') {
-    return 1;
+  const st = String(strength || '').toUpperCase().trim();
+
+  if (f === 'tablet' || f === 'capsule') {
+    const mSingle = ps.match(/^(\d+)\s*S$/);
+    if (mSingle) return Math.max(1, parseInt(mSingle[1], 10));
+
+    const mBox = ps.match(/(\d+)\s*[*xX]\s*(\d+)/);
+    if (mBox) {
+      const n1 = parseInt(mBox[1], 10);
+      const n2 = parseInt(mBox[2], 10);
+      if (n2 > 0 && n2 <= 25) return n2;
+      if (n1 > 0 && n1 <= 25) return n1;
+    }
+
+    const mStrip = ps.match(/(?:STRIP|PACK|BOX)?\s*(?:OF\s*)?(\d+)/i);
+    if (mStrip) return Math.max(1, parseInt(mStrip[1], 10));
+
+    return 10;
   }
-  const mSingle = ps.match(/^(\d+)\s*S$/);
-  if (mSingle) return Math.max(1, parseInt(mSingle[1], 10));
 
-  const mBox = ps.match(/(\d+)\s*[*xX]\s*(\d+)/);
-  if (mBox) {
-    const n1 = parseInt(mBox[1], 10);
-    const n2 = parseInt(mBox[2], 10);
-    if (n2 > 0 && n2 <= 25) return n2;
-    if (n1 > 0 && n1 <= 25) return n1;
+  if (ML_FORMS.has(f)) {
+    if (!/[*xX]|AMP/.test(ps)) {
+      const mPackMl = ps.match(/\b(\d+(?:\.\d+)?)\s*M{1,2}L\b/);
+      if (mPackMl) return Math.max(1, Math.round(parseFloat(mPackMl[1])));
+    }
+    if (!/\/|MG|MCG|GM|IU|%/.test(st)) {
+      const mStrMl = st.match(/^(\d+(?:\.\d+)?)\s*M{1,2}L$/);
+      if (mStrMl && parseFloat(mStrMl[1]) >= 1) return Math.round(parseFloat(mStrMl[1]));
+    }
   }
 
-  const mStrip = ps.match(/(?:STRIP|PACK|BOX)?\s*(?:OF\s*)?(\d+)/i);
-  if (mStrip) return Math.max(1, parseInt(mStrip[1], 10));
-
-  return 10;
+  return 1;
 }
 
 module.exports = {
-  round2, availableBatches, stockOnHand, writeLedger, receiveStock,
+  round2, round6, ML_FORMS, isMlDrug, drugUnitMeta,
+  availableBatches, stockOnHand, writeLedger, receiveStock,
   allocate, consume, lowStock, expiringSoon, safetyCheck, assertPositive,
   gstOnLine, gstSummary, apportion, amountInWords, parseUnitsPerPack,
 };

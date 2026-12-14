@@ -17,6 +17,85 @@ const upi = require('../services/upi');
 const router = express.Router();
 const rxRoles = requireRole('pharmacy', 'pharmacy_sales', 'doctor', 'nurse', 'reception', 'cashier');
 
+function unitRate(stripPrice, upp) {
+  if (!(stripPrice > 0)) return 0;
+  if (upp <= 1) return pharmacy.round2(stripPrice);
+  const u = pharmacy.round2(stripPrice / upp);
+  return u > 0 ? u : 0.01;
+}
+
+function isWholePackUnit(unitStr) {
+  return ['strip', 'pack', 'bottle', 'vial', 'box', 'ampoule']
+    .includes(String(unitStr || '').toLowerCase().trim());
+}
+
+/**
+ * Allocate stock across FEFO batches for one requested sale/dispense line.
+ * Supports both whole-pack units ('strip', 'bottle', 'vial', 'pack') and
+ * dispensable base units ('ml', 'tablet', 'capsule', 'unit').
+ */
+function allocateSaleLines(items) {
+  const lines = [];
+  for (const it of items) {
+    const drugId = int(it.drugId);
+    const rawQty = num(it.qty);
+    pharmacy.assertPositive(rawQty, `Quantity for medicine #${drugId}`);
+    const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
+    if (!drug) throw notFound(`Medicine #${drugId} not found`);
+
+    const meta = pharmacy.drugUnitMeta(drug);
+    const upp = meta.units_per_pack;
+    const wholePack = upp > 1 && isWholePackUnit(it.unit);
+    const packQtyNeeded = wholePack ? rawQty : (upp > 1 ? pharmacy.round6(rawQty / upp) : rawQty);
+    const dispensedUnits = wholePack ? pharmacy.round2(rawQty * upp) : rawQty;
+
+    for (const pick of pharmacy.allocate(drugId, packQtyNeeded)) {
+      const stripPrice = pick.batch.mrp || drug.mrp;
+      if (!(stripPrice > 0)) {
+        throw conflict(`${drug.name} has no rate set. Put the MRP printed on the pack `
+          + 'against its batch in the stock register before selling it.');
+      }
+      const billQty = wholePack
+        ? pharmacy.round6(pick.qty)
+        : (upp > 1 ? Math.round(pick.qty * upp * 100) / 100 : pharmacy.round2(pick.qty));
+      const billMrp = wholePack
+        ? pharmacy.round2(stripPrice)
+        : unitRate(stripPrice, upp);
+      const billedUnit = wholePack
+        ? meta.pack_label
+        : (meta.is_ml ? 'ml' : meta.unit_label);
+
+      lines.push({
+        drugId,
+        drug,
+        meta,
+        upp,
+        pick,
+        wholePack,
+        unitPrice: billMrp,
+        stripPrice,
+        billQty,
+        billedUnit,
+        dispensedUnits,
+        prescriptionId: int(it.prescriptionId) || null,
+        listTotal: pharmacy.round2(billMrp * billQty),
+      });
+    }
+  }
+  return lines;
+}
+
+function ledgerSaleNotes(prefix, billNo, l) {
+  if (l.billedUnit === l.meta.pack_label) {
+    return `${prefix} ${billNo} — ${l.billQty} ${l.meta.pack_label}(s)`;
+  }
+  if (l.upp > 1) {
+    const unitText = l.meta.unit_label === 'ml' ? 'ml' : `${l.meta.unit_label}(s)`;
+    return `${prefix} ${billNo} — ${l.billQty} ${unitText} (${pharmacy.round6(l.pick.qty)} ${l.meta.pack_label})`;
+  }
+  return `${prefix} ${billNo} — ${l.billQty} ${l.billedUnit}(s)`;
+}
+
 // -------------------------------------------------------------- drug master
 router.get('/drugs', rxRoles, wrap((req, res) => {
   const q = str(req.query.q, '');
@@ -60,18 +139,25 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
    */
   const prices = seesPrices(req.user);
   for (const r of rows) {
-    const upp = Math.max(1, Number(r.units_per_pack) || 1);
+    const meta = pharmacy.drugUnitMeta(r);
+    const upp = meta.units_per_pack;
     r.units_per_pack = upp;
+    r.is_ml = meta.is_ml;
+    r.pack_label = meta.pack_label;
+    r.pack_label_plural = meta.pack_label_plural;
+    r.unit_label = meta.unit_label;
+    r.unit_short = meta.unit_short;
+    r.unit_label_plural = meta.unit_label_plural;
     r.strip_mrp = prices ? r.mrp : null;
     r.strip_purchase_price = prices ? r.purchase_price : null;
-    r.unit_mrp = prices && r.mrp != null ? pharmacy.round2(r.mrp / upp) : null;
-    r.unit_cost = prices && r.purchase_price != null ? pharmacy.round2(r.purchase_price / upp) : null;
+    r.unit_mrp = prices && r.mrp != null ? unitRate(r.mrp, upp) : null;
+    r.unit_cost = prices && r.purchase_price != null ? unitRate(r.purchase_price, upp) : null;
     r.on_hand_strips = r.on_hand;
     r.on_hand_units = pharmacy.round2(r.on_hand * upp);
 
     r.batches = batchesOf.all(r.id).map((b) => {
       const bStripMrp = prices ? (b.mrp != null ? b.mrp : r.mrp) : null;
-      const bUnitMrp = bStripMrp != null ? pharmacy.round2(bStripMrp / upp) : null;
+      const bUnitMrp = bStripMrp != null ? unitRate(bStripMrp, upp) : null;
       return {
         id: b.id, batchNo: b.batch_no, qty: b.qty_available,
         qtyUnits: pharmacy.round2(b.qty_available * upp),
@@ -79,7 +165,7 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
         stripMrp: bStripMrp,
         mrp: bUnitMrp, // Unit MRP for sales/dispensing calculation
         unitMrp: bUnitMrp,
-        unitCost: prices && b.purchase_price != null ? pharmacy.round2(b.purchase_price / upp) : null,
+        unitCost: prices && b.purchase_price != null ? unitRate(b.purchase_price, upp) : null,
       };
     });
     r.sale_mrp = prices ? (r.batches.length ? r.batches[0].mrp : r.unit_mrp) : null;
@@ -90,7 +176,7 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
 
 router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
   required(req.body, ['code', 'name']);
-  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form, req.body.packSize);
+  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form, req.body.packSize, req.body.strength);
   const combo = str(req.body.combo, '');
   const genericName = str(req.body.genericName, '') || combo;
   const info = db.prepare(
@@ -100,7 +186,7 @@ router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
   ).run(str(req.body.code).toUpperCase(), str(req.body.name), genericName, combo, str(req.body.form),
         str(req.body.strength), str(req.body.mfr), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
         num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType),
-        str(req.body.packSize), upp);
+        str(req.body.packSize), Math.max(1, upp));
   audit.log(req, 'create', 'drug', info.lastInsertRowid);
   res.status(201).json(db.prepare('SELECT * FROM drugs WHERE id = ?').get(info.lastInsertRowid));
 }));
@@ -110,7 +196,10 @@ router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
   const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(id);
   if (!drug) throw notFound('Drug not found');
 
-  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form || drug.form, req.body.packSize || drug.pack_size);
+  const nextForm = req.body.form !== undefined ? str(req.body.form, drug.form) : drug.form;
+  const nextPackSize = req.body.packSize !== undefined ? str(req.body.packSize, '') : drug.pack_size;
+  const nextStrength = req.body.strength !== undefined ? str(req.body.strength, '') : drug.strength;
+  const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(nextForm, nextPackSize, nextStrength);
   const combo = req.body.combo !== undefined ? str(req.body.combo, '') : (drug.combo || '');
   let genericName = req.body.genericName !== undefined ? str(req.body.genericName, '') : (drug.generic_name || '');
   if (!genericName && combo) genericName = combo;
@@ -297,19 +386,19 @@ router.post('/prescriptions/:sheetId/decline', requireRole('pharmacy', 'pharmacy
  * it — so a till that quotes the master rate quotes a figure the bill will not
  * match. Oldest expiry first, which is the order the sale will take them in.
  */
-function rxLines(column, id) {
+function rxLines(column, id, prices = true) {
   // Named, not interpolated: the two ways in are a visit and a sheet, and a
   // column name is not something a request gets to choose.
   const SQL = {
-    visit_id: `SELECT rx.*, d.name AS master_name, d.form, d.strength, d.mrp, d.tax_pct,
-                      d.schedule_type,
+    visit_id: `SELECT rx.*, d.name AS master_name, d.form, d.strength, d.mrp, d.purchase_price,
+                      d.tax_pct, d.schedule_type, d.pack_size, d.units_per_pack,
                       COALESCE((SELECT SUM(b.qty_available) FROM drug_batches b
                                  WHERE b.drug_id = rx.drug_id
                                    AND date(b.expiry_date) >= date('now')), 0) AS on_hand
                  FROM prescriptions rx LEFT JOIN drugs d ON d.id = rx.drug_id
                 WHERE rx.visit_id = ? ORDER BY rx.id`,
-    sheet_id: `SELECT rx.*, d.name AS master_name, d.form, d.strength, d.mrp, d.tax_pct,
-                      d.schedule_type,
+    sheet_id: `SELECT rx.*, d.name AS master_name, d.form, d.strength, d.mrp, d.purchase_price,
+                      d.tax_pct, d.schedule_type, d.pack_size, d.units_per_pack,
                       COALESCE((SELECT SUM(b.qty_available) FROM drug_batches b
                                  WHERE b.drug_id = rx.drug_id
                                    AND date(b.expiry_date) >= date('now')), 0) AS on_hand
@@ -324,7 +413,39 @@ function rxLines(column, id) {
       WHERE drug_id = ? AND qty_available > 0 AND date(expiry_date) >= date('now')
       ORDER BY date(expiry_date), id`
   );
-  for (const r of rows) r.batches = r.drug_id ? batches.all(r.drug_id) : [];
+  for (const r of rows) {
+    const meta = pharmacy.drugUnitMeta(r);
+    const upp = meta.units_per_pack;
+    r.units_per_pack = upp;
+    r.is_ml = meta.is_ml;
+    r.pack_label = meta.pack_label;
+    r.pack_label_plural = meta.pack_label_plural;
+    r.unit_label = meta.unit_label;
+    r.unit_short = meta.unit_short;
+    r.unit_label_plural = meta.unit_label_plural;
+    r.strip_mrp = prices ? r.mrp : null;
+    r.unit_mrp = prices && r.mrp != null ? unitRate(r.mrp, upp) : null;
+    r.on_hand_strips = r.on_hand;
+    r.on_hand_units = pharmacy.round2(r.on_hand * upp);
+
+    r.batches = r.drug_id ? batches.all(r.drug_id).map((b) => {
+      const bStripMrp = prices ? (b.mrp != null ? b.mrp : r.mrp) : null;
+      const bUnitMrp = bStripMrp != null ? unitRate(bStripMrp, upp) : null;
+      return {
+        id: b.id,
+        batch_no: b.batch_no,
+        batchNo: b.batch_no,
+        expiry_date: b.expiry_date,
+        expiry: b.expiry_date,
+        qty: b.qty,
+        qtyUnits: pharmacy.round2(b.qty * upp),
+        stripMrp: bStripMrp,
+        unitMrp: bUnitMrp,
+        mrp: bUnitMrp,
+      };
+    }) : [];
+    if (!prices) { r.mrp = null; r.purchase_price = null; }
+  }
   return rows;
 }
 
@@ -341,7 +462,7 @@ router.get('/sheet/:sheetId', rxRoles, wrap((req, res) => {
   ).get(sheetId);
   if (!sheet) throw notFound('Prescription not found');
 
-  const rows = rxLines('sheet_id', sheetId);
+  const rows = rxLines('sheet_id', sheetId, seesPrices(req.user));
 
   res.json({
     visit: {
@@ -355,7 +476,7 @@ router.get('/sheet/:sheetId', rxRoles, wrap((req, res) => {
 
 router.get('/prescriptions/:visitId', rxRoles, wrap((req, res) => {
   const visitId = int(req.params.visitId);
-  const rows = rxLines('visit_id', visitId);
+  const rows = rxLines('visit_id', visitId, seesPrices(req.user));
   const visit = db.prepare(
     `SELECT v.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.allergies
        FROM visits v JOIN patients p ON p.id = v.patient_id WHERE v.id = ?`
@@ -391,36 +512,16 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
 
     // Allocate first, price second — a discount on the bill is shared across
     // the lines, and each line's GST is charged on its own discounted value.
-    const lines = [];
+    const lines = allocateSaleLines(items);
     for (const it of items) {
-      const drugId = int(it.drugId);
-      const qty = num(it.qty);
-      pharmacy.assertPositive(qty, `Quantity for drug #${drugId}`);
-      const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
-      if (!drug) throw notFound(`Drug #${drugId} not found`);
-      const upp = Math.max(1, Number(drug.units_per_pack) || 1);
-      const stripQtyNeeded = pharmacy.round2(qty / upp);
-
-      for (const pick of pharmacy.allocate(drugId, stripQtyNeeded)) {
-        const stripPrice = pick.batch.mrp || drug.mrp;
-        // Stock may be counted onto the shelf before anyone prices it. It must
-        // not leave the counter that way: a line at nothing looks charged and
-        // is not, and the money is gone by the time anybody notices.
-        if (!(stripPrice > 0)) {
-          throw conflict(`${drug.name} has no rate set. Put the MRP printed on the pack `
-            + 'against its batch in the stock register before selling it.');
-        }
-        const unitPrice = pharmacy.round2(stripPrice / upp);
-        const tabletQty = Math.round(pick.qty * upp * 100) / 100;
-        lines.push({ drugId, drug, pick, unitPrice, stripPrice, tabletQty,
-          prescriptionId: int(it.prescriptionId) || null,
-          listTotal: pharmacy.round2(unitPrice * tabletQty) });
-      }
-
       if (it.prescriptionId) {
         const rx = db.prepare('SELECT * FROM prescriptions WHERE id = ?').get(int(it.prescriptionId));
         if (rx) {
-          const dispensed = rx.dispensed_qty + qty;
+          const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(int(it.drugId));
+          const upp = drug ? Math.max(1, Number(drug.units_per_pack) || 1) : 1;
+          const rawQty = num(it.qty);
+          const dispensedUnits = (upp > 1 && isWholePackUnit(it.unit)) ? pharmacy.round2(rawQty * upp) : rawQty;
+          const dispensed = rx.dispensed_qty + dispensedUnits;
           db.prepare('UPDATE prescriptions SET dispensed_qty = ?, status = ? WHERE id = ?')
             .run(dispensed, dispensed >= rx.quantity ? 'dispensed' : 'partially_dispensed', rx.id);
         }
@@ -440,7 +541,7 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
     let discount = 0;
     lines.forEach((l, idx) => {
       const g = pharmacy.gstOnLine({
-        mrp: l.unitPrice, qty: l.tabletQty, taxPct: l.drug.tax_pct, discount: shares[idx],
+        mrp: l.unitPrice, qty: l.billQty, taxPct: l.drug.tax_pct, discount: shares[idx],
       });
       gross += g.taxable;
       tax += g.tax;
@@ -448,18 +549,18 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
 
       db.prepare(
         `INSERT INTO pharmacy_sale_items (sale_id, prescription_id, drug_id, batch_id, drug_name,
-                                          batch_no, expiry_date, qty, mrp, tax_pct, amount, discount,
+                                          batch_no, expiry_date, qty, unit, mrp, tax_pct, amount, discount,
                                           hsn, taxable, cgst, sgst)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(saleId, l.prescriptionId, l.drugId, l.pick.batch.id, l.drug.name,
-            l.pick.batch.batch_no, l.pick.batch.expiry_date, l.tabletQty, l.unitPrice,
+            l.pick.batch.batch_no, l.pick.batch.expiry_date, l.billQty, l.billedUnit, l.unitPrice,
             l.drug.tax_pct, g.lineTotal, g.discount, l.drug.hsn, g.taxable, g.cgst, g.sgst);
 
       pharmacy.consume(l.pick.batch.id, l.pick.qty);
       pharmacy.writeLedger({
         drugId: l.drugId, batchId: l.pick.batch.id, txnType: admissionId ? 'ip_issue' : 'sale',
         qtyDelta: -l.pick.qty, refType: 'pharmacy_sale', refId: saleId, userId: req.user.id,
-        notes: `Bill ${billNo} — ${l.tabletQty} tablet(s) (${l.pick.qty} strip)`,
+        notes: ledgerSaleNotes('Bill', billNo, l),
       });
     });
 
@@ -618,36 +719,7 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
      * each line's GST is charged on its own discounted value — so nothing can
      * be written until every line is known.
      */
-    const lines = [];
-    for (const it of items) {
-      const drugId = int(it.drugId);
-      const rawQty = num(it.qty);
-      pharmacy.assertPositive(rawQty, `Quantity for medicine #${drugId}`);
-      const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(drugId);
-      if (!drug) throw notFound(`Medicine #${drugId} not found`);
-      const upp = Math.max(1, Number(drug.units_per_pack) || 1);
-
-      // If unit is 'strip', the cashier typed number of strips; otherwise individual tablets.
-      const isStrip = str(it.unit, '').toLowerCase() === 'strip';
-      const tabletQty = isStrip ? pharmacy.round2(rawQty * upp) : rawQty;
-      const stripQtyNeeded = isStrip ? rawQty : pharmacy.round2(rawQty / upp);
-
-      for (const pick of pharmacy.allocate(drugId, stripQtyNeeded)) {
-        const stripPrice = pick.batch.mrp || drug.mrp;
-        // Stock may be counted onto the shelf before anyone prices it. It must
-        // not leave the counter that way: a line at nothing looks charged and
-        // is not, and the money is gone by the time anybody notices.
-        if (!(stripPrice > 0)) {
-          throw conflict(`${drug.name} has no rate set. Put the MRP printed on the pack `
-            + 'against its batch in the stock register before selling it.');
-        }
-        const unitPrice = pharmacy.round2(stripPrice / upp);
-        const pickTabletQty = Math.round(pick.qty * upp * 100) / 100;
-        lines.push({ drugId, drug, pick, unitPrice, stripPrice,
-          tabletQty: pickTabletQty,
-          listTotal: pharmacy.round2(unitPrice * pickTabletQty) });
-      }
-    }
+    const lines = allocateSaleLines(items);
 
     const asked = money(req.body.discount, 0);
     if (asked < 0) throw badRequest('A discount cannot be negative.');
@@ -664,7 +736,7 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
       // MRP already contains the GST, so it is extracted, never added on top —
       // and it is extracted from what the customer actually pays for the line.
       const g = pharmacy.gstOnLine({
-        mrp: l.unitPrice, qty: l.tabletQty, taxPct: l.drug.tax_pct, discount: shares[idx],
+        mrp: l.unitPrice, qty: l.billQty, taxPct: l.drug.tax_pct, discount: shares[idx],
       });
       gross += g.taxable;
       tax += g.tax;
@@ -672,18 +744,18 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
 
       db.prepare(
         `INSERT INTO pharmacy_sale_items (sale_id, drug_id, batch_id, drug_name, batch_no,
-                                          expiry_date, qty, mrp, tax_pct, amount, discount,
+                                          expiry_date, qty, unit, mrp, tax_pct, amount, discount,
                                           hsn, taxable, cgst, sgst)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(saleId, l.drugId, l.pick.batch.id, l.drug.name, l.pick.batch.batch_no,
-            l.pick.batch.expiry_date, l.tabletQty, l.unitPrice, l.drug.tax_pct, g.lineTotal,
+            l.pick.batch.expiry_date, l.billQty, l.billedUnit, l.unitPrice, l.drug.tax_pct, g.lineTotal,
             g.discount, l.drug.hsn, g.taxable, g.cgst, g.sgst);
 
       pharmacy.consume(l.pick.batch.id, l.pick.qty);
       pharmacy.writeLedger({
         drugId: l.drugId, batchId: l.pick.batch.id, txnType: 'sale', qtyDelta: -l.pick.qty,
         refType: 'counter_sale', refId: saleId, userId: req.user.id,
-        notes: `Counter bill ${billNo} — ${l.tabletQty} tablet(s) (${l.pick.qty} strip)`,
+        notes: ledgerSaleNotes('Counter bill', billNo, l),
       });
     });
 
@@ -781,6 +853,7 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
 
   const items = db.prepare(
     `SELECT i.*, dr.generic_name, dr.form, dr.strength, dr.manufacturer, dr.schedule_type,
+            dr.pack_size, dr.units_per_pack,
             COALESCE(dr.mfr, b.mfr, '') AS mfr,
             COALESCE(i.hsn, dr.hsn, '3004') AS hsn_code
        FROM pharmacy_sale_items i
@@ -794,6 +867,11 @@ router.get('/sales/:id/invoice', rxRoles, wrap((req, res) => {
     if (!it.taxable) {
       const g = pharmacy.gstOnLine({ mrp: it.mrp, qty: it.qty, taxPct: it.tax_pct });
       Object.assign(it, { taxable: g.taxable, cgst: g.cgst, sgst: g.sgst });
+    }
+    if (!it.unit && it.form) {
+      const meta = pharmacy.drugUnitMeta(it);
+      if (meta.units_per_pack > 1) it.unit = meta.unit_label;
+      else if (meta.is_ml) it.unit = 'ml';
     }
     it.tax = pharmacy.round2(it.cgst + it.sgst);
   }

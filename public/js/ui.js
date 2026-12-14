@@ -238,18 +238,21 @@
 
       const modalEl = backdrop.querySelector('.modal');
       if (onMount) onMount(modalEl);
-      const focusable = modalEl.querySelector('.body input, .body select, .body textarea');
+      UI.enhanceSelects(modalEl);
+      const focusable = modalEl.querySelector('.body input:not([type=hidden]), .body .ss-btn, .body select:not(.ss-native), .body textarea');
       if (focusable) focusable.focus();
       return { close, el: modalEl };
     },
     _modals: [],
     /** Close the top-most modal, returning to whatever is underneath. */
     closeModal() {
+      UI._closeSelectMenu();
       const top = UI._modals[UI._modals.length - 1];
       if (top) top();
     },
     /** Close every open modal — used when navigating away. */
     closeAllModals() {
+      UI._closeSelectMenu();
       while (UI._modals.length) UI._modals[UI._modals.length - 1]();
       document.getElementById('modal-root').innerHTML = '';
     },
@@ -1106,8 +1109,418 @@
         <div class="docmeta">${meta.map((m) => `<div>${esc(m)}</div>`).join('')}</div>
       </div><div class="doc-title">${esc(title)}</div>`;
     },
+
+    // ------------------------------------------------- searchable dropdowns
+    _activeSelectMenu: null,
+    _closeSelectMenu() {
+      const cur = UI._activeSelectMenu;
+      if (!cur) return;
+      UI._activeSelectMenu = null;
+      cur.cleanup();
+    },
+
+    /**
+     * Turn every single-select <select> inside `root` into a searchable dropdown
+     * while keeping the native <select> in sync for form submission, reset,
+     * validation, programmatic `.value = ...`, and `change` listeners.
+     */
+    enhanceSelects(root = document) {
+      if (!root || !root.querySelectorAll) return;
+      const list = root.tagName === 'SELECT' ? [root] : root.querySelectorAll('select');
+      list.forEach((sel) => UI._enhanceSelect(sel));
+    },
+
+    _enhanceSelect(sel) {
+      if (!sel || sel.tagName !== 'SELECT') return;
+      if (sel.dataset.ssEnhanced || sel.multiple || sel.hasAttribute('data-native-select')) return;
+      if (!sel.parentNode) return;
+      sel.dataset.ssEnhanced = '1';
+
+      const wrap = document.createElement('span');
+      wrap.className = 'ss-wrap';
+      if (sel.classList.contains('dt-size')) wrap.classList.add('ss-dt-size');
+      if (sel.closest('td, .dt-controls, .rx-slot-row')) wrap.classList.add('ss-compact');
+
+      // Mirror explicit sizing styles onto the wrapper so filter bars and inline
+      // selects keep their intended width.
+      if (sel.style.maxWidth) wrap.style.maxWidth = sel.style.maxWidth;
+      if (sel.style.minWidth) wrap.style.minWidth = sel.style.minWidth;
+      if (sel.style.width && sel.style.width !== '100%') wrap.style.width = sel.style.width;
+      if (sel.style.flex) wrap.style.flex = sel.style.flex;
+
+      sel.parentNode.insertBefore(wrap, sel);
+      wrap.appendChild(sel);
+
+      sel.classList.add('ss-native');
+      sel.tabIndex = -1;
+      sel.setAttribute('aria-hidden', 'true');
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ss-btn';
+      btn.setAttribute('aria-haspopup', 'listbox');
+      btn.setAttribute('aria-expanded', 'false');
+      if (sel.title) btn.title = sel.title;
+      btn.innerHTML = '<span class="ss-text"></span><span class="ss-arrow" aria-hidden="true">▾</span>';
+      wrap.appendChild(btn);
+
+      const textEl = btn.querySelector('.ss-text');
+
+      const selectedOption = () => {
+        const idx = sel.selectedIndex;
+        if (idx >= 0 && sel.options[idx]) return sel.options[idx];
+        return sel.options[0] || null;
+      };
+
+      const syncDisplay = () => {
+        const opt = selectedOption();
+        const label = opt ? opt.textContent : '';
+        const isEmpty = !opt || opt.value === '';
+        textEl.textContent = label || 'Select…';
+        textEl.classList.toggle('is-placeholder', isEmpty);
+        btn.disabled = sel.disabled;
+        wrap.classList.toggle('is-disabled', sel.disabled);
+        wrap.classList.toggle('ss-compact', Boolean(sel.closest('td, .dt-controls, .rx-slot-row')));
+        if (sel.style.display === 'none' || sel.hidden) {
+          wrap.style.display = 'none';
+        } else {
+          wrap.style.display = '';
+        }
+      };
+
+      // Intercept programmatic `.value = ...` and `.selectedIndex = ...` so
+      // scripts that update selects directly stay visually in sync.
+      const nativeValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+      const nativeIndexDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
+      if (nativeValueDesc && nativeValueDesc.configurable) {
+        Object.defineProperty(sel, 'value', {
+          configurable: true,
+          get() { return nativeValueDesc.get.call(sel); },
+          set(v) {
+            nativeValueDesc.set.call(sel, v);
+            syncDisplay();
+          },
+        });
+      }
+      if (nativeIndexDesc && nativeIndexDesc.configurable) {
+        Object.defineProperty(sel, 'selectedIndex', {
+          configurable: true,
+          get() { return nativeIndexDesc.get.call(sel); },
+          set(v) {
+            nativeIndexDesc.set.call(sel, v);
+            syncDisplay();
+          },
+        });
+      }
+
+      let isInvalid = false;
+      sel.addEventListener('invalid', () => {
+        isInvalid = true;
+        btn.classList.add('is-invalid');
+        setTimeout(() => { isInvalid = false; }, 120);
+      });
+      sel.addEventListener('focus', () => {
+        if (!isInvalid && !sel.disabled) btn.focus();
+      });
+      sel.addEventListener('change', () => {
+        btn.classList.remove('is-invalid');
+        syncDisplay();
+      });
+
+      const form = sel.form;
+      if (form && !form.dataset.ssResetBound) {
+        form.dataset.ssResetBound = '1';
+        form.addEventListener('reset', () => {
+          setTimeout(() => UI.enhanceSelects(form), 0);
+          setTimeout(() => {
+            form.querySelectorAll('select[data-ss-enhanced]').forEach((s) => {
+              if (s._ssSync) s._ssSync();
+            });
+          }, 0);
+        });
+      }
+      sel._ssSync = syncDisplay;
+
+      // Keep in sync when options, optgroups, or disabled/hidden attributes change dynamically.
+      const optObserver = new MutationObserver(() => {
+        syncDisplay();
+        if (UI._activeSelectMenu && UI._activeSelectMenu.sel === sel) {
+          UI._activeSelectMenu.rebuild();
+        }
+      });
+      optObserver.observe(sel, {
+        childList: true, subtree: true,
+        attributes: true, attributeFilter: ['disabled', 'hidden', 'style', 'class'],
+      });
+
+      const openMenu = (initialQuery = '') => {
+        if (sel.disabled) return;
+        if (UI._activeSelectMenu && UI._activeSelectMenu.sel === sel) {
+          UI._closeSelectMenu();
+          return;
+        }
+        UI._closeSelectMenu();
+
+        const menu = document.createElement('div');
+        menu.className = 'ss-menu';
+        menu.innerHTML = `
+          <div class="ss-search-box">
+            <input type="search" class="ss-search" placeholder="Search…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="ss-list" role="listbox"></div>`;
+        document.body.appendChild(menu);
+
+        const searchInp = menu.querySelector('.ss-search');
+        const listEl = menu.querySelector('.ss-list');
+        if (initialQuery) searchInp.value = initialQuery;
+
+        let activeIdx = -1;
+        let visibleItems = [];
+
+        const collectItems = () => {
+          const items = [];
+          const walk = (node, groupLabel) => {
+            for (const ch of node.children) {
+              if (ch.tagName === 'OPTGROUP') {
+                walk(ch, ch.label || '');
+              } else if (ch.tagName === 'OPTION') {
+                items.push({
+                  opt: ch,
+                  value: ch.value,
+                  label: ch.textContent,
+                  group: groupLabel,
+                  disabled: ch.disabled || (ch.parentElement && ch.parentElement.tagName === 'OPTGROUP' && ch.parentElement.disabled),
+                  selected: ch.selected,
+                });
+              }
+            }
+          };
+          walk(sel, '');
+          return items;
+        };
+
+        const positionMenu = () => {
+          if (!btn.isConnected) return UI._closeSelectMenu();
+          const rect = btn.getBoundingClientRect();
+          const vw = window.innerWidth;
+          const vh = window.innerHeight;
+          const width = Math.min(Math.max(rect.width, 200), vw - 16);
+          let left = rect.left;
+          if (left + width > vw - 8) left = Math.max(8, vw - width - 8);
+
+          menu.style.width = `${width}px`;
+          menu.style.left = `${left}px`;
+
+          const spaceBelow = vh - rect.bottom - 8;
+          const spaceAbove = rect.top - 8;
+          const maxH = Math.min(280, Math.max(spaceBelow, spaceAbove));
+          listEl.style.maxHeight = `${Math.max(120, maxH - 48)}px`;
+
+          if (spaceBelow < 180 && spaceAbove > spaceBelow) {
+            menu.style.top = 'auto';
+            menu.style.bottom = `${vh - rect.top + 4}px`;
+            menu.classList.add('is-up');
+          } else {
+            menu.style.bottom = 'auto';
+            menu.style.top = `${rect.bottom + 4}px`;
+            menu.classList.remove('is-up');
+          }
+        };
+
+        const chooseOption = (item) => {
+          if (!item || item.disabled) return;
+          const prevVal = nativeValueDesc ? nativeValueDesc.get.call(sel) : sel.value;
+          if (nativeValueDesc) nativeValueDesc.set.call(sel, item.value);
+          else sel.value = item.value;
+          item.opt.selected = true;
+          syncDisplay();
+          btn.classList.remove('is-invalid');
+          UI._closeSelectMenu();
+          btn.focus();
+          if (prevVal !== item.value) {
+            sel.dispatchEvent(new Event('input', { bubbles: true }));
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        };
+
+        const updateActiveClass = () => {
+          listEl.querySelectorAll('.ss-opt').forEach((el, idx) => {
+            el.classList.toggle('is-active', idx === activeIdx);
+          });
+          const activeEl = listEl.querySelector('.ss-opt.is-active');
+          if (activeEl) activeEl.scrollIntoView({ block: 'nearest' });
+        };
+
+        const renderList = () => {
+          const q = searchInp.value.trim().toLowerCase();
+          const all = collectItems();
+          const filtered = q
+            ? all.filter((it) =>
+                it.label.toLowerCase().includes(q) ||
+                (it.group && it.group.toLowerCase().includes(q)))
+            : all;
+
+          visibleItems = [];
+          listEl.innerHTML = '';
+
+          if (!filtered.length) {
+            listEl.innerHTML = '<div class="ss-empty">No matches found</div>';
+            activeIdx = -1;
+            return;
+          }
+
+          let lastGroup = null;
+          let selectedVisualIdx = -1;
+          filtered.forEach((it) => {
+            if (it.group && it.group !== lastGroup) {
+              const gEl = document.createElement('div');
+              gEl.className = 'ss-group';
+              gEl.textContent = it.group;
+              listEl.appendChild(gEl);
+              lastGroup = it.group;
+            }
+            const optIdx = visibleItems.length;
+            visibleItems.push(it);
+
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'ss-opt' + (it.selected ? ' is-selected' : '') + (it.disabled ? ' is-disabled' : '');
+            row.disabled = Boolean(it.disabled);
+            row.setAttribute('role', 'option');
+            row.setAttribute('aria-selected', it.selected ? 'true' : 'false');
+            row.textContent = it.label;
+            if (it.selected && !it.disabled) selectedVisualIdx = optIdx;
+            row.addEventListener('mousedown', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            });
+            row.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              chooseOption(it);
+            });
+            listEl.appendChild(row);
+          });
+
+          if (selectedVisualIdx !== -1) activeIdx = selectedVisualIdx;
+          else activeIdx = visibleItems.findIndex((it) => !it.disabled);
+          updateActiveClass();
+          const selEl = listEl.querySelector('.ss-opt.is-selected');
+          if (selEl && !q) selEl.scrollIntoView({ block: 'nearest' });
+        };
+
+        const stepActive = (dir) => {
+          if (!visibleItems.length) return;
+          let next = activeIdx;
+          for (let i = 0; i < visibleItems.length; i += 1) {
+            next = (next + dir + visibleItems.length) % visibleItems.length;
+            if (!visibleItems[next].disabled) {
+              activeIdx = next;
+              updateActiveClass();
+              break;
+            }
+          }
+        };
+
+        searchInp.addEventListener('input', () => {
+          renderList();
+          positionMenu();
+        });
+        searchInp.addEventListener('keydown', (e) => {
+          if (e.key === 'ArrowDown') { e.preventDefault(); stepActive(1); }
+          else if (e.key === 'ArrowUp') { e.preventDefault(); stepActive(-1); }
+          else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (activeIdx >= 0 && visibleItems[activeIdx]) chooseOption(visibleItems[activeIdx]);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            UI._closeSelectMenu();
+            btn.focus();
+          } else if (e.key === 'Tab') {
+            UI._closeSelectMenu();
+          }
+        });
+
+        const onOutsideDown = (e) => {
+          if (menu.contains(e.target) || wrap.contains(e.target)) return;
+          UI._closeSelectMenu();
+        };
+        const onWindowResize = () => positionMenu();
+        const onAncestorScroll = (e) => {
+          if (menu.contains(e.target)) return;
+          positionMenu();
+        };
+
+        document.addEventListener('mousedown', onOutsideDown, true);
+        window.addEventListener('resize', onWindowResize);
+        window.addEventListener('scroll', onAncestorScroll, true);
+
+        btn.setAttribute('aria-expanded', 'true');
+        wrap.classList.add('is-open');
+
+        UI._activeSelectMenu = {
+          sel,
+          rebuild: () => { renderList(); positionMenu(); },
+          cleanup: () => {
+            document.removeEventListener('mousedown', onOutsideDown, true);
+            window.removeEventListener('resize', onWindowResize);
+            window.removeEventListener('scroll', onAncestorScroll, true);
+            btn.setAttribute('aria-expanded', 'false');
+            wrap.classList.remove('is-open');
+            if (menu.isConnected) menu.remove();
+          },
+        };
+
+        renderList();
+        positionMenu();
+        searchInp.focus();
+        if (initialQuery) {
+          const len = searchInp.value.length;
+          try { searchInp.setSelectionRange(len, len); } catch {}
+        }
+      };
+
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+      });
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openMenu();
+      });
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          openMenu();
+        } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          openMenu(e.key);
+        }
+      });
+
+      syncDisplay();
+    },
+
+    _initSelectEnhancer() {
+      if (UI._selectObserver || typeof MutationObserver === 'undefined') return;
+      const run = () => {
+        if (!document.body) return;
+        UI.enhanceSelects(document.body);
+        UI._selectObserver = new MutationObserver((mutations) => {
+          for (const m of mutations) {
+            for (const node of m.addedNodes) {
+              if (node.nodeType === 1) UI.enhanceSelects(node);
+            }
+          }
+        });
+        UI._selectObserver.observe(document.body, { childList: true, subtree: true });
+      };
+      if (document.body) run();
+      else document.addEventListener('DOMContentLoaded', run);
+    },
   };
 
+  UI._initSelectEnhancer();
   window.UI = UI;
   window.html = UI.tpl;
 })();

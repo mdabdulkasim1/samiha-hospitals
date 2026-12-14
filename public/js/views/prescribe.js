@@ -99,11 +99,18 @@
   /** What one dose is measured in, so "1" is never left to guesswork. */
   const UNIT_BY_FORM = {
     tablet: 'tablet', capsule: 'capsule', syrup: 'ml', suspension: 'ml', solution: 'ml',
+    infusion: 'ml', iv_fluid: 'ml', wash: 'ml', liquid: 'ml', respule: 'ml',
     drops: 'drop', injection: 'dose', ointment: 'application', cream: 'application',
     gel: 'application', sachet: 'sachet', inhaler: 'puff', spray: 'spray',
     lotion: 'application', suppository: 'suppository',
   };
-  const unitFor = (form) => UNIT_BY_FORM[String(form || '').toLowerCase()] || 'dose';
+  const unitFor = (formOrDrug) => {
+    if (formOrDrug && typeof formOrDrug === 'object') {
+      if (formOrDrug.is_ml) return 'ml';
+      return UNIT_BY_FORM[String(formOrDrug.form || '').toLowerCase()] || 'dose';
+    }
+    return UNIT_BY_FORM[String(formOrDrug || '').toLowerCase()] || 'dose';
+  };
 
   /** Plural only where a patient would say it: 2 tablets, but 5 ml. */
   const unitLabel = (n, unit) =>
@@ -171,9 +178,10 @@
         drugId: it.drug_id,
         drugName: it.drug_name,
         form: drug ? drug.form : null,
+        isMl: drug ? Boolean(drug.is_ml) : (it.dose_unit === 'ml'),
         scheduleType: drug ? drug.schedule_type : null,
         allergy: drug ? allergyHit(drug) : false,
-        unit: it.dose_unit || (drug ? unitFor(drug.form) : 'dose'),
+        unit: it.dose_unit || (drug ? unitFor(drug) : 'dose'),
         doseMorning: it.dose_morning || 0,
         doseAfternoon: it.dose_afternoon || 0,
         doseNight: it.dose_night || 0,
@@ -417,7 +425,11 @@
                         <input type="number" min="0" step="0.5" data-f="${sl.key}" data-i="${i}"
                                value="${UI.esc(l[sl.key])}">
                       </label>`).join('')}
-                    <span class="rx-unit">${UI.esc(unitLabel(2, l.unit))}</span>
+                    ${(l.form === 'injection' || l.isMl || l.unit === 'ml')
+                      ? `<select data-f="unit" data-i="${i}" style="padding:4px 6px;font-size:12px;border-radius:4px">
+                          ${['ml', 'dose', 'vial', 'ampoule'].map((u) => `<option value="${u}"${l.unit === u ? ' selected' : ''}>${UI.esc(u)}</option>`).join('')}
+                        </select>`
+                      : `<span class="rx-unit">${UI.esc(unitLabel(2, l.unit))}</span>`}
                   </div>
                 </div>
 
@@ -489,15 +501,22 @@
           if (lines.some((l) => l.drugId === drug.id)) return UI.warn(`${drug.name} is already on this prescription.`);
           // Twice a day after food for five days is the commonest thing an OPD
           // writes, so the line starts there and is changed from there.
+          const isMl = Boolean(drug.is_ml);
           lines.push({
             drugId: drug.id,
             drugName: drugLabel(drug),
-            form: drug.form, scheduleType: drug.schedule_type,
+            form: drug.form, isMl, scheduleType: drug.schedule_type,
             allergy: allergyHit(drug),
-            unit: unitFor(drug.form),
-            doseMorning: 1, doseAfternoon: 0, doseNight: 1,
-            foodRelation: 'after_food', frequency: 'SOS',
-            route: 'oral', durationDays: 5, quantity: 10, instructions: '',
+            unit: unitFor(drug),
+            doseMorning: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 0 : 1,
+            doseAfternoon: 0,
+            doseNight: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 0 : 1,
+            foodRelation: 'after_food',
+            frequency: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 'STAT' : 'SOS',
+            route: String(drug.form || '').toLowerCase() === 'injection' ? 'iv' : 'oral',
+            durationDays: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 1 : 5,
+            quantity: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 1 : 10,
+            instructions: '',
           });
           if (allergyHit(drug)) UI.err(`⚠ ${drug.name} may conflict with a recorded allergy.`);
           search.value = '';
@@ -520,7 +539,11 @@
                   <span class="muted">${UI.esc(dg.generic_name || '')}</span>
                   ${['H', 'H1', 'X'].includes(String(dg.schedule_type || '').toUpperCase())
                     ? `<span class="badge warn">Sch ${UI.esc(dg.schedule_type)}</span>` : ''}</span>
-                <span class="muted small">${dg.on_hand > 0 ? dg.on_hand + ' in stock' : 'out of stock'}</span>
+                <span class="muted small">${dg.on_hand > 0
+                  ? (dg.is_ml && dg.units_per_pack > 1
+                      ? `${UI.round2(dg.on_hand_units)} ml (${UI.round2(dg.on_hand)} ${dg.pack_label_plural || 'bottles'}) in stock`
+                      : `${UI.round2(dg.on_hand)} in stock`)
+                  : 'out of stock'}</span>
               </button>`).join('')
               : '<div class="muted small">Nothing in the formulary matched.</div>';
             resultsHost.querySelectorAll('[data-add]').forEach((b) =>

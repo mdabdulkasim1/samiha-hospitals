@@ -12,31 +12,118 @@
    * rounding go on the largest line, where they cannot make a small line
    * negative, so the parts always sum to the whole.
    */
+  const ML_FORMS = new Set([
+    'injection', 'syrup', 'solution', 'suspension', 'infusion', 'iv_fluid',
+    'drops', 'lotion', 'wash', 'liquid', 'shampoo', 'respule',
+  ]);
+  const WHOLE_PACK_UNITS = new Set(['strip', 'pack', 'bottle', 'vial', 'box', 'ampoule']);
+  const isWholePackUnit = (u) => WHOLE_PACK_UNITS.has(String(u || '').toLowerCase().trim());
+
+  function fmtQty(n) {
+    const v = UI.round2(n);
+    return Number.isInteger(v) ? UI.num(v) : UI.num(v, 2);
+  }
+
+  function parseMlVolume(form, packSize, strength) {
+    const f = String(form || '').toLowerCase().trim();
+    const ps = String(packSize || '').toUpperCase().trim();
+    const st = String(strength || '').toUpperCase().trim();
+    if (!ML_FORMS.has(f)) return 1;
+    if (!/[*xX]|AMP/.test(ps)) {
+      const mPack = ps.match(/\b(\d+(?:\.\d+)?)\s*M{1,2}L\b/);
+      if (mPack) return Math.max(1, Math.round(parseFloat(mPack[1])));
+    }
+    if (!/\/|MG|MCG|GM|IU|%/.test(st)) {
+      const mStr = st.match(/^(\d+(?:\.\d+)?)\s*M{1,2}L$/);
+      if (mStr && parseFloat(mStr[1]) >= 1) return Math.round(parseFloat(mStr[1]));
+    }
+    return 1;
+  }
+
+  function unitMeta(drug) {
+    const upp = Math.max(1, Number(drug && drug.units_per_pack) || 1);
+    const f = String((drug && drug.form) || '').toLowerCase().trim();
+    const isCap = f === 'capsule';
+    const isTab = f === 'tablet' || isCap;
+    const isMl = drug && drug.is_ml !== undefined
+      ? Boolean(drug.is_ml)
+      : (!isTab && ML_FORMS.has(f) && (
+        (upp > 1 && !/AMP/i.test(drug.pack_size || '') && !/\d+\s*S$/i.test(drug.pack_size || '')) ||
+        parseMlVolume(f, drug.pack_size, drug.strength) > 1
+      ));
+    if (isTab) {
+      return {
+        upp, isMl: false,
+        packLabel: 'strip', packPlural: 'strips',
+        unitLabel: isCap ? 'capsule' : 'tablet',
+        unitShort: isCap ? 'cap' : 'tab',
+        unitPlural: isCap ? 'capsules' : 'tablets',
+      };
+    }
+    if (isMl) {
+      const isVial = f === 'injection';
+      return {
+        upp, isMl: true,
+        packLabel: (drug && drug.pack_label) || (isVial ? 'vial' : 'bottle'),
+        packPlural: (drug && drug.pack_label_plural) || (isVial ? 'vials' : 'bottles'),
+        unitLabel: 'ml', unitShort: 'ml', unitPlural: 'ml',
+      };
+    }
+    return {
+      upp, isMl: false,
+      packLabel: 'pack', packPlural: 'packs',
+      unitLabel: 'unit', unitShort: 'unit', unitPlural: 'units',
+    };
+  }
+
+  function unitMrpOf(stripMrp, upp) {
+    const s = Number(stripMrp) || 0;
+    if (!(s > 0)) return 0;
+    if (upp <= 1) return UI.round2(s);
+    const u = UI.round2(s / upp);
+    return u > 0 ? u : 0.01;
+  }
+
   /**
    * What a quantity of one medicine comes to, taken out of the batches in the
    * order the counter will actually take them — earliest expiry first.
    *
-   * Supports both unit = 'tablet' (default) and unit = 'strip'.
-   * 1 strip price = 100 with 10 tablets/strip -> 100 / 10 = ₹10 / tablet.
+   * Supports whole-pack units ('strip', 'bottle', 'vial', 'pack') and base
+   * units ('tablet', 'capsule', 'ml', 'unit').
+   * Example: 100 ml vial at ₹200 -> ₹2.00 / ml -> 15 ml = ₹30.00.
    */
   function priceLine(drug, qty, unit = 'tablet') {
-    const upp = Math.max(1, Number(drug.units_per_pack) || 1);
-    const tabletQty = unit === 'strip' ? (Number(qty) || 0) * upp : (Number(qty) || 0);
+    const meta = unitMeta(drug);
+    const upp = meta.upp;
+    const wholePack = upp > 1 && isWholePackUnit(unit);
+    const reqQty = Number(qty) || 0;
+    if (reqQty <= 0) return 0;
     const batches = (drug.batches || []).slice();
-    let leftTabs = tabletQty;
+    let leftPacks = wholePack ? reqQty : (upp > 1 ? reqQty / upp : reqQty);
     let total = 0;
     for (const b of batches) {
-      if (leftTabs <= 0) break;
-      const batchTabs = (Number(b.qty) || 0) * upp;
-      const takeTabs = Math.min(leftTabs, batchTabs);
-      const stripMrp = b.stripMrp != null ? b.stripMrp : (b.mrp ? (b.mrp * (b.stripMrp ? 1 : upp)) : (drug.strip_mrp || drug.mrp || 0));
-      const unitMrp = stripMrp / upp;
-      total += takeTabs * unitMrp;
-      leftTabs -= takeTabs;
+      if (leftPacks <= 1e-6) break;
+      const batchPacks = Number(b.qty) || 0;
+      const takePacks = Math.min(leftPacks, batchPacks);
+      const stripMrp = b.stripMrp != null
+        ? Number(b.stripMrp)
+        : (b.unitMrp != null ? Number(b.unitMrp) * upp : (Number(b.mrp) || Number(drug.strip_mrp || drug.mrp || 0)));
+      if (wholePack) {
+        total += takePacks * UI.round2(stripMrp);
+      } else {
+        const takeUnits = upp > 1 ? Math.round(takePacks * upp * 100) / 100 : takePacks;
+        total += takeUnits * unitMrpOf(stripMrp, upp);
+      }
+      leftPacks -= takePacks;
     }
-    if (leftTabs > 0) {
-      const fallbackStrip = drug.strip_mrp || drug.mrp || 0;
-      total += leftTabs * (fallbackStrip / upp);
+    if (leftPacks > 1e-6) {
+      const fallbackStrip = Number(drug.strip_mrp || drug.mrp || 0);
+      if (wholePack) {
+        total += leftPacks * UI.round2(fallbackStrip);
+      } else {
+        const leftUnits = upp > 1 ? Math.round(leftPacks * upp * 100) / 100 : leftPacks;
+        total += leftUnits * unitMrpOf(fallbackStrip, upp);
+      }
     }
     return UI.round2(total);
   }
@@ -267,62 +354,71 @@
               return;
             }
             host.innerHTML = UI.table([
-              { label: 'Medicine', render: (c) => `<b>${UI.esc(c.name)}</b>` +
-                (c.mfr ? ` <span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(c.mfr)}</span>` : '') +
-                `<div class="muted small">${UI.esc(c.strength || '')} ${UI.esc(c.form || '')}` +
-                (c.units_per_pack > 1 ? ` · <span style="color:var(--primary, #008080);font-weight:600">${c.units_per_pack} tabs/strip</span>` : '') +
-                `${['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase())
-                    ? ' · ' + UI.badge('Schedule ' + c.schedule_type + ' — prescription only', 'warn')
-                    : ''}</div>` },
+              { label: 'Medicine', render: (c) => {
+                const meta = unitMeta(c);
+                return `<b>${UI.esc(c.name)}</b>` +
+                  (c.mfr ? ` <span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(c.mfr)}</span>` : '') +
+                  `<div class="muted small">${UI.esc(c.strength || '')} ${UI.esc(c.form || '')}` +
+                  (meta.upp > 1 ? ` · <span style="color:var(--primary, #008080);font-weight:600">${meta.upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}</span>` : '') +
+                  `${['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase())
+                      ? ' · ' + UI.badge('Schedule ' + c.schedule_type + ' — prescription only', 'warn')
+                      : ''}</div>`;
+              } },
               { label: 'Rate', num: true, render: (c) => {
-                const upp = Math.max(1, Number(c.units_per_pack) || 1);
+                const meta = unitMeta(c);
                 const stripMrp = c.strip_mrp != null ? c.strip_mrp : (c.mrp || 0);
-                const unitMrp = stripMrp / upp;
-                return upp > 1
-                  ? `<b>${UI.money(unitMrp)}</b> <span class="muted small">/ tab</span><div class="muted small">Strip: ${UI.money(stripMrp)}</div>`
-                  : `<b>${UI.money(stripMrp)}</b>`;
+                const uMrp = unitMrpOf(stripMrp, meta.upp);
+                return meta.upp > 1
+                  ? `<b>${UI.money(uMrp)}</b> <span class="muted small">/ ${UI.esc(meta.unitShort)}</span><div class="muted small">${UI.titleise(meta.packLabel)}: ${UI.money(stripMrp)}</div>`
+                  : `<b>${UI.money(stripMrp)}</b>${meta.isMl ? ' <span class="muted small">/ ml</span>' : ''}`;
               } },
               { label: 'Unit', render: (c, i) => {
-                const upp = Math.max(1, Number(c.units_per_pack) || 1);
-                if (upp <= 1) return `<span class="muted small">unit</span>`;
+                const meta = unitMeta(c);
+                if (meta.upp <= 1) return `<span class="muted small">${UI.esc(meta.isMl ? 'ml' : 'unit')}</span>`;
                 return `<select data-unit="${i}" style="padding:4px 6px;font-size:12px;border-radius:4px">
-                  <option value="tablet"${c.unit !== 'strip' ? ' selected' : ''}>Tablet(s)</option>
-                  <option value="strip"${c.unit === 'strip' ? ' selected' : ''}>Strip(s)</option>
+                  <option value="${UI.esc(meta.unitLabel)}"${!isWholePackUnit(c.unit) ? ' selected' : ''}>${UI.titleise(meta.unitLabel)} (${UI.esc(meta.unitShort)})</option>
+                  <option value="${UI.esc(meta.packLabel)}"${isWholePackUnit(c.unit) ? ' selected' : ''}>${UI.titleise(meta.packLabel)} (${meta.upp} ${UI.esc(meta.unitShort)})</option>
                 </select>`;
               } },
               { label: 'Qty', num: true, render: (c, i) => {
-                const upp = Math.max(1, Number(c.units_per_pack) || 1);
-                const maxVal = c.unit === 'strip' ? c.on_hand : Math.round(c.on_hand * upp);
-                return `<input type="number" min="1" max="${maxVal}" value="${c.qty}" data-qty="${i}" style="width:70px;text-align:right">`;
+                const meta = unitMeta(c);
+                const whole = isWholePackUnit(c.unit);
+                const maxVal = whole ? c.on_hand : UI.round2(c.on_hand * meta.upp);
+                const allowFrac = meta.isMl && !whole;
+                return `<input type="number" min="${allowFrac ? '0.1' : '1'}" step="${allowFrac ? 'any' : '1'}" max="${maxVal}" value="${c.qty}" data-qty="${i}" style="width:74px;text-align:right">`;
               } },
               { label: 'Stock', num: true, render: (c) => {
-                const upp = Math.max(1, Number(c.units_per_pack) || 1);
-                return upp > 1
-                  ? `<b>${Math.round(c.on_hand * upp)}</b> <span class="muted small">tabs</span><div class="muted small">(${UI.esc(c.on_hand)} strips)</div>`
-                  : UI.esc(c.on_hand);
+                const meta = unitMeta(c);
+                return meta.upp > 1
+                  ? `<b>${fmtQty(c.on_hand * meta.upp)}</b> <span class="muted small">${UI.esc(meta.unitShort)}</span><div class="muted small">(${fmtQty(c.on_hand)} ${UI.esc(meta.packPlural)})</div>`
+                  : `${fmtQty(c.on_hand)}${meta.isMl ? ' <span class="muted small">ml</span>' : ''}`;
               } },
-              { label: 'Amount', num: true, render: (c) => UI.money(priceLine(c, c.qty, c.unit || 'tablet')) },
+              { label: 'Amount', num: true, render: (c) => UI.money(priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel)) },
               { label: '', render: (c, i) => `<button class="btn ghost sm" data-rm="${i}">×</button>` },
             ], cart);
 
             host.querySelectorAll('[data-unit]').forEach((sel) => sel.addEventListener('change', () => {
               const i = Number(sel.dataset.unit);
-              const wasUnit = cart[i].unit || 'tablet';
+              const meta = unitMeta(cart[i]);
+              const wasWhole = isWholePackUnit(cart[i].unit);
+              const nowWhole = isWholePackUnit(sel.value);
               cart[i].unit = sel.value;
-              const upp = Math.max(1, Number(cart[i].units_per_pack) || 1);
-              if (wasUnit === 'strip' && sel.value === 'tablet') {
-                cart[i].qty = Math.round(cart[i].qty * upp);
-              } else if (wasUnit === 'tablet' && sel.value === 'strip') {
-                cart[i].qty = Math.max(1, Math.round(cart[i].qty / upp));
+              if (wasWhole && !nowWhole) {
+                cart[i].qty = UI.round2(cart[i].qty * meta.upp);
+              } else if (!wasWhole && nowWhole) {
+                cart[i].qty = Math.max(1, Math.min(Math.round(cart[i].qty / meta.upp) || 1, Math.floor(cart[i].on_hand) || 1));
               }
               drawCart();
             }));
 
             host.querySelectorAll('[data-qty]').forEach((inp) => inp.addEventListener('change', () => {
               const i = Number(inp.dataset.qty);
-              const upp = Math.max(1, Number(cart[i].units_per_pack) || 1);
-              const maxVal = cart[i].unit === 'strip' ? cart[i].on_hand : Math.round(cart[i].on_hand * upp);
-              cart[i].qty = Math.max(1, Math.min(Number(inp.value) || 1, maxVal));
+              const meta = unitMeta(cart[i]);
+              const whole = isWholePackUnit(cart[i].unit);
+              const maxVal = whole ? cart[i].on_hand : UI.round2(cart[i].on_hand * meta.upp);
+              const minVal = (meta.isMl && !whole) ? 0.01 : 1;
+              const typed = Number(inp.value);
+              cart[i].qty = Math.max(minVal, Math.min(Number.isFinite(typed) && typed > 0 ? typed : minVal, maxVal));
               setTimeout(drawCart, 0);
             }));
             host.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
@@ -332,7 +428,7 @@
             // The same arithmetic the bill will use, so the figure on screen is
             // the figure that prints. A thermal cash bill settles to the rupee,
             // and the round-off is shown rather than quietly absorbed.
-            const lines = cart.map((c) => ({ total: priceLine(c, c.qty, c.unit || 'tablet'), taxPct: c.tax_pct }));
+            const lines = cart.map((c) => ({ total: priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel), taxPct: c.tax_pct }));
             const mrpTotal = UI.round2(lines.reduce((a, l) => a + l.total, 0));
             const t = billTotals(lines, discountAsked(body, mrpTotal), { roundToRupee: true });
             const scheduled = cart.filter((c) => ['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase()));
@@ -350,14 +446,25 @@
 
           /** Add a medicine to the bill, respecting what is actually in stock. */
           const addToCart = (drug) => {
-            const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+            const meta = unitMeta(drug);
+            const upp = meta.upp;
             const existing = cart.find((c) => c.id === drug.id);
-            const maxTabs = Math.round(drug.on_hand * upp);
+            const maxUnits = UI.round2(drug.on_hand * upp);
             if (existing) {
-              const cap = existing.unit === 'strip' ? drug.on_hand : maxTabs;
-              existing.qty = Math.min(existing.qty + (existing.unit === 'strip' ? 1 : (upp > 1 ? upp : 1)), cap);
+              const whole = isWholePackUnit(existing.unit);
+              const cap = whole ? drug.on_hand : maxUnits;
+              const step = whole ? 1 : (meta.isMl ? 1 : (upp > 1 ? upp : 1));
+              existing.qty = Math.min(UI.round2(existing.qty + step), cap);
+            } else if (meta.isMl && upp > 1) {
+              const f = String(drug.form || '').toLowerCase().trim();
+              const preferMl = ['injection', 'infusion', 'iv_fluid', 'solution'].includes(f) || drug.on_hand < 1;
+              if (preferMl) {
+                cart.push({ ...drug, qty: Math.min(1, maxUnits), unit: 'ml' });
+              } else {
+                cart.push({ ...drug, qty: 1, unit: meta.packLabel });
+              }
             } else {
-              cart.push({ ...drug, qty: upp > 1 ? upp : 1, unit: upp > 1 ? 'tablet' : 'tablet' });
+              cart.push({ ...drug, qty: upp > 1 ? Math.min(upp, maxUnits) : 1, unit: meta.unitLabel });
             }
             drawCart();
           };
@@ -398,14 +505,23 @@
               if (q.length < 2) return void (host.innerHTML = '');
               const hits = drugs.filter((d) => `${d.name} ${d.combo || ''} ${d.generic_name || ''} ${d.mfr || ''} ${d.code}`.toLowerCase().includes(q))
                 .slice(0, 8);
-              host.innerHTML = hits.length ? hits.map((d) => `
+              host.innerHTML = hits.length ? hits.map((d) => {
+                const meta = unitMeta(d);
+                const rate = d.sale_mrp || d.mrp;
+                const stockLabel = d.on_hand <= 0
+                  ? 'out of stock'
+                  : (meta.upp > 1
+                      ? `${fmtQty(d.on_hand * meta.upp)} ${meta.unitShort} (${fmtQty(d.on_hand)} ${meta.packPlural}) in stock`
+                      : `${fmtQty(d.on_hand)} in stock`);
+                return `
                 <button type="button" class="btn ghost sm block mb" data-add="${d.id}"
                   style="justify-content:space-between"${d.on_hand <= 0 ? ' disabled' : ''}>
                   <span><b>${UI.esc(d.name)}</b> ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''} ${UI.esc(d.strength || '')}
                     ${['H', 'H1', 'X'].includes(String(d.schedule_type || '').toUpperCase())
                       ? `<span class="badge warn">Sch ${UI.esc(d.schedule_type)}</span>` : ''}</span>
-                  <span>${UI.money(d.sale_mrp || d.mrp)} · ${d.on_hand <= 0 ? 'out of stock' : `${d.on_hand} in stock`}</span>
-                </button>`).join('') : '<div class="muted small">No medicine matched.</div>';
+                  <span>${UI.money(rate)}${meta.upp > 1 ? `/${UI.esc(meta.unitShort)}` : ''} · ${UI.esc(stockLabel)}</span>
+                </button>`;
+              }).join('') : '<div class="muted small">No medicine matched.</div>';
 
               host.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => {
                 addToCart(drugs.find((d) => d.id === Number(b.dataset.add)));
@@ -426,7 +542,7 @@
               ...UI.formValues(body.querySelector('#cs-form')),
               ...UI.formValues(body.querySelector('#cs-pay')),
               discount: cartDiscount,
-              items: cart.map((c) => ({ drugId: c.id, qty: c.qty, unit: c.unit || 'tablet' })),
+              items: cart.map((c) => ({ drugId: c.id, qty: c.qty, unit: c.unit || unitMeta(c).unitLabel })),
             };
             delete payload.discountMode;
             delete payload.discountValue;
@@ -647,33 +763,32 @@
               { label: 'Combo', render: (d) => (d.combo || d.generic_name) ? `<span style="font-size:12px;font-weight:600;color:#1e293b">${UI.esc(d.combo || d.generic_name)}</span>` : '<span class="muted">—</span>' },
               { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
               { label: 'Form & Pack', render: (d) => {
-                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                const meta = unitMeta(d);
                 return `${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}` +
-                  (d.pack_size ? `<div class="muted small">Pack: ${UI.esc(d.pack_size)}${upp > 1 ? ` · <b>${upp} tabs/strip</b>` : ''}</div>` : (upp > 1 ? `<div class="muted small"><b>${upp} tabs/strip</b></div>` : ''));
+                  (d.pack_size ? `<div class="muted small">Pack: ${UI.esc(d.pack_size)}${meta.upp > 1 ? ` · <b>${meta.upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}</b>` : ''}</div>` : (meta.upp > 1 ? `<div class="muted small"><b>${meta.upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}</b></div>` : ''));
               } },
               { label: 'HSN', render: (d) => d.hsn ? `<code>${UI.esc(d.hsn)}</code>` : '—' },
               { label: 'Schedule', render: (d) => d.schedule_type ? UI.badge(d.schedule_type, (d.schedule_type === 'H' || d.schedule_type === 'H1' || d.schedule_type === 'X') ? 'warn' : '') : '—' },
               { label: 'MRP / Rate', num: true, render: (d) => {
-                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                const meta = unitMeta(d);
                 const stripMrp = d.strip_mrp != null ? d.strip_mrp : d.mrp;
                 const stripCost = d.strip_purchase_price != null ? d.strip_purchase_price : d.purchase_price;
-                const unitMrp = stripMrp != null ? UI.round2(stripMrp / upp) : null;
-                const unitCost = stripCost != null ? UI.round2(stripCost / upp) : null;
-                if (upp > 1) {
-                  return `<b>${UI.money(unitMrp)}</b> <span class="muted small">/ tab</span>` +
-                    `<div class="muted small">Strip: ${UI.money(stripMrp)}${unitCost != null ? ` · Cost: ${UI.money(unitCost)}/tab (${UI.money(stripCost)}/strip)` : ''}</div>`;
+                const uMrp = stripMrp != null ? unitMrpOf(stripMrp, meta.upp) : null;
+                const uCost = stripCost != null ? unitMrpOf(stripCost, meta.upp) : null;
+                if (meta.upp > 1) {
+                  return `<b>${UI.money(uMrp)}</b> <span class="muted small">/ ${UI.esc(meta.unitShort)}</span>` +
+                    `<div class="muted small">${UI.titleise(meta.packLabel)}: ${UI.money(stripMrp)}${uCost != null ? ` · Cost: ${UI.money(uCost)}/${UI.esc(meta.unitShort)} (${UI.money(stripCost)}/${UI.esc(meta.packLabel)})` : ''}</div>`;
                 }
                 return `<b>${UI.money(d.mrp)}</b>${d.purchase_price ? `<div class="muted small">Cost: ${UI.money(d.purchase_price)}</div>` : ''}`;
               } },
               { label: 'On hand', num: true, render: (d) => {
-                const upp = Math.max(1, Number(d.units_per_pack) || 1);
+                const meta = unitMeta(d);
                 const isLow = d.on_hand <= d.reorder_level;
                 const color = isLow ? 'color:var(--danger)' : '';
-                if (upp > 1) {
-                  const tabs = Math.round(d.on_hand * upp);
-                  return `<b style="${color}">${UI.esc(d.on_hand)} strips</b><div class="muted small">${tabs} tabs</div>`;
+                if (meta.upp > 1) {
+                  return `<b style="${color}">${fmtQty(d.on_hand)} ${UI.esc(meta.packPlural)}</b><div class="muted small">${fmtQty(d.on_hand * meta.upp)} ${UI.esc(meta.unitShort)}</div>`;
                 }
-                return isLow ? `<b style="${color}">${UI.esc(d.on_hand)}</b>` : UI.esc(d.on_hand);
+                return isLow ? `<b style="${color}">${fmtQty(d.on_hand)}</b>` : fmtQty(d.on_hand);
               } },
               { label: 'Next expiry', render: (d) => d.next_expiry ? UI.esc(UI.date(d.next_expiry)) : '—' },
               ...(canEdit ? [{ label: '', render: (d) => `<button class="btn ghost sm edit-drug" data-id="${d.id}" title="Edit medicine">✏️</button>` }] : []),
@@ -739,20 +854,34 @@
             <th class="num">Already given</th><th class="num">Dispense now</th><th class="num">Stock</th><th>Status</th>
           </tr></thead><tbody>
             ${data.prescriptions.map((p) => {
-              const upp = Math.max(1, Number(p.units_per_pack) || 1);
-              const remaining = Math.max((p.quantity || 0) - (p.dispensed_qty || 0), 0);
-              const onHandTabs = Math.round(p.on_hand * upp);
-              const canGive = p.drug_id && remaining > 0 && onHandTabs > 0;
+              const meta = unitMeta(p);
+              const upp = meta.upp;
+              const remaining = Math.max((Number(p.quantity) || 0) - (Number(p.dispensed_qty) || 0), 0);
+              const onHandUnits = UI.round2((Number(p.on_hand) || 0) * upp);
+              const canGive = p.drug_id && remaining > 0 && onHandUnits > 0;
+              const rxUnit = p.dose_unit || meta.unitShort;
+              const isMlDiffUnit = meta.isMl && upp > 1 && String(rxUnit).toLowerCase() !== 'ml';
+              const maxQty = isMlDiffUnit ? onHandUnits : Math.min(remaining, onHandUnits);
+              const defQty = canGive ? Math.min(remaining, onHandUnits) : 0;
+              const allowFrac = meta.isMl;
               return `<tr>
                 <td><input type="checkbox" data-rx="${p.id}" data-drug="${p.drug_id || ''}"${canGive ? ' checked' : ' disabled'}></td>
-                <td><b>${UI.esc(p.drug_name)}</b><div class="muted small">${UI.esc(p.master_name ? p.strength || '' : 'not in formulary')}${upp > 1 ? ` · <b>${upp} tabs/strip</b>` : ''}</div></td>
+                <td><b>${UI.esc(p.drug_name)}</b><div class="muted small">${UI.esc(p.master_name ? p.strength || '' : 'not in formulary')}${upp > 1 ? ` · <b>${upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}</b>` : ''}</div></td>
                 <td>${UI.esc(p.dose || '')} ${UI.esc(p.frequency || '')} · ${UI.esc(p.duration_days || '?')} days
                   ${p.instructions ? `<div class="muted small">${UI.esc(p.instructions)}</div>` : ''}</td>
-                <td class="num">${UI.esc(p.quantity || 0)} tabs</td>
-                <td class="num">${UI.esc(p.dispensed_qty || 0)} tabs</td>
-                <td class="num"><input type="number" data-qty="${p.id}" value="${canGive ? Math.min(remaining, onHandTabs) : 0}"
-                  min="0" max="${Math.min(remaining, onHandTabs)}" style="width:80px;text-align:right"${canGive ? '' : ' disabled'}> tabs</td>
-                <td class="num">${onHandTabs <= 0 ? '<b style="color:var(--danger)">0</b>' : (upp > 1 ? `<b>${onHandTabs}</b> tabs<div class="muted small">${p.on_hand} strips</div>` : UI.esc(p.on_hand))}</td>
+                <td class="num">${UI.esc(p.quantity || 0)} ${UI.esc(rxUnit)}</td>
+                <td class="num">${UI.esc(p.dispensed_qty || 0)} ${UI.esc(meta.unitShort)}</td>
+                <td class="num"><div style="display:inline-flex;align-items:center;gap:4px">
+                  <input type="number" data-qty="${p.id}" value="${defQty}"
+                    min="0" step="${allowFrac ? 'any' : '1'}" max="${maxQty}" style="width:76px;text-align:right"${canGive ? '' : ' disabled'}>
+                  ${upp > 1
+                    ? `<select data-dunit="${p.id}" style="padding:4px 6px;font-size:12px;border-radius:4px"${canGive ? '' : ' disabled'}>
+                        <option value="${UI.esc(meta.unitLabel)}" selected>${UI.esc(meta.unitShort)}</option>
+                        <option value="${UI.esc(meta.packLabel)}">${UI.titleise(meta.packLabel)}</option>
+                      </select>`
+                    : `<span class="muted small">${UI.esc(meta.unitShort)}</span>`}
+                </div></td>
+                <td class="num">${onHandUnits <= 0 ? '<b style="color:var(--danger)">0</b>' : (upp > 1 ? `<b>${fmtQty(onHandUnits)}</b> ${UI.esc(meta.unitShort)}<div class="muted small">${fmtQty(p.on_hand)} ${UI.esc(meta.packPlural)}</div>` : fmtQty(p.on_hand))}</td>
                 <td>${UI.statusBadge(p.status)}</td>
               </tr>`;
             }).join('') || '<tr><td colspan="8">' + UI.empty('No prescription for this visit.', '💊') + '</td></tr>'}
@@ -785,14 +914,20 @@
      * to give, so the total has to be re-read from the screen each time rather
      * than worked out once when it was drawn.
      */
+    const unitOf = (rxId, rx) => {
+      const sel = el.querySelector(`[data-dunit="${rxId}"]`);
+      return sel ? sel.value : unitMeta(rx).unitLabel;
+    };
+
     const chosen = () => [...el.querySelectorAll('[data-rx]:checked')].map((cb) => {
       const rx = data.prescriptions.find((p) => String(p.id) === cb.dataset.rx);
       const qty = Number(el.querySelector(`[data-qty="${cb.dataset.rx}"]`).value) || 0;
-      return { rx, qty };
+      const unit = rx ? unitOf(cb.dataset.rx, rx) : 'unit';
+      return { rx, qty, unit };
     }).filter((c) => c.rx && c.qty > 0);
 
     const drawTotal = () => {
-      const lines = chosen().map((c) => ({ total: priceLine(c.rx, c.qty), taxPct: c.rx.tax_pct }));
+      const lines = chosen().map((c) => ({ total: priceLine(c.rx, c.qty, c.unit), taxPct: c.rx.tax_pct }));
       const mrpTotal = UI.round2(lines.reduce((a, l) => a + l.total, 0));
       const t = billTotals(lines, discountAsked(el, mrpTotal));
       el.querySelector('#disp-total').innerHTML = lines.length
@@ -804,6 +939,29 @@
 
     // The discount in rupees, whichever way it was typed.
     let billDiscount = 0;
+    el.querySelectorAll('[data-dunit]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const id = sel.dataset.dunit;
+        const rx = data.prescriptions.find((p) => String(p.id) === id);
+        const inp = el.querySelector(`[data-qty="${id}"]`);
+        if (rx && inp) {
+          const meta = unitMeta(rx);
+          const upp = meta.upp;
+          const whole = isWholePackUnit(sel.value);
+          if (whole) {
+            inp.step = '1';
+            inp.max = rx.on_hand;
+            inp.value = Math.max(1, Math.min(Math.round((Number(inp.value) || 1) / upp) || 1, Math.floor(rx.on_hand) || 1));
+          } else {
+            inp.step = meta.isMl ? 'any' : '1';
+            const onHandUnits = UI.round2((Number(rx.on_hand) || 0) * upp);
+            inp.max = onHandUnits;
+            inp.value = UI.round2((Number(inp.value) || 1) * upp);
+          }
+        }
+        drawTotal();
+      });
+    });
     el.querySelectorAll('[data-rx], [data-qty], [name=discountValue], [name=discountMode]')
       .forEach((f) => {
         f.addEventListener('input', drawTotal);
@@ -814,10 +972,12 @@
     el.querySelector('#do-dispense').addEventListener('click', async (e) => {
       const items = [...el.querySelectorAll('[data-rx]:checked')].map((cb) => {
         const id = cb.dataset.rx;
+        const rx = data.prescriptions.find((p) => String(p.id) === id);
         return {
           prescriptionId: Number(id),
           drugId: Number(cb.dataset.drug),
           qty: Number(el.querySelector(`[data-qty="${id}"]`).value),
+          unit: rx ? unitOf(id, rx) : undefined,
         };
       }).filter((i) => i.qty > 0 && i.drugId);
 
@@ -958,7 +1118,7 @@
                     <code>${UI.esc(i.batch_no || '—')}</code>
                     <div class="muted small">${i.expiry_date ? `Exp: ${UI.esc(monthYear(i.expiry_date))}` : ''}</div>
                   </td>
-                  <td class="num">${UI.esc(i.qty)}</td>
+                  <td class="num">${UI.esc(i.qty)}${i.unit ? ` <span class="muted small">${UI.esc(i.unit)}</span>` : ''}</td>
                   <td class="num">${UI.money(i.mrp)}</td>
                   <td class="num">${UI.esc(i.tax_pct || 0)}%</td>
                   <td class="num"><b>${UI.money(Number(i.mrp) * Number(i.qty))}</b></td>
@@ -1135,7 +1295,7 @@
                 <div style="font-weight:600">${UI.esc(i.drug_name)}${i.strength ? ' ' + UI.esc(i.strength) : ''}</div>
                 ${details ? `<div class="inv-sub">${details}</div>` : ''}
               </td>
-              <td class="num">${UI.esc(i.qty)}</td>
+              <td class="num">${UI.esc(i.qty)}${i.unit ? ' ' + UI.esc(i.unit) : ''}</td>
               <td class="num">${UI.money(i.mrp)}</td>
               <td class="num">${UI.money(Number(i.mrp) * Number(i.qty))}</td></tr>`;
           }).join('') || '<tr><td colspan="5">No medicines on this bill.</td></tr>'}
@@ -1255,7 +1415,7 @@
               </tr>
               <tr>
                 <td class="r-l">&nbsp;</td>
-                <td class="r-r">${UI.esc(i.qty)}</td>
+                <td class="r-r">${UI.esc(i.qty)}${i.unit ? ' ' + UI.esc(i.unit) : ''}</td>
                 <td class="r-r">${Number(i.mrp).toFixed(2)}</td>
                 <td class="r-r"><b>${Number(i.mrp * i.qty).toFixed(2)}</b></td>
               </tr>`).join('')}
@@ -1531,17 +1691,20 @@
         body: `<form id="rc-form">
           ${UI.field({ name: 'drugId', label: 'Medicine', required: true,
             options: [{ value: '', label: '— select —' }].concat(drugs.map((d) => {
-              const upp = Math.max(1, Number(d.units_per_pack) || 1);
-              return { value: d.id, label: `${d.name} ${d.strength || ''} — on hand ${d.on_hand} strips (${Math.round(d.on_hand * upp)} tabs)` };
+              const meta = unitMeta(d);
+              const stockTxt = meta.upp > 1
+                ? `${fmtQty(d.on_hand)} ${meta.packPlural} (${fmtQty(d.on_hand * meta.upp)} ${meta.unitShort})`
+                : `${fmtQty(d.on_hand)}`;
+              return { value: d.id, label: `${d.name} ${d.strength || ''} — on hand ${stockTxt}` };
             })) })}
           <div class="grid c2">
             ${UI.field({ name: 'batchNo', label: 'Batch number', required: true })}
             ${UI.field({ name: 'expiryDate', label: 'Expiry date', type: 'date', required: true })}
           </div>
           <div class="grid c3">
-            ${UI.field({ name: 'qty', label: 'Quantity (Strips / Packs)', type: 'number', min: 1, required: true })}
-            ${UI.field({ name: 'mrp', label: 'Strip MRP (₹)', type: 'number', step: '0.01' })}
-            ${UI.field({ name: 'purchasePrice', label: 'Strip Cost (₹)', type: 'number', step: '0.01' })}
+            ${UI.field({ name: 'qty', label: 'Quantity (Strips / Bottles / Packs)', type: 'number', min: 1, required: true })}
+            ${UI.field({ name: 'mrp', label: 'Pack / Bottle MRP (₹)', type: 'number', step: '0.01' })}
+            ${UI.field({ name: 'purchasePrice', label: 'Pack / Bottle Cost (₹)', type: 'number', step: '0.01' })}
           </div>
           <div id="rc-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:8px 12px;border-radius:6px;margin:8px 0;color:#166534;font-size:12px;line-height:1.5">
             Select a medicine to see unit conversion and prices.
@@ -1553,17 +1716,18 @@
           const updateRcHelper = () => {
             const drugId = Number(modal.querySelector('[name=drugId]').value);
             const drug = drugs.find((d) => d.id === drugId);
-            const upp = drug ? Math.max(1, Number(drug.units_per_pack) || 1) : 10;
+            const meta = unitMeta(drug || { form: 'tablet', units_per_pack: 10 });
+            const upp = meta.upp;
             const qty = Number(modal.querySelector('[name=qty]').value) || 0;
             const mrp = Number(modal.querySelector('[name=mrp]').value) || (drug ? (drug.strip_mrp || drug.mrp || 0) : 0);
             const cost = Number(modal.querySelector('[name=purchasePrice]').value) || (drug ? (drug.strip_purchase_price || drug.purchase_price || 0) : 0);
-            const uMrp = upp > 0 ? (mrp / upp).toFixed(2) : '0.00';
-            const uCost = upp > 0 ? (cost / upp).toFixed(2) : '0.00';
+            const uMrp = unitMrpOf(mrp, upp).toFixed(2);
+            const uCost = unitMrpOf(cost, upp).toFixed(2);
             const helper = modal.querySelector('#rc-pricing-helper');
             if (helper) {
-              helper.innerHTML = `💡 <b>Total Received:</b> ${qty} strip(s) = <b>${Math.round(qty * upp)} tablet(s)</b> (${upp} tabs/strip).<br>` +
-                `• Unit Sale Rate: <b>₹${uMrp} / tablet</b> (Strip: ₹${mrp.toFixed(2)})<br>` +
-                `• Unit Purchase Cost: <b>₹${uCost} / tablet</b> (Strip: ₹${cost.toFixed(2)})`;
+              helper.innerHTML = `💡 <b>Total Received:</b> ${qty} ${UI.esc(meta.packLabel)}(s) = <b>${fmtQty(qty * upp)} ${UI.esc(meta.unitShort)}</b> (${upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}).<br>` +
+                `• Unit Sale Rate: <b>₹${uMrp} / ${UI.esc(meta.unitShort)}</b> (${UI.titleise(meta.packLabel)}: ₹${mrp.toFixed(2)})<br>` +
+                `• Unit Purchase Cost: <b>₹${uCost} / ${UI.esc(meta.unitShort)}</b> (${UI.titleise(meta.packLabel)}: ₹${cost.toFixed(2)})`;
             }
           };
           modal.querySelector('[name=drugId]').addEventListener('change', (e) => {
@@ -1590,8 +1754,96 @@
     });
   }
 
+  const DRUG_FORMS = [
+    '', 'tablet', 'capsule', 'syrup', 'injection', 'infusion', 'iv_fluid', 'solution',
+    'suspension', 'drops', 'respule', 'ointment', 'cream', 'gel', 'lotion', 'wash',
+    'powder', 'sachet', 'inhaler', 'spray', 'patch', 'suppository', 'shampoo', 'consumable', 'other',
+  ];
+
+  function drugFormMetaLabels(form, packSize, strength) {
+    const f = String(form || '').toLowerCase().trim();
+    if (f === 'tablet' || f === 'capsule') {
+      const u = f === 'capsule' ? 'capsule' : 'tablet';
+      return {
+        uppLabel: `${UI.titleise(u)}s / Units per Strip`,
+        mrpLabel: 'Strip MRP (₹)',
+        costLabel: 'Strip Cost (₹)',
+        reorderLabel: 'Reorder (strips)',
+        packWord: 'Strip / Pack',
+        unitWord: u,
+        isMl: false,
+      };
+    }
+    if (ML_FORMS.has(f) || /\b\d+\s*M{1,2}L\b/i.test(packSize || '')) {
+      const packWord = f === 'injection' ? 'Vial / Pack' : 'Bottle / Pack';
+      return {
+        uppLabel: `Volume (ml) / Units per ${f === 'injection' ? 'Vial' : 'Bottle'}`,
+        mrpLabel: `${f === 'injection' ? 'Vial' : 'Bottle'} MRP (₹)`,
+        costLabel: `${f === 'injection' ? 'Vial' : 'Bottle'} Cost (₹)`,
+        reorderLabel: `Reorder (${f === 'injection' ? 'vials' : 'bottles'})`,
+        packWord,
+        unitWord: 'ml',
+        isMl: true,
+      };
+    }
+    return {
+      uppLabel: 'Units per Pack',
+      mrpLabel: 'Pack MRP (₹)',
+      costLabel: 'Pack Cost (₹)',
+      reorderLabel: 'Reorder (packs)',
+      packWord: 'Pack',
+      unitWord: 'unit',
+      isMl: false,
+    };
+  }
+
+  function syncDrugPricingModal(modal, { autoParseMl = false } = {}) {
+    const formEl = modal.querySelector('[name=form]');
+    const packEl = modal.querySelector('[name=packSize]');
+    const strEl = modal.querySelector('[name=strength]');
+    const uppEl = modal.querySelector('[name=unitsPerPack]');
+    const mrpEl = modal.querySelector('[name=mrp]');
+    const costEl = modal.querySelector('[name=purchasePrice]');
+    const reorderEl = modal.querySelector('[name=reorderLevel]');
+    const helper = modal.querySelector('#ed-pricing-helper, #ad-pricing-helper');
+
+    const formVal = formEl ? formEl.value : '';
+    const packVal = packEl ? packEl.value : '';
+    const strVal = strEl ? strEl.value : '';
+    if (autoParseMl && ML_FORMS.has(String(formVal).toLowerCase())) {
+      const ml = parseMlVolume(formVal, packVal, strVal);
+      if (ml > 1) uppEl.value = ml;
+    }
+
+    const labels = drugFormMetaLabels(formVal, packVal, strVal);
+    const setLabel = (el, text) => {
+      const span = el && el.closest('label') && el.closest('label').querySelector('span');
+      if (span) span.textContent = text;
+    };
+    setLabel(uppEl, labels.uppLabel);
+    setLabel(mrpEl, labels.mrpLabel);
+    setLabel(costEl, labels.costLabel);
+    setLabel(reorderEl, labels.reorderLabel);
+
+    const packUnits = Math.max(1, Number(uppEl.value) || 1);
+    const mrpVal = Number(mrpEl.value) || 0;
+    const costVal = Number(costEl.value) || 0;
+    const uMrp = unitMrpOf(mrpVal, packUnits).toFixed(2);
+    const uCost = unitMrpOf(costVal, packUnits).toFixed(2);
+    if (helper) {
+      helper.innerHTML = `
+        <b>💡 ${UI.esc(labels.packWord)} &amp; Unit Pricing Breakdown:</b><br>
+        • 1 ${UI.esc(labels.packWord)} = <b>${packUnits}</b> ${UI.esc(labels.unitWord)}${labels.unitWord === 'ml' ? '' : '(s)'}
+          ${labels.isMl && packUnits === 1 ? ' <span class="muted">(set Volume in ml above, e.g. 100 for 100 ml, to bill partial ml doses)</span>' : ''}<br>
+        • Sale Rate: <b>₹${uMrp} per ${UI.esc(labels.unitWord)}</b> (₹${mrpVal.toFixed(2)} ÷ ${packUnits} = ₹${uMrp})<br>
+        • Purchase Cost: <b>₹${uCost} per ${UI.esc(labels.unitWord)}</b> (₹${costVal.toFixed(2)} ÷ ${packUnits} = ₹${uCost})
+      `;
+    }
+  }
+
   function openEditDrug(drug, reloadFn) {
     const upp = Math.max(1, Number(drug.units_per_pack) || 1);
+    const labels = drugFormMetaLabels(drug.form, drug.pack_size, drug.strength);
     UI.modal({
       title: `Edit medicine — ${drug.name}`,
       body: `<form id="ed-form">
@@ -1604,7 +1856,7 @@
           ${UI.field({ name: 'genericName', label: 'Generic name', value: drug.generic_name || drug.combo || '' })}
         </div>
         <div class="grid c2">
-          ${UI.field({ name: 'form', label: 'Form', value: drug.form || '', options: ['','tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','solution','suspension','spray','patch','suppository','lotion','other'] })}
+          ${UI.field({ name: 'form', label: 'Form', value: drug.form || '', options: DRUG_FORMS })}
           ${UI.field({ name: 'strength', label: 'Strength', value: drug.strength || '' })}
         </div>
         <div class="grid c2">
@@ -1612,15 +1864,15 @@
           ${UI.field({ name: 'manufacturer', label: 'Manufacturer', value: drug.manufacturer || '' })}
         </div>
         <div class="grid c3">
-          ${UI.field({ name: 'packSize', label: 'Pack size text', value: drug.pack_size || '', placeholder: 'e.g. 10S, 10x6' })}
-          ${UI.field({ name: 'unitsPerPack', label: 'Tablets / Units per Strip', type: 'number', min: 1, value: upp, required: true })}
+          ${UI.field({ name: 'packSize', label: 'Pack size text', value: drug.pack_size || '', placeholder: 'e.g. 10S, 100 ml' })}
+          ${UI.field({ name: 'unitsPerPack', label: labels.uppLabel, type: 'number', min: 1, value: upp, required: true })}
           ${UI.field({ name: 'scheduleType', label: 'Schedule', value: drug.schedule_type || '', options: ['', 'OTC', 'H', 'H1', 'X'] })}
         </div>
         <div class="grid c4">
-          ${UI.field({ name: 'mrp', label: 'Strip MRP (₹)', type: 'number', step: '0.01', value: drug.strip_mrp != null ? drug.strip_mrp : (drug.mrp || '') })}
-          ${UI.field({ name: 'purchasePrice', label: 'Strip Cost (₹)', type: 'number', step: '0.01', value: drug.strip_purchase_price != null ? drug.strip_purchase_price : (drug.purchase_price || '') })}
+          ${UI.field({ name: 'mrp', label: labels.mrpLabel, type: 'number', step: '0.01', value: drug.strip_mrp != null ? drug.strip_mrp : (drug.mrp || '') })}
+          ${UI.field({ name: 'purchasePrice', label: labels.costLabel, type: 'number', step: '0.01', value: drug.strip_purchase_price != null ? drug.strip_purchase_price : (drug.purchase_price || '') })}
           ${UI.field({ name: 'taxPct', label: 'GST %', type: 'number', value: drug.tax_pct != null ? drug.tax_pct : 12 })}
-          ${UI.field({ name: 'reorderLevel', label: 'Reorder (strips)', type: 'number', value: drug.reorder_level != null ? drug.reorder_level : 20 })}
+          ${UI.field({ name: 'reorderLevel', label: labels.reorderLabel, type: 'number', value: drug.reorder_level != null ? drug.reorder_level : 20 })}
         </div>
         <div id="ed-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:10px 14px;border-radius:6px;margin:10px 0;color:#166534;font-size:13px;line-height:1.6">
         </div>
@@ -1632,26 +1884,17 @@
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Save changes</button>`,
       onMount(modal) {
-        const updateCalc = () => {
-          const packUnits = Math.max(1, Number(modal.querySelector('[name=unitsPerPack]').value) || 1);
-          const mrpVal = Number(modal.querySelector('[name=mrp]').value) || 0;
-          const costVal = Number(modal.querySelector('[name=purchasePrice]').value) || 0;
-          const uMrp = packUnits > 0 ? (mrpVal / packUnits).toFixed(2) : '0.00';
-          const uCost = packUnits > 0 ? (costVal / packUnits).toFixed(2) : '0.00';
-          const helper = modal.querySelector('#ed-pricing-helper');
-          if (helper) {
-            helper.innerHTML = `
-              <b>💡 Strip &amp; Unit Pricing Breakdown:</b><br>
-              • 1 Strip/Pack = <b>${packUnits}</b> individual tablet(s) / unit(s)<br>
-              • Sale Rate: <b>₹${uMrp} per tablet</b> (₹${mrpVal.toFixed(2)} ÷ ${packUnits} = ₹${uMrp})<br>
-              • Purchase Cost: <b>₹${uCost} per tablet</b> (₹${costVal.toFixed(2)} ÷ ${packUnits} = ₹${uCost})
-            `;
-          }
-        };
         modal.querySelectorAll('[name=unitsPerPack], [name=mrp], [name=purchasePrice]').forEach((el) => {
-          el.addEventListener('input', updateCalc);
+          el.addEventListener('input', () => syncDrugPricingModal(modal));
         });
-        updateCalc();
+        modal.querySelector('[name=form]').addEventListener('change', () => {
+          const curUpp = Number(modal.querySelector('[name=unitsPerPack]').value) || 1;
+          syncDrugPricingModal(modal, { autoParseMl: curUpp <= 1 });
+        });
+        modal.querySelector('[name=packSize]').addEventListener('input', () => {
+          syncDrugPricingModal(modal, { autoParseMl: true });
+        });
+        syncDrugPricingModal(modal);
       },
       async onAction(act, modal) {
         if (act !== 'save') return;
@@ -1677,11 +1920,11 @@
           ${UI.field({ name: 'genericName', label: 'Generic name' })}
         </div>
         <div class="grid c2">
-          ${UI.field({ name: 'form', label: 'Form', options: ['tablet','capsule','syrup','injection','ointment','drops','sachet','inhaler','cream','gel','powder','suspension','other'] })}
-          ${UI.field({ name: 'strength', label: 'Strength' })}
+          ${UI.field({ name: 'form', label: 'Form', options: DRUG_FORMS.filter(Boolean) })}
+          ${UI.field({ name: 'strength', label: 'Strength', placeholder: 'e.g. 500 mg, 100 ml' })}
         </div>
         <div class="grid c3">
-          ${UI.field({ name: 'packSize', label: 'Pack size text', placeholder: 'e.g. 10S, 10x6' })}
+          ${UI.field({ name: 'packSize', label: 'Pack size text', placeholder: 'e.g. 10S, 100 ml' })}
           ${UI.field({ name: 'unitsPerPack', label: 'Tablets / Units per Strip', type: 'number', min: 1, value: 10, required: true })}
           ${UI.field({ name: 'scheduleType', label: 'Schedule', options: ['', 'OTC', 'H', 'H1', 'X'] })}
         </div>
@@ -1700,35 +1943,31 @@
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Add</button>`,
       onMount(modal) {
-        const updateAddCalc = () => {
-          const packUnits = Math.max(1, Number(modal.querySelector('[name=unitsPerPack]').value) || 1);
-          const mrpVal = Number(modal.querySelector('[name=mrp]').value) || 0;
-          const costVal = Number(modal.querySelector('[name=purchasePrice]').value) || 0;
-          const uMrp = packUnits > 0 ? (mrpVal / packUnits).toFixed(2) : '0.00';
-          const uCost = packUnits > 0 ? (costVal / packUnits).toFixed(2) : '0.00';
-          const helper = modal.querySelector('#ad-pricing-helper');
-          if (helper) {
-            helper.innerHTML = `
-              <b>💡 Strip &amp; Unit Pricing Breakdown:</b><br>
-              • 1 Strip/Pack = <b>${packUnits}</b> individual tablet(s) / unit(s)<br>
-              • Sale Rate: <b>₹${uMrp} per tablet</b> (₹${mrpVal.toFixed(2)} ÷ ${packUnits} = ₹${uMrp})<br>
-              • Purchase Cost: <b>₹${uCost} per tablet</b> (₹${costVal.toFixed(2)} ÷ ${packUnits} = ₹${uCost})
-            `;
-          }
-        };
         modal.querySelectorAll('[name=unitsPerPack], [name=mrp], [name=purchasePrice]').forEach((el) => {
-          el.addEventListener('input', updateAddCalc);
+          el.addEventListener('input', () => syncDrugPricingModal(modal));
         });
         modal.querySelector('[name=form]').addEventListener('change', (e) => {
-          const isTabletOrCap = e.target.value === 'tablet' || e.target.value === 'capsule';
-          if (!isTabletOrCap) {
-            modal.querySelector('[name=unitsPerPack]').value = 1;
-          } else {
+          const f = e.target.value;
+          const isTabletOrCap = f === 'tablet' || f === 'capsule';
+          if (isTabletOrCap) {
             modal.querySelector('[name=unitsPerPack]').value = 10;
+          } else {
+            const parsed = parseMlVolume(
+              f,
+              modal.querySelector('[name=packSize]').value,
+              modal.querySelector('[name=strength]').value
+            );
+            modal.querySelector('[name=unitsPerPack]').value = parsed;
           }
-          updateAddCalc();
+          syncDrugPricingModal(modal);
         });
-        updateAddCalc();
+        modal.querySelector('[name=packSize]').addEventListener('input', () => {
+          syncDrugPricingModal(modal, { autoParseMl: true });
+        });
+        modal.querySelector('[name=strength]').addEventListener('input', () => {
+          syncDrugPricingModal(modal, { autoParseMl: true });
+        });
+        syncDrugPricingModal(modal);
       },
       async onAction(act, modal) {
         if (act !== 'save') return;

@@ -8,6 +8,22 @@
   'use strict';
 
   const money = (v) => UI.money(v);
+  const fmtQty = (n) => {
+    const v = UI.round2(n);
+    return Number.isInteger(v) ? UI.num(v) : UI.num(v, 2);
+  };
+  const drugMeta = (d) => {
+    const upp = Math.max(1, Number(d && d.units_per_pack) || 1);
+    const f = String((d && d.form) || '').toLowerCase().trim();
+    if (f === 'tablet' || f === 'capsule') {
+      return { upp, pack: 'strip', packs: 'strips', unit: f === 'capsule' ? 'capsule' : 'tablet', short: f === 'capsule' ? 'cap' : 'tab' };
+    }
+    if (d && d.is_ml) {
+      const pack = f === 'injection' ? 'vial' : 'bottle';
+      return { upp, pack, packs: pack + 's', unit: 'ml', short: 'ml' };
+    }
+    return { upp, pack: 'pack', packs: 'packs', unit: 'unit', short: 'unit' };
+  };
   const isPharmacist = () => APP.can(['pharmacy']);
   const isOwner = () => APP.user && APP.user.role === 'owner';
   const canPrint = () => APP.can(['pharmacy', 'nurse', 'reception', 'cashier']);
@@ -600,17 +616,17 @@
                 ${UI.field({ name: 'drugId', label: 'Medicine', required: true,
                   options: [{ value: '', label: '— select —' }].concat(
                     drugs.map((d) => {
-                      const upp = Math.max(1, Number(d.units_per_pack) || 1);
-                      return { value: d.id, label: `${d.name} ${d.strength || ''}${upp > 1 ? ` (${upp} tabs/strip)` : ''}`.trim() };
+                      const m = drugMeta(d);
+                      return { value: d.id, label: `${d.name} ${d.strength || ''}${m.upp > 1 ? ` (${m.upp} ${m.short}/${m.pack})` : ''}`.trim() };
                     })) })}
                 ${UI.field({ name: 'batchNo', label: 'Batch number', required: true })}
                 ${UI.field({ name: 'expiryDate', label: 'Expiry', type: 'date', required: true })}
-                ${UI.field({ name: 'qty', label: 'Quantity (Strips)', type: 'number', min: 1, required: true })}
+                ${UI.field({ name: 'qty', label: 'Quantity (Strips / Bottles)', type: 'number', min: 1, required: true })}
               </div>
               <div class="grid c4">
-                ${UI.field({ name: 'freeQty', label: 'Free quantity (Strips)', type: 'number', min: 0, value: 0 })}
-                ${UI.field({ name: 'purchasePrice', label: 'Cost per strip (₹)', type: 'number', step: '0.01' })}
-                ${UI.field({ name: 'mrp', label: 'MRP per strip (₹)', type: 'number', step: '0.01' })}
+                ${UI.field({ name: 'freeQty', label: 'Free quantity (Packs)', type: 'number', min: 0, value: 0 })}
+                ${UI.field({ name: 'purchasePrice', label: 'Cost per pack (₹)', type: 'number', step: '0.01' })}
+                ${UI.field({ name: 'mrp', label: 'MRP per pack (₹)', type: 'number', step: '0.01' })}
                 ${UI.field({ name: 'discountPct', label: 'Discount %', type: 'number', step: '0.01', value: 0 })}
               </div>
               <div id="gr-pricing-helper" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:6px 12px;border-radius:6px;margin:8px 0;color:#166534;font-size:12px">
@@ -659,18 +675,19 @@
         const updateGrHelper = () => {
           const drugId = Number(lineForm.querySelector('[name=drugId]').value);
           const drug = drugs.find((d) => d.id === drugId);
-          const upp = drug ? Math.max(1, Number(drug.units_per_pack) || 1) : 10;
+          const m = drugMeta(drug || { form: 'tablet', units_per_pack: 10 });
+          const upp = m.upp;
           const qty = Number(lineForm.querySelector('[name=qty]').value) || 0;
           const free = Number(lineForm.querySelector('[name=freeQty]').value) || 0;
-          const totalStrips = qty + free;
+          const totalPacks = qty + free;
           const mrp = Number(lineForm.querySelector('[name=mrp]').value) || (drug ? (drug.strip_mrp || drug.mrp || 0) : 0);
           const cost = Number(lineForm.querySelector('[name=purchasePrice]').value) || (drug ? (drug.strip_purchase_price || drug.purchase_price || 0) : 0);
           const uMrp = upp > 0 ? (mrp / upp).toFixed(2) : '0.00';
           const uCost = upp > 0 ? (cost / upp).toFixed(2) : '0.00';
           const helper = modal.querySelector('#gr-pricing-helper');
           if (helper) {
-            helper.innerHTML = `💡 <b>Total Received:</b> ${totalStrips} strips = <b>${Math.round(totalStrips * upp)} tablets</b> (${upp} tabs/strip).<br>` +
-              `• Strip Cost: <b>₹${cost.toFixed(2)}</b> (₹${uCost} / tablet) · Strip MRP: <b>₹${mrp.toFixed(2)}</b> (₹${uMrp} / tablet)`;
+            helper.innerHTML = `💡 <b>Total Received:</b> ${totalPacks} ${UI.esc(m.packs)} = <b>${fmtQty(totalPacks * upp)} ${UI.esc(m.unit)}${m.unit === 'ml' ? '' : 's'}</b> (${upp} ${UI.esc(m.short)}/${UI.esc(m.pack)}).<br>` +
+              `• ${UI.titleise(m.pack)} Cost: <b>₹${cost.toFixed(2)}</b> (₹${uCost} / ${UI.esc(m.short)}) · ${UI.titleise(m.pack)} MRP: <b>₹${mrp.toFixed(2)}</b> (₹${uMrp} / ${UI.esc(m.short)})`;
           }
         };
 
@@ -892,18 +909,18 @@
           `<div class="muted small"><code>${UI.esc(r.code)}</code> ${UI.esc(r.strength || '')} ${UI.esc(r.form || '')}` +
           `${r.barcode ? ` · ${UI.esc(r.barcode)}` : ''}</div>` },
         { label: 'MFR', render: (r) => r.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(r.mfr)}</span></b>` : (r.manufacturer ? UI.esc(r.manufacturer) : '—') },
-        { label: 'Opening', num: true, render: (r) => UI.num(r.opening) },
-        { label: 'Received', num: true, render: (r) => UI.num(r.inward) },
-        { label: 'Issued', num: true, render: (r) => UI.num(r.outward) },
-        { label: 'Closing', num: true, render: (r) => `<b>${UI.num(r.closing)}</b>` },
+        { label: 'Opening', num: true, render: (r) => fmtQty(r.opening) },
+        { label: 'Received', num: true, render: (r) => fmtQty(r.inward) },
+        { label: 'Issued', num: true, render: (r) => fmtQty(r.outward) },
+        { label: 'Closing', num: true, render: (r) => `<b>${fmtQty(r.closing)}</b>` },
         { label: 'On hand', num: true, render: (r) => (APP.can(['pharmacy'])
           ? `<button type="button" class="linknum" data-set="${r.drug_id}"
                title="Correct the count on the shelf"${r.on_hand <= r.reorder_level
-                 ? ' style="color:var(--danger);font-weight:700"' : ''}>${UI.num(r.on_hand)}</button>`
+                 ? ' style="color:var(--danger);font-weight:700"' : ''}>${fmtQty(r.on_hand)}</button>`
           : (r.on_hand <= r.reorder_level
-            ? `<b style="color:var(--danger)">${UI.num(r.on_hand)}</b>` : UI.num(r.on_hand))) },
+            ? `<b style="color:var(--danger)">${fmtQty(r.on_hand)}</b>` : fmtQty(r.on_hand))) },
         { label: 'Expired', num: true, render: (r) => r.expired_qty
-          ? `<b style="color:var(--danger)">${UI.num(r.expired_qty)}</b>` : '—' },
+          ? `<b style="color:var(--danger)">${fmtQty(r.expired_qty)}</b>` : '—' },
         /*
          * The unit rate — what one strip, bottle or pack is worth — and the
          * value it gives when multiplied by what is on the shelf.
@@ -1004,7 +1021,7 @@
               : `<div class="muted small">Not linked yet.
                  ${isPharmacist() ? '<button class="btn ghost sm" data-act="link">Link a barcode</button>' : ''}</div>`}</div>
           <div><div class="muted small">On hand</div>
-            <div style="font-size:26px;font-weight:700">${UI.num(data.batches.reduce((s, b) => s + b.qty_available, 0))}</div>
+            <div style="font-size:26px;font-weight:700">${fmtQty(data.batches.reduce((s, b) => s + b.qty_available, 0))}</div>
             <div class="muted small">Reorder at ${UI.esc(data.drug.reorder_level)}</div></div>
         </div>
 
@@ -1013,7 +1030,7 @@
           { label: 'Batch', key: 'batch_no' },
           { label: 'Expiry', render: (b) => b.expiry_date < new Date().toISOString().slice(0, 10)
             ? `<b style="color:var(--danger)">${UI.esc(UI.date(b.expiry_date))}</b>` : UI.esc(UI.date(b.expiry_date)) },
-          { label: 'Available', num: true, render: (b) => UI.num(b.qty_available) },
+          { label: 'Available', num: true, render: (b) => fmtQty(b.qty_available) },
           { label: 'MRP', num: true, render: (b) => money(b.mrp) },
           { label: 'Cost', num: true, render: (b) => money(b.purchase_price) },
           { label: 'Barcode', render: (b) => b.barcode ? `<code>${UI.esc(b.barcode)}</code>`
@@ -1027,8 +1044,8 @@
             m.qty_delta > 0 ? 'ok' : 'orange') },
           { label: 'Batch', render: (m) => UI.esc(m.batch_no || '—') },
           { label: 'Qty', num: true, render: (m) => `<b style="color:${m.qty_delta > 0 ? 'var(--ok)' : 'var(--danger)'}">` +
-            `${m.qty_delta > 0 ? '+' : ''}${UI.num(m.qty_delta)}</b>` },
-          { label: 'Balance', num: true, render: (m) => UI.num(m.balance_after) },
+            `${m.qty_delta > 0 ? '+' : ''}${fmtQty(m.qty_delta)}</b>` },
+          { label: 'Balance', num: true, render: (m) => fmtQty(m.balance_after) },
           { label: 'Note', render: (m) => UI.esc(m.notes || '') },
           { label: 'By', render: (m) => UI.esc(m.by_name || 'system') },
         ], data.movements, { emptyText: 'No movement in this period.' })}`,
@@ -1110,7 +1127,7 @@
           `<div class="muted small">${UI.esc(r.strength || '')} ${UI.esc(r.form || '')}` +
           `${r.barcode ? ` · ${UI.esc(r.barcode)}` : ''}</div>` },
         { label: 'Batch', render: (r) => `${UI.esc(r.batch_no)}<div class="muted small">Exp ${UI.esc(UI.date(r.expiry_date))}</div>` },
-        { label: 'Book', num: true, render: (r) => UI.num(r.book_qty) },
+        { label: 'Book', num: true, render: (r) => fmtQty(r.book_qty) },
         { label: 'Counted', num: true, render: (r) =>
           `<input type="number" min="0" step="any" style="width:88px;text-align:right"
             data-count="${r.batch_id}" value="${counts[r.batch_id] === undefined ? '' : counts[r.batch_id]}">` },
@@ -1118,7 +1135,7 @@
           if (counts[r.batch_id] === undefined) return '—';
           const diff = Number(counts[r.batch_id]) - r.book_qty;
           if (!diff) return UI.badge('Matches', 'ok');
-          return `<b style="color:var(--danger)">${diff > 0 ? '+' : ''}${UI.num(diff)}</b>`;
+          return `<b style="color:var(--danger)">${diff > 0 ? '+' : ''}${fmtQty(diff)}</b>`;
         } },
         { label: 'Reason', render: (r) => (counts[r.batch_id] !== undefined
             && Number(counts[r.batch_id]) !== r.book_qty)

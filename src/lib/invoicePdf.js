@@ -413,7 +413,7 @@ function pharmacyInvoice(data) {
     return [
       k + 1,
       desc,
-      i.qty,
+      i.unit ? `${i.qty} ${i.unit}` : i.qty,
       plain(i.mrp),
       plain(Number(i.mrp) * Number(i.qty)),
     ];

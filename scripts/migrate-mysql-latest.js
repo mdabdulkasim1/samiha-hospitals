@@ -534,6 +534,7 @@ async function run() {
       ['doctor_profiles', 'homecare_slot_minutes', 'INT NOT NULL DEFAULT 30'],
 
       ['whatsapp_sessions', 'preferred_lang', 'VARCHAR(8) NULL'],
+      ['pharmacy_sale_items', 'unit', 'VARCHAR(50) NULL'],
     ];
 
     for (const [table, col, def] of columns) {
@@ -584,6 +585,29 @@ async function run() {
       await conn.query("UPDATE lab_tests SET rate_set_at = NOW() WHERE rate_set_at IS NULL AND price > 0");
       await conn.query("REPLACE INTO settings (`key`, value) VALUES ('services.rates_backfilled', NOW())");
       console.log('[migrate] Backfilled rate_set_at for existing priced services and lab tests.');
+    }
+
+    // Backfill ml pack volumes (units_per_pack) for liquid/ml medicines once
+    const [mlFlag] = await conn.query("SELECT `key` FROM settings WHERE `key` = 'pharmacy.ml_units_backfilled'");
+    if (mlFlag.length === 0) {
+      const pharmacy = require('../src/services/pharmacy');
+      const [drugRows] = await conn.query(
+        "SELECT id, form, pack_size, strength, units_per_pack FROM drugs WHERE COALESCE(units_per_pack, 1) <= 1"
+      );
+      let updatedMl = 0;
+      for (const d of drugRows) {
+        const f = String(d.form || '').toLowerCase().trim();
+        if (!pharmacy.ML_FORMS.has(f)) continue;
+        const parsed = pharmacy.parseUnitsPerPack(d.form, d.pack_size, d.strength);
+        if (parsed > 1) {
+          await conn.query('UPDATE drugs SET units_per_pack = ? WHERE id = ?', [parsed, d.id]);
+          updatedMl += 1;
+        }
+      }
+      await conn.query("REPLACE INTO settings (`key`, value) VALUES ('pharmacy.ml_units_backfilled', NOW())");
+      if (updatedMl) {
+        console.log(`[migrate] Backfilled ml volume (units_per_pack) for ${updatedMl} liquid/ml medicine(s).`);
+      }
     }
 
     // Apply auto-branch triggers
