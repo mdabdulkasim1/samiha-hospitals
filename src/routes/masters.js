@@ -147,7 +147,10 @@ router.get('/staff/:id', requireRole('admin', 'reception'), wrap((req, res) => {
 
 router.post('/staff', mayAddStaff, wrap((req, res) => {
   required(req.body, ['name', 'role', 'password']);
-  const staffCode = str(req.body.staffCode) || generate('staff');
+  const staffCode = str(req.body.staffCode) || generate('staff', str(req.body.role));
+  if (db.prepare('SELECT 1 FROM users WHERE staff_code = ?').get(staffCode)) {
+    throw conflict(`Staff code ${staffCode} is already in use.`);
+  }
   const info = db.prepare(
     `INSERT INTO users (staff_code, name, email, phone, password_hash, role, department_id)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -158,10 +161,9 @@ router.post('/staff', mayAddStaff, wrap((req, res) => {
 
   let doctorCodeIssued = null;
   if (req.body.role === 'doctor') {
-    // The code they will be known by on every prescription and report. It is
-    // issued once, on joining, and never changes — printed sheets outlive edits.
-    doctorCodeIssued = str(req.body.doctorCode)
-      || doctorCode(str(req.body.name), config.clinic.code);
+    // Default doctor_code to the generated staff_code (e.g. DOC01, DOC12)
+    // unless a custom code was explicitly supplied.
+    doctorCodeIssued = str(req.body.doctorCode) || staffCode;
     const clash = db.prepare('SELECT user_id FROM doctor_profiles WHERE doctor_code = ?').get(doctorCodeIssued);
     if (clash) throw conflict(`Doctor code ${doctorCodeIssued} is already in use.`);
 

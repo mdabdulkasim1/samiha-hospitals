@@ -27,6 +27,7 @@
  */
 const { db } = require('../db');
 const book = require('../db/expenseBook');
+const expenses = require('./expenses');
 const commercial = require('../lib/commercial');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -140,7 +141,15 @@ function monthly(period) {
     .filter((r) => r.dept === key && (!operatingOnly || r.nature === 'operating'))
     .reduce((t, r) => add(t, shape(r)), { ...ZERO });
 
-  const departments = book.DEPARTMENTS.map((d) => ({
+  const deptList = expenses.departments({ includeInactive: true });
+  const knownKeys = new Set(deptList.map((d) => d.key));
+  for (const r of [...deptMonth, ...deptYtd]) {
+    if (r.dept && !knownKeys.has(r.dept)) {
+      knownKeys.add(r.dept);
+      deptList.push({ key: r.dept, label: r.dept });
+    }
+  }
+  const departments = deptList.map((d) => ({
     key: d.key,
     label: d.label,
     month: pick(deptMonth, d.key, true),

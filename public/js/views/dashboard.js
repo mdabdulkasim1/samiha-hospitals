@@ -3,9 +3,18 @@ APP.register('dashboard', {
   title: 'Dashboard',
   subtitle: 'Today across the clinic',
 
-  async render(el) {
-    const [d, trend, departments] = await Promise.all([
-      API.get('/api/reports/dashboard'),
+  async render(el, params = {}) {
+    const dashDr = UI.dateRangeFilter({
+      id: 'dash-date',
+      initialFrom: params.from || params.date || '',
+      initialTo: params.to || params.date || '',
+      initialPreset: params.preset || '',
+      defaultToday: true,
+      onChange: () => reloadDashboard(),
+    });
+    const d0 = dashDr.get();
+    const [initDash, trend, departments] = await Promise.all([
+      API.get('/api/reports/dashboard' + API.qs({ from: d0.from, to: d0.to, all: d0.all })),
       API.get('/api/reports/trend?days=14'),
       API.get('/api/masters/departments'),
     ]);
@@ -30,15 +39,6 @@ APP.register('dashboard', {
         : `<div class="stat ${cls}">${body}</div>`;
     };
 
-    /*
-     * Whether this dashboard carries money at all.
-     *
-     * The server decides — it sends no revenue to a technician, a nurse or a
-     * pharmacist — and the screen follows what it was given rather than
-     * checking the role a second time and risking the two disagreeing.
-     */
-    const money = Boolean(d.revenue);
-
     el.innerHTML = `
       ${/*
          * The box everybody is asked to use, at the top of the board everybody
@@ -54,6 +54,7 @@ APP.register('dashboard', {
             <div class="muted small">Mobile number, register number or Aadhaar — whichever they have.
               Opens everything the clinic has done for them.</div>
           </div>
+          <div id="dash-date-slot" style="margin-left:auto">${dashDr.render()}</div>
         </div>
         <div class="search-row mt">
           <input type="search" id="dash-track" autocomplete="off" spellcheck="false"
@@ -61,136 +62,216 @@ APP.register('dashboard', {
           <button class="btn" id="dash-track-go">Find patient</button>
         </div>
       </div></div>
+      <div id="dash-metrics"></div>`;
 
-      <div class="grid c4 mb">
-        ${stat('orange', 'Enquiry patients', UI.num(d.patients ? d.patients.enquiry : 0),
-          `${UI.num(d.patients ? d.patients.enquiryToday : 0)} new today · not yet registered`, 'enquiry_patients')}
-        ${stat('ok', 'Registered patients', UI.num(d.patients ? d.patients.registered : 0),
-          `${UI.num(d.patients ? d.patients.registeredToday : 0)} registered today`, 'registered_patients')}
-        ${stat('teal', 'Converted from enquiry', UI.num(d.patients ? d.patients.convertedFromEnquiry : 0),
-          d.patients && d.patients.enquiry + d.patients.convertedFromEnquiry > 0
-            ? `${Math.round((d.patients.convertedFromEnquiry /
-                (d.patients.enquiry + d.patients.convertedFromEnquiry)) * 100)}% of enquiries came in`
-            : 'Enquiries who turned up', 'converted')}
-        ${stat('crimson', 'Open enquiries', UI.num(d.enquiries.open || 0),
-          `${UI.num(d.enquiries.via_whatsapp || 0)} via WhatsApp today`, 'open_enquiries')}
-      </div>
+    const metricsHost = el.querySelector('#dash-metrics');
+    const dateSlot = el.querySelector('#dash-date-slot');
+    dashDr.bind(dateSlot);
 
-      <div class="grid c4 mb">
-        ${stat('teal', 'OPD visits today', UI.num(d.opd.visits),
-          `${UI.num(d.opd.in_progress || 0)} in progress · ${UI.num(d.opd.new_patients || 0)} new`, 'opd_visits')}
-        ${stat('crimson', 'Appointments', UI.num(d.appointments.total),
-          `${UI.num(d.appointments.via_whatsapp || 0)} via WhatsApp · ${UI.num(d.appointments.no_shows || 0)} no-show`, 'appointments')}
-        ${money
-          ? stat('ok', 'Collected today', UI.money(d.revenue.collected),
-            `${UI.num(d.revenue.receipts)} receipt(s) · ${UI.money(d.revenue.outstanding)} outstanding`, 'collections')
-          : stat('teal', 'Diagnostics today', UI.num(d.lab ? d.lab.ordered_today || 0 : 0),
-            `${UI.num(d.lab ? d.lab.pending || 0 : 0)} still to report`)}
-        ${stat('orange', 'Beds occupied', `${UI.num(d.ipd.beds.occupied)} / ${UI.num(d.ipd.beds.total)}`,
-          `${d.ipd.beds.occupancyPct}% occupancy · ${UI.num(d.ipd.currentInPatients)} in-patient(s)`, 'beds')}
-      </div>
+    const drawMetrics = (d) => {
+      const money = Boolean(d.revenue);
+      const curRange = dashDr.get();
+      const rangeText = curRange.preset === 'today' ? 'today' : curRange.label.toLowerCase();
+      APP.setSubtitle(curRange.preset === 'today' ? 'Today across the clinic' : `${curRange.label} across the clinic`);
 
-      ${money ? `
+      metricsHost.innerHTML = `
         <div class="grid c4 mb">
-          ${stat('crimson', 'Still to collect', UI.money(d.revenue.outstanding),
-            'Open invoices across the clinic', 'outstanding')}
-          ${stat('ok', 'Taken today', UI.money(d.revenue.collected),
-            `${UI.num(d.revenue.receipts)} receipt(s)`, 'collections')}
-          ${stat('teal', 'Self-paying patients', UI.num(d.patients ? d.patients.uninsured : 0),
-            'No insurance on file — they settle at the counter', 'self_paying')}
-          ${stat('orange', 'With an insurer', UI.num(d.patients ? d.patients.insured : 0),
-            d.insurance && d.insurance.receivable
-              ? `${UI.money(d.insurance.receivable)} approved, not yet received` : 'Cashless and reimbursement', 'insured')}
-        </div>` : ''}
-
-      ${money && d.insurance && d.insurance.receivable > 0 ? `<div class="alert info mb" style="cursor:pointer" onclick="APP.navigate('insurance')">
-        <b>${UI.money(d.insurance.receivable)}</b> approved by insurers but not yet received.
-        ${d.insurance.overdueClaims ? `<b>${d.insurance.overdueClaims}</b> claim(s) are past their settlement date.` : ''}
-      </div>` : ''}
-
-      <div class="grid sidebar-right">
-        <div>
-          <div class="card">
-            <div class="card-head"><h3>${money ? 'Footfall &amp; collections' : 'Footfall'} — last 14 days</h3></div>
-            <div class="card-body">
-              <div class="muted small mb">Visits per day</div>
-              ${UI.sparkline(trend.map((t) => t.visits), trend.map((t) => t.day))}
-              ${money ? `<div class="muted small mb mt">Collections per day</div>
-              ${UI.sparkline(trend.map((t) => t.collected), trend.map((t) => t.day))}` : ''}
-              <div class="row-between mt small muted">
-                <span>${UI.esc(trend[0].day)}</span><span>${UI.esc(trend[trend.length - 1].day)}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head"><h3>${isDoctor ? 'My clinic today' : 'Appointments by doctor today'}</h3>
-              <span class="muted small">${isDoctor
-                ? 'Your own list — a colleague\'s patients are not shown'
-                : 'Who is sitting, and how full they are'}</span>
-              <a class="btn ghost sm" href="#/${isDoctor ? 'myclinic' : 'appointments'}">${
-                isDoctor ? 'Open my clinic' : 'Open the diary'}</a></div>
-            <div class="card-body tight" id="doctor-board">${doctorBoard(d.byDoctor || [], isDoctor)}</div>
-          </div>
-
-          <div class="card">
-            <div class="card-head"><h3>Enquiries waiting to be registered</h3>
-              <a class="btn ghost sm" href="#/patients?stage=enquiry">See all</a></div>
-            <div class="card-body tight" id="enquiry-patients">${UI.loading()}</div>
-          </div>
-
-          <div class="card">
-            <div class="card-head"><h3>Where patients are right now</h3>
-              <a class="btn ghost sm" href="#/queue">Open queue board</a></div>
-            <div class="card-body" id="mini-queue">${UI.loading()}</div>
-          </div>
+          ${stat('orange', 'Enquiry patients', UI.num(d.patients ? d.patients.enquiry : 0),
+            `${UI.num(d.patients ? d.patients.enquiryToday : 0)} new (${UI.esc(rangeText)}) · not yet registered`, 'enquiry_patients')}
+          ${stat('ok', 'Registered patients', UI.num(d.patients ? d.patients.registered : 0),
+            `${UI.num(d.patients ? d.patients.registeredToday : 0)} registered (${UI.esc(rangeText)})`, 'registered_patients')}
+          ${stat('teal', 'Converted from enquiry', UI.num(d.patients ? d.patients.convertedFromEnquiry : 0),
+            d.patients && d.patients.enquiry + d.patients.convertedFromEnquiry > 0
+              ? `${Math.round((d.patients.convertedFromEnquiry /
+                  (d.patients.enquiry + d.patients.convertedFromEnquiry)) * 100)}% of enquiries came in`
+              : 'Enquiries who turned up', 'converted')}
+          ${stat('crimson', 'Open enquiries', UI.num(d.enquiries.open || 0),
+            `${UI.num(d.enquiries.via_whatsapp || 0)} via WhatsApp (${UI.esc(rangeText)})`, 'open_enquiries')}
         </div>
 
-        <div>
-          <div class="card">
-            <div class="card-head"><h3>Needs attention</h3></div>
-            <div class="card-body">
-              ${attentionList(d)}
-            </div>
-          </div>
+        <div class="grid c4 mb">
+          ${stat('teal', curRange.preset === 'today' ? 'OPD visits today' : 'OPD visits', UI.num(d.opd.visits),
+            `${UI.num(d.opd.in_progress || 0)} in progress · ${UI.num(d.opd.new_patients || 0)} new`, 'opd_visits')}
+          ${stat('crimson', 'Appointments', UI.num(d.appointments.total),
+            `${UI.num(d.appointments.via_whatsapp || 0)} via WhatsApp · ${UI.num(d.appointments.no_shows || 0)} no-show`, 'appointments')}
+          ${money
+            ? stat('ok', curRange.preset === 'today' ? 'Collected today' : 'Collected', UI.money(d.revenue.collected),
+              `${UI.num(d.revenue.receipts)} receipt(s) · ${UI.money(d.revenue.outstanding)} outstanding`, 'collections')
+            : stat('teal', curRange.preset === 'today' ? 'Diagnostics today' : 'Diagnostics', UI.num(d.lab ? d.lab.ordered_today || 0 : 0),
+              `${UI.num(d.lab ? d.lab.pending || 0 : 0)} still to report`)}
+          ${stat('orange', 'Beds occupied', `${UI.num(d.ipd.beds.occupied)} / ${UI.num(d.ipd.beds.total)}`,
+            `${d.ipd.beds.occupancyPct}% occupancy · ${UI.num(d.ipd.currentInPatients)} in-patient(s)`, 'beds')}
+        </div>
 
-          ${money ? `<div class="card">
-            <div class="card-head"><h3>Concessions given today</h3></div>
-            <div class="card-body">
-              <dl class="kv">
-                <dt>Billed</dt><dd>${UI.money(d.revenue.billed)}</dd>
-                <dt>Sliding scale</dt><dd>${UI.money(d.revenue.slidingDiscount)}</dd>
-                <dt>Assistance</dt><dd>${UI.money(d.revenue.assistanceCovered)}</dd>
-              </dl>
-              <div class="muted small mt">Recorded against completed financial screenings.</div>
-            </div>
+        ${money ? `
+          <div class="grid c4 mb">
+            ${stat('crimson', 'Still to collect', UI.money(d.revenue.outstanding),
+              'Open invoices across the clinic', 'outstanding')}
+            ${stat('ok', curRange.preset === 'today' ? 'Taken today' : 'Taken', UI.money(d.revenue.collected),
+              `${UI.num(d.revenue.receipts)} receipt(s)`, 'collections')}
+            ${stat('teal', 'Self-paying patients', UI.num(d.patients ? d.patients.uninsured : 0),
+              'No insurance on file — they settle at the counter', 'self_paying')}
+            ${stat('orange', 'With an insurer', UI.num(d.patients ? d.patients.insured : 0),
+              d.insurance && d.insurance.receivable
+                ? `${UI.money(d.insurance.receivable)} approved, not yet received` : 'Cashless and reimbursement', 'insured')}
           </div>` : ''}
 
-          <div class="card">
-            <div class="card-head"><h3>Services offered</h3></div>
-            <div class="card-body">
-              ${serviceBoard(departments)}
+        ${money && d.insurance && d.insurance.receivable > 0 ? `<div class="alert info mb" style="cursor:pointer" onclick="APP.navigate('insurance')">
+          <b>${UI.money(d.insurance.receivable)}</b> approved by insurers but not yet received.
+          ${d.insurance.overdueClaims ? `<b>${d.insurance.overdueClaims}</b> claim(s) are past their settlement date.` : ''}
+        </div>` : ''}
+
+        <div class="grid sidebar-right">
+          <div>
+            <div class="card">
+              <div class="card-head"><h3>${money ? 'Footfall &amp; collections' : 'Footfall'} — last 14 days</h3></div>
+              <div class="card-body">
+                <div class="muted small mb">Visits per day</div>
+                ${UI.sparkline(trend.map((t) => t.visits), trend.map((t) => t.day))}
+                ${money ? `<div class="muted small mb mt">Collections per day</div>
+                ${UI.sparkline(trend.map((t) => t.collected), trend.map((t) => t.day))}` : ''}
+                <div class="row-between mt small muted">
+                  <span>${UI.esc(trend[0].day)}</span><span>${UI.esc(trend[trend.length - 1].day)}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>${isDoctor ? 'My clinic' : 'Appointments by doctor'} (${UI.esc(rangeText)})</h3>
+                <span class="muted small">${isDoctor
+                  ? 'Your own list — a colleague\'s patients are not shown'
+                  : 'Who is sitting, and how full they are'}</span>
+                <a class="btn ghost sm" href="#/${isDoctor ? 'myclinic' : 'appointments'}">${
+                  isDoctor ? 'Open my clinic' : 'Open the diary'}</a></div>
+              <div class="card-body tight" id="doctor-board">${doctorBoard(d.byDoctor || [], isDoctor)}</div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>Enquiries waiting to be registered</h3>
+                <a class="btn ghost sm" href="#/patients?stage=enquiry">See all</a></div>
+              <div class="card-body tight" id="enquiry-patients">${UI.loading()}</div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>Where patients are right now</h3>
+                <a class="btn ghost sm" href="#/queue">Open queue board</a></div>
+              <div class="card-body" id="mini-queue">${UI.loading()}</div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head"><h3>Quick actions</h3></div>
-            <div class="card-body">
-              <div class="btn-row">
-                ${APP.can(['reception']) ? '<button class="btn sm" data-go="patients">Register patient</button>' : ''}
-                ${APP.can(['reception','nurse','doctor','counselor','cashier']) ? '<button class="btn teal sm" data-go="appointments">Book appointment</button>' : ''}
-                ${APP.can(['cashier','counselor']) ? '<button class="btn sm" data-go="billing">₹ Collect payment</button>' : ''}
-                ${APP.can(['cashier','reception','counselor']) ? '<button class="btn ghost sm" data-go="insurance">Insurance &amp; TPA</button>' : ''}
-                <button class="btn ghost sm" data-go="whatsapp">WhatsApp desk</button>
-                <button class="btn ghost sm" data-go="workflow">Workflow map</button>
+          <div>
+            <div class="card">
+              <div class="card-head"><h3>Needs attention</h3></div>
+              <div class="card-body">
+                ${attentionList(d)}
+              </div>
+            </div>
+
+            ${money ? `<div class="card">
+              <div class="card-head"><h3>Concessions given (${UI.esc(rangeText)})</h3></div>
+              <div class="card-body">
+                <dl class="kv">
+                  <dt>Billed</dt><dd>${UI.money(d.revenue.billed)}</dd>
+                  <dt>Sliding scale</dt><dd>${UI.money(d.revenue.slidingDiscount)}</dd>
+                  <dt>Assistance</dt><dd>${UI.money(d.revenue.assistanceCovered)}</dd>
+                </dl>
+                <div class="muted small mt">Recorded against completed financial screenings.</div>
+              </div>
+            </div>` : ''}
+
+            <div class="card">
+              <div class="card-head"><h3>Services offered</h3></div>
+              <div class="card-body">
+                ${serviceBoard(departments)}
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>Quick actions</h3></div>
+              <div class="card-body">
+                <div class="btn-row">
+                  ${APP.can(['reception']) ? '<button class="btn sm" data-go="patients">Register patient</button>' : ''}
+                  ${APP.can(['reception','nurse','doctor','counselor','cashier']) ? '<button class="btn teal sm" data-go="appointments">Book appointment</button>' : ''}
+                  ${APP.can(['cashier','counselor']) ? '<button class="btn sm" data-go="billing">₹ Collect payment</button>' : ''}
+                  ${APP.can(['cashier','reception','counselor']) ? '<button class="btn ghost sm" data-go="insurance">Insurance &amp; TPA</button>' : ''}
+                  <button class="btn ghost sm" data-go="whatsapp">WhatsApp desk</button>
+                  <button class="btn ghost sm" data-go="workflow">Workflow map</button>
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      </div>`;
+        </div>`;
 
-    el.querySelectorAll('[data-go]').forEach((b) =>
-      b.addEventListener('click', () => APP.navigate(b.dataset.go)));
+      metricsHost.querySelectorAll('[data-go]').forEach((b) =>
+        b.addEventListener('click', () => APP.navigate(b.dataset.go)));
+
+      // Every figure on the board opens the rows it was counted from.
+      metricsHost.querySelectorAll('[data-metric]').forEach((b) =>
+        b.addEventListener('click', () => openMetric(b.dataset.metric, { from: curRange.from, to: curRange.to, all: curRange.all })));
+
+      // "How many has Dr Sheikh got, and who?" — one click, without leaving the
+      // dashboard or needing a doctor's own sign-in.
+      metricsHost.querySelectorAll('[data-doc-day]').forEach((b) =>
+        b.addEventListener('click', () => openDoctorDay(Number(b.dataset.docDay), d.date)));
+    };
+
+    const loadSideLists = async () => {
+      // Who enquired but has not been registered yet — the desk's follow-up list.
+      try {
+        const enq = await API.get('/api/patients' + API.qs({ stage: 'enquiry', limit: 8 }));
+        const host = document.getElementById('enquiry-patients');
+        if (!host) return;
+        host.innerHTML = enq.rows.length
+          ? UI.table([
+              { label: 'Name', render: (p) => `<b>${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}</b>` +
+                `<div class="muted small">${UI.esc(p.uhid)}</div>` },
+              { label: 'Phone', render: (p) => UI.esc(p.phone || '—') },
+              { label: 'Came via', render: (p) => p.enquiry_source
+                ? UI.badge(UI.titleise(p.enquiry_source), p.enquiry_source === 'whatsapp' ? 'wa' : 'info') : '—' },
+              { label: 'Enquired', render: (p) => UI.esc(UI.ago(p.enquiry_at || p.registered_at)) },
+              { label: '', render: (p) => APP.can(['reception'])
+                ? `<button class="btn sm" data-reg="${p.id}">Register</button>` : '' },
+            ], enq.rows)
+          : UI.empty('No enquiries waiting — everyone who asked has been registered.', '✅');
+
+        host.querySelectorAll('[data-reg]').forEach((b) => b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          APP.navigate('patients', { id: b.dataset.reg, register: '1' });
+        }));
+      } catch (err) {
+        const host = document.getElementById('enquiry-patients');
+        if (host) host.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`;
+      }
+
+      // Mini queue, loaded after the shell so the page paints immediately.
+      try {
+        const board = await API.get('/api/visits/board');
+        const active = board.rows.filter((r) => r.status !== 'checked_out');
+        const queueHost = document.getElementById('mini-queue');
+        if (!queueHost) return;
+        queueHost.innerHTML = active.length
+          ? UI.table([
+              { label: 'Token', render: (r) => `<span class="badge crimson">${UI.esc(r.token_no || '—')}</span>` },
+              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>` },
+              { label: 'Doctor', render: (r) => UI.esc(r.doctor_name || '—') },
+              { label: 'Stage', render: (r) => UI.statusBadge(r.status) },
+              { label: 'Waiting', render: (r) => UI.esc(UI.ago(r.arrived_at)) },
+            ], active.slice(0, 8))
+          : UI.empty('No patients in the clinic right now.', '🌤');
+      } catch (err) {
+        const queueHost = document.getElementById('mini-queue');
+        if (queueHost) queueHost.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`;
+      }
+    };
+
+    const reloadDashboard = async () => {
+      dateSlot.innerHTML = dashDr.render();
+      metricsHost.innerHTML = UI.loading();
+      const q = dashDr.get();
+      const fresh = await API.get('/api/reports/dashboard' + API.qs({ from: q.from, to: q.to, all: q.all }));
+      drawMetrics(fresh);
+      loadSideLists();
+    };
 
     // Typing the number here hands it straight to Patient Track, so the search
     // starts from the dashboard and finishes on the record.
@@ -202,61 +283,8 @@ APP.register('dashboard', {
     el.querySelector('#dash-track-go').addEventListener('click', toTrack);
     track.addEventListener('keydown', (e) => { if (e.key === 'Enter') toTrack(); });
 
-    // Every figure on the board opens the rows it was counted from.
-    el.querySelectorAll('[data-metric]').forEach((b) =>
-      b.addEventListener('click', () => openMetric(b.dataset.metric, d.date)));
-
-    // "How many has Dr Sheikh got, and who?" — one click, without leaving the
-    // dashboard or needing a doctor's own sign-in.
-    el.querySelectorAll('[data-doc-day]').forEach((b) =>
-      b.addEventListener('click', () => openDoctorDay(Number(b.dataset.docDay), d.date)));
-
-    // Who enquired but has not been registered yet — the desk's follow-up list.
-    try {
-      const enq = await API.get('/api/patients' + API.qs({ stage: 'enquiry', limit: 8 }));
-      document.getElementById('enquiry-patients').innerHTML = enq.rows.length
-        ? UI.table([
-            { label: 'Name', render: (p) => `<b>${UI.esc(p.first_name)} ${UI.esc(p.last_name || '')}</b>` +
-              `<div class="muted small">${UI.esc(p.uhid)}</div>` },
-            { label: 'Phone', render: (p) => UI.esc(p.phone || '—') },
-            { label: 'Came via', render: (p) => p.enquiry_source
-              ? UI.badge(UI.titleise(p.enquiry_source), p.enquiry_source === 'whatsapp' ? 'wa' : 'info') : '—' },
-            { label: 'Enquired', render: (p) => UI.esc(UI.ago(p.enquiry_at || p.registered_at)) },
-            { label: '', render: (p) => APP.can(['reception'])
-              ? `<button class="btn sm" data-reg="${p.id}">Register</button>` : '' },
-          ], enq.rows)
-        : UI.empty('No enquiries waiting — everyone who asked has been registered.', '✅');
-
-      document.querySelectorAll('[data-reg]').forEach((b) => b.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        APP.navigate('patients', { id: b.dataset.reg, register: '1' });
-      }));
-    } catch (err) {
-      const host = document.getElementById('enquiry-patients');
-      if (host) host.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`;
-    }
-
-    // Mini queue, loaded after the shell so the page paints immediately.
-    try {
-      const board = await API.get('/api/visits/board');
-      const active = board.rows.filter((r) => r.status !== 'checked_out');
-      // The user may have navigated on while this was in flight, in which case
-      // the host is gone and there is nothing left to draw into.
-      const queueHost = document.getElementById('mini-queue');
-      if (!queueHost) return;
-      queueHost.innerHTML = active.length
-        ? UI.table([
-            { label: 'Token', render: (r) => `<span class="badge crimson">${UI.esc(r.token_no || '—')}</span>` },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>` },
-            { label: 'Doctor', render: (r) => UI.esc(r.doctor_name || '—') },
-            { label: 'Stage', render: (r) => UI.statusBadge(r.status) },
-            { label: 'Waiting', render: (r) => UI.esc(UI.ago(r.arrived_at)) },
-          ], active.slice(0, 8))
-        : UI.empty('No patients in the clinic right now.', '🌤');
-    } catch (err) {
-      const host = document.getElementById('mini-queue');
-      if (host) host.innerHTML = `<div class="alert warn">${UI.esc(err.message)}</div>`;
-    }
+    drawMetrics(initDash);
+    loadSideLists();
   },
 });
 
@@ -384,11 +412,12 @@ const DRILL_TOTAL = {
   outstanding: { label: 'Still to collect', key: 'balance' },
 };
 
-function openMetric(metric, date) {
+function openMetric(metric, range = {}) {
   // These tables are built when the script loads, before anyone has signed in,
   // so the price columns are dropped here — once we know who is looking.
   const columns = (DRILL_COLUMNS[metric] || []).filter((c) => !c.priced || APP.seesPrices());
-  return Drilldown.open('/api/reports/dashboard/detail' + API.qs({ metric, date }), {
+  const q = typeof range === 'string' ? { date: range } : range;
+  return Drilldown.open('/api/reports/dashboard/detail' + API.qs({ metric, from: q.from, to: q.to, all: q.all, date: q.date }), {
     columns,
     total: DRILL_TOTAL[metric],
   });

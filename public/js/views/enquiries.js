@@ -30,8 +30,17 @@
       const host = el.querySelector('#elist');
       let statusVal = params.status || '';
       let sourceVal = params.source || '';
+      const enqDr = UI.dateRangeFilter({
+        id: 'e-date',
+        initialFrom: params.from || params.date || '',
+        initialTo: params.to || params.date || '',
+        initialPreset: params.preset || '',
+        defaultToday: true,
+        onChange: () => load(),
+      });
 
       const renderFilters = () => `
+        ${enqDr.render()}
         <div class="dt-filter-item">
           <select id="f-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
             <option value="">All statuses</option>
@@ -49,7 +58,10 @@
 
       const load = async () => {
         host.innerHTML = UI.loading();
+        const d = enqDr.get();
         const res = await API.get('/api/enquiries' + API.qs({
+          from: d.from,
+          to: d.to,
           status: statusVal,
           source: sourceVal,
           limit: 500,
@@ -63,7 +75,7 @@
             ? UI.badge('Enquiry', 'orange')
             : e.patient_stage === 'registered' ? UI.badge('Registered', 'ok') : '—' },
           { label: 'Phone', render: (e) => UI.esc(e.phone || '—') },
-          { label: 'Subject', render: (e) => UI.esc(e.subject || e.notes || '—') },
+          { label: 'Service', render: (e) => UI.esc(e.subject || e.notes || '—') },
           { label: 'Status', filterable: false, render: (e) => UI.statusBadge(e.status) },
           { label: 'Appointment', render: (e) => e.appt_no ? UI.badge(e.appt_no, 'ok') : '—' },
           { label: 'Logged', render: (e) => UI.esc(UI.ago(e.created_at)) },
@@ -75,6 +87,7 @@
         UI.bindRows(host, res.rows, openDetail);
       };
 
+      enqDr.bind(host);
       host.addEventListener('change', (e) => {
         if (e.target.id === 'f-status') {
           statusVal = e.target.value;
@@ -89,7 +102,18 @@
     },
   });
 
-  function openNew() {
+  async function openNew() {
+    const services = await API.get('/api/masters/services').catch(() => []);
+    const showPrices = APP.seesPrices();
+    const serviceOptions = [
+      { value: '', label: 'Select service…' },
+      ...(services || []).map((s) => ({
+        value: s.name,
+        label: showPrices && Number(s.price) > 0 ? `${s.name} (${UI.money(s.price)})` : s.name,
+      })),
+      { value: '__other__', label: 'Others' },
+    ];
+
     UI.modal({
       title: 'Log an enquiry',
       body: `<form id="enq-form">
@@ -104,17 +128,53 @@
           ${UI.field({ name: 'phone', label: 'Phone' })}
           ${UI.field({ name: 'followUpAt', label: 'Follow up on', type: 'datetime-local' })}
         </div>
-        ${UI.field({ name: 'subject', label: 'Subject', placeholder: 'e.g. wants a paediatric appointment' })}
+        ${UI.field({ name: 'serviceChoice', label: 'Service (from Service List)', options: serviceOptions })}
+        <div id="enq-subject-other" hidden>
+          ${UI.field({ name: 'subjectManual', label: 'Other service (manual)', placeholder: 'Enter service or enquiry details…', disabled: true })}
+        </div>
         ${UI.field({ name: 'notes', label: 'Notes', type: 'textarea' })}
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button>
                <button class="btn" data-act="save">Log enquiry</button>`,
+      onMount(modal) {
+        const sel = modal.querySelector('[name=serviceChoice]');
+        const otherWrap = modal.querySelector('#enq-subject-other');
+        const manualInput = modal.querySelector('[name=subjectManual]');
+        const toggleManual = () => {
+          const isOther = sel.value === '__other__';
+          otherWrap.hidden = !isOther;
+          manualInput.disabled = !isOther;
+          manualInput.required = isOther;
+          if (isOther) manualInput.focus();
+          else manualInput.value = '';
+        };
+        sel.addEventListener('change', toggleManual);
+        toggleManual();
+      },
       async onAction(act, modal) {
         if (act !== 'save') return;
         const form = modal.querySelector('#enq-form');
         if (!form.reportValidity()) return 'keep';
-        const values = UI.formValues(form);
-        if (values.followUpAt) values.followUpAt = values.followUpAt.replace('T', ' ') + ':00';
+        const raw = UI.formValues(form);
+        let subject;
+        if (raw.serviceChoice === '__other__') {
+          subject = (raw.subjectManual || '').trim();
+          if (!subject) {
+            UI.err('Please enter the service.');
+            modal.querySelector('[name=subjectManual]')?.focus();
+            return 'keep';
+          }
+        } else if (raw.serviceChoice) {
+          subject = raw.serviceChoice;
+        }
+        const values = {
+          source: raw.source,
+          name: raw.name,
+          ...(raw.phone ? { phone: raw.phone } : {}),
+          ...(raw.followUpAt ? { followUpAt: raw.followUpAt.replace('T', ' ') + ':00' } : {}),
+          ...(subject ? { subject } : {}),
+          ...(raw.notes ? { notes: raw.notes } : {}),
+        };
         const e = await API.post('/api/enquiries', values);
         UI.ok(`Enquiry ${e.ref_no} logged.` + (e.patient
           ? ` ${e.patientStage === 'enquiry' ? 'Opened' : 'Linked to'} patient file ${e.patient.uhid}.` : ''));
@@ -130,7 +190,7 @@
         <dl class="kv mb">
           <dt>Source</dt><dd>${UI.badge(UI.titleise(e.source), e.source === 'whatsapp' ? 'wa' : 'info')}</dd>
           <dt>Phone</dt><dd>${UI.esc(e.phone || '—')}</dd>
-          <dt>Subject</dt><dd>${UI.esc(e.subject || '—')}</dd>
+          <dt>Service</dt><dd>${UI.esc(e.subject || '—')}</dd>
           <dt>Notes</dt><dd>${UI.esc(e.notes || '—')}</dd>
           <dt>Logged</dt><dd>${UI.esc(UI.dateTime(e.created_at))}</dd>
           ${e.uhid ? `<dt>Patient file</dt><dd>${UI.esc(e.uhid)} ${e.patient_stage === 'enquiry'

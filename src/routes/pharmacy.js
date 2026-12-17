@@ -315,7 +315,10 @@ router.get('/stock/ledger', requireRole('pharmacy'), wrap((req, res) => {
  * patient may take the prescription and come back for it on Friday, so a sheet
  * stays here until it is dispensed or somebody says it was filled elsewhere.
  */
-router.get('/queue', rxRoles, wrap((_req, res) => {
+router.get('/queue', rxRoles, wrap((req, res) => {
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const rows = db.prepare(
     `SELECT s.id AS sheet_id, s.rx_no, s.created_at,
             v.id AS visit_id, v.visit_no, v.status AS visit_status, v.token_no,
@@ -331,9 +334,11 @@ router.get('/queue', rxRoles, wrap((_req, res) => {
        LEFT JOIN users u ON u.id = s.doctor_id
        LEFT JOIN doctor_profiles dp ON dp.user_id = s.doctor_id
       WHERE rx.status IN ('pending','partially_dispensed') AND s.status != 'cancelled'
+        AND (? IS NULL OR date(s.created_at) >= ?)
+        AND (? IS NULL OR date(s.created_at) <= ?)
       GROUP BY s.id
       ORDER BY (v.token_no IS NULL), v.token_no, s.id`
-  ).all();
+  ).all(from, from, to, to);
   res.json(rows);
 }));
 
@@ -685,6 +690,172 @@ router.post('/dispense', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, r
  * on its own and is settled at the counter. Schedule H medicines still need a
  * prescription reference, because selling them without one is not lawful.
  */
+let heldTableReady = false;
+function ensureHeldSalesTable() {
+  if (heldTableReady) return;
+  if (config.dbEngine === 'mysql') {
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_held_sales (
+      id             INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      hold_no        VARCHAR(100) NOT NULL UNIQUE,
+      customer_name  VARCHAR(255) DEFAULT NULL,
+      customer_phone VARCHAR(100) DEFAULT NULL,
+      rx_reference   VARCHAR(255) DEFAULT NULL,
+      discount_mode  VARCHAR(20) NOT NULL DEFAULT 'amount',
+      discount_value DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      note           VARCHAR(255) DEFAULT NULL,
+      items_json     TEXT NOT NULL,
+      item_count     INT NOT NULL DEFAULT 0,
+      total_estimate DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      branch_id      INT DEFAULT NULL,
+      created_by     INT DEFAULT NULL,
+      created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_ph_held_branch (branch_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  } else {
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_held_sales (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      hold_no        TEXT NOT NULL UNIQUE,
+      customer_name  TEXT,
+      customer_phone TEXT,
+      rx_reference   TEXT,
+      discount_mode  TEXT NOT NULL DEFAULT 'amount',
+      discount_value REAL NOT NULL DEFAULT 0,
+      note           TEXT,
+      items_json     TEXT NOT NULL,
+      item_count     INTEGER NOT NULL DEFAULT 0,
+      total_estimate REAL NOT NULL DEFAULT 0,
+      branch_id      INTEGER REFERENCES branches(id),
+      created_by     INTEGER REFERENCES users(id),
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ph_held_branch ON pharmacy_held_sales(branch_id, id)');
+  }
+  heldTableReady = true;
+}
+
+function shapeHeldRow(r) {
+  if (!r) return null;
+  let items = [];
+  try { items = JSON.parse(r.items_json || '[]') || []; } catch { items = []; }
+  return {
+    id: r.id,
+    hold_no: r.hold_no,
+    customer_name: r.customer_name || null,
+    customer_phone: r.customer_phone || null,
+    rx_reference: r.rx_reference || null,
+    discount_mode: r.discount_mode || 'amount',
+    discount_value: Number(r.discount_value || 0),
+    note: r.note || null,
+    items,
+    item_count: Number(r.item_count || items.length || 0),
+    total_estimate: Number(r.total_estimate || 0),
+    branch_id: r.branch_id || null,
+    held_by_name: r.held_by_name || null,
+    created_at: r.created_at,
+  };
+}
+
+router.get('/counter-sale/holds', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureHeldSalesTable();
+  const branchId = req.branchId ?? null;
+  const rows = db.prepare(
+    `SELECT h.*, u.name AS held_by_name
+       FROM pharmacy_held_sales h
+       LEFT JOIN users u ON u.id = h.created_by
+      WHERE (? IS NULL OR h.branch_id IS NULL OR h.branch_id = ?)
+      ORDER BY h.id DESC`
+  ).all(branchId, branchId).map(shapeHeldRow);
+  res.json(rows);
+}));
+
+router.post('/counter-sale/holds', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureHeldSalesTable();
+  required(req.body, ['items']);
+  const rawItems = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!rawItems.length) throw badRequest('Add at least one medicine before holding the bill.');
+  const note = str(req.body.note ?? req.body.reference);
+  if (!note) throw badRequest('Enter a reference before holding the bill.');
+
+  const items = [];
+  for (const it of rawItems) {
+    const drugId = int(it.drugId);
+    const qty = num(it.qty);
+    pharmacy.assertPositive(qty, `Quantity for medicine #${drugId}`);
+    const drug = db.prepare('SELECT id, name FROM drugs WHERE id = ?').get(drugId);
+    if (!drug) throw notFound(`Medicine #${drugId} not found`);
+    items.push({
+      drugId: drug.id,
+      drugName: drug.name,
+      qty,
+      unit: str(it.unit) || null,
+    });
+  }
+
+  const discountMode = str(req.body.discountMode) === 'pct' ? 'pct' : 'amount';
+  const discountValue = Math.max(num(req.body.discountValue, 0), 0);
+  const totalEstimate = Math.max(money(req.body.totalEstimate, 0), 0);
+  const holdNo = `HOLD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  const branchId = req.branchId ?? null;
+
+  const info = db.prepare(
+    `INSERT INTO pharmacy_held_sales
+       (hold_no, customer_name, customer_phone, rx_reference, discount_mode, discount_value,
+        note, items_json, item_count, total_estimate, branch_id, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    holdNo,
+    str(req.body.customerName),
+    str(req.body.customerPhone),
+    str(req.body.rxReference),
+    discountMode,
+    discountValue,
+    note,
+    JSON.stringify(items),
+    items.length,
+    totalEstimate,
+    branchId,
+    req.user.id
+  );
+  const created = db.prepare(
+    `SELECT h.*, u.name AS held_by_name
+       FROM pharmacy_held_sales h LEFT JOIN users u ON u.id = h.created_by
+      WHERE h.id = ?`
+  ).get(info.lastInsertRowid);
+  audit.log(req, 'hold', 'pharmacy_sale', info.lastInsertRowid, { holdNo, items: items.length });
+  res.status(201).json(shapeHeldRow(created));
+}));
+
+router.post('/counter-sale/holds/:id/reopen', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureHeldSalesTable();
+  const id = int(req.params.id);
+  const row = db.prepare(
+    `SELECT h.*, u.name AS held_by_name
+       FROM pharmacy_held_sales h LEFT JOIN users u ON u.id = h.created_by
+      WHERE h.id = ?`
+  ).get(id);
+  if (!row) throw notFound('Held bill not found');
+  if (req.branchId && row.branch_id && Number(row.branch_id) !== Number(req.branchId)) {
+    throw notFound('Held bill not found in this branch');
+  }
+  const shaped = shapeHeldRow(row);
+  db.prepare('DELETE FROM pharmacy_held_sales WHERE id = ?').run(id);
+  audit.log(req, 'reopen', 'pharmacy_sale', id, { holdNo: row.hold_no });
+  res.json(shaped);
+}));
+
+router.delete('/counter-sale/holds/:id', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureHeldSalesTable();
+  const id = int(req.params.id);
+  const row = db.prepare('SELECT * FROM pharmacy_held_sales WHERE id = ?').get(id);
+  if (!row) throw notFound('Held bill not found');
+  if (req.branchId && row.branch_id && Number(row.branch_id) !== Number(req.branchId)) {
+    throw notFound('Held bill not found in this branch');
+  }
+  db.prepare('DELETE FROM pharmacy_held_sales WHERE id = ?').run(id);
+  audit.log(req, 'discard_hold', 'pharmacy_sale', id, { holdNo: row.hold_no });
+  res.json({ removed: true, id, holdNo: row.hold_no });
+}));
+
 router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
   required(req.body, ['items']);
   const items = Array.isArray(req.body.items) ? req.body.items : [];
@@ -792,13 +963,70 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
 router.get('/sales', rxRoles, wrap((req, res) => {
   const { limit, offset } = paging(req.query, 50);
   const type = str(req.query.type);
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const rows = db.prepare(
     `SELECT s.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, u.name AS by_name,
+            inv.status AS invoice_status, inv.net AS invoice_net, inv.paid AS invoice_paid, inv.balance AS invoice_balance,
             (SELECT COUNT(*) FROM pharmacy_sale_items i WHERE i.sale_id = s.id) AS item_count
-       FROM pharmacy_sales s LEFT JOIN patients p ON p.id = s.patient_id LEFT JOIN users u ON u.id = s.created_by
+       FROM pharmacy_sales s
+       LEFT JOIN patients p ON p.id = s.patient_id
+       LEFT JOIN users u ON u.id = s.created_by
+       LEFT JOIN invoices inv ON inv.id = s.invoice_id
       WHERE (? IS NULL OR s.sale_type = ?)
+        AND (? IS NULL OR date(s.created_at) >= ?)
+        AND (? IS NULL OR date(s.created_at) <= ?)
       ORDER BY s.id DESC LIMIT ? OFFSET ?`
-  ).all(type, type, limit, offset);
+  ).all(type, type, from, from, to, to, limit, offset);
+
+  const invIds = [...new Set(rows.filter((r) => r.sale_type !== 'counter' && r.invoice_id).map((r) => r.invoice_id))];
+  const payByInv = {};
+  if (invIds.length) {
+    const ph = invIds.map(() => '?').join(',');
+    const payRows = db.prepare(
+      `SELECT invoice_id, LOWER(mode) AS mode, COALESCE(SUM(amount), 0) AS amt
+         FROM payments WHERE invoice_id IN (${ph}) GROUP BY invoice_id, LOWER(mode)`
+    ).all(...invIds);
+    for (const pr of payRows) {
+      if (!payByInv[pr.invoice_id]) payByInv[pr.invoice_id] = {};
+      payByInv[pr.invoice_id][pr.mode || 'cash'] = Number(pr.amt || 0);
+    }
+  }
+  for (const r of rows) {
+    const net = Number(r.net || 0);
+    if (r.status === 'cancelled') {
+      r.paid = 0;
+      r.balance = 0;
+      r.payments_by_mode = {};
+      continue;
+    }
+    if (r.sale_type === 'counter' || !r.invoice_id) {
+      const pd = pharmacy.round2(Number(r.paid_amount || 0));
+      r.paid = pd;
+      r.balance = pharmacy.round2(Math.max(0, net - pd));
+      const m = String(r.payment_mode || 'cash').toLowerCase();
+      r.payments_by_mode = pd > 0 ? { [m]: pd } : {};
+    } else {
+      const invNet = Number(r.invoice_net || 0);
+      const invPaid = Number(r.invoice_paid || 0);
+      const pd = r.invoice_status === 'cancelled'
+        ? 0
+        : pharmacy.round2(invNet > 0 ? Math.min(net, net * Math.min(1, invPaid / invNet)) : 0);
+      r.paid = pd;
+      r.balance = pharmacy.round2(Math.max(0, net - pd));
+      const modes = {};
+      const invModes = payByInv[r.invoice_id] || {};
+      if (pd > 0 && invPaid > 0) {
+        const share = pd / invPaid;
+        for (const [m, amt] of Object.entries(invModes)) {
+          const alloc = pharmacy.round2(amt * share);
+          if (alloc > 0) modes[m] = alloc;
+        }
+      }
+      r.payments_by_mode = modes;
+    }
+  }
 
   const today = db.prepare(
     `SELECT sale_type, COUNT(*) AS bills, COALESCE(SUM(net), 0) AS total

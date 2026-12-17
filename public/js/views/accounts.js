@@ -52,6 +52,7 @@
       if (ExpenseBook.isManagement()) {
         tabs.report = ExpenseBook.reportTab;
         tabs.headings = ExpenseBook.headingsTab;
+        tabs.departments = ExpenseBook.departmentsTab;
       }
 
       const names = Object.keys(tabs);
@@ -68,6 +69,7 @@
           ${isEntry() ? `<button data-tab="book" class="${open === 'book' ? 'active' : ''}">Cash book</button>` : ''}
           ${ExpenseBook.isManagement() ? `<button data-tab="report" class="${open === 'report' ? 'active' : ''}">Monthly report</button>` : ''}
           ${ExpenseBook.isManagement() ? `<button data-tab="headings" class="${open === 'headings' ? 'active' : ''}">Headings</button>` : ''}
+          ${ExpenseBook.isManagement() ? `<button data-tab="departments" class="${open === 'departments' ? 'active' : ''}">Departments</button>` : ''}
         </div>
         <div id="ac-body">${UI.loading()}</div>`;
 

@@ -12,6 +12,7 @@ const clinic = require('../services/clinic');
 const upi = require('../services/upi');
 const billShare = require('../services/billShare');
 const repricing = require('../services/repricing');
+const heldDrafts = require('../services/heldDrafts');
 
 const router = express.Router();
 /*
@@ -32,6 +33,9 @@ const viewRoles = requireRole('cashier', 'counselor', 'ward');
 
 router.get('/nurse-bills', raiseRoles, wrap((req, res) => {
   const { limit, offset, page } = paging(req.query, 50);
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const rows = db.prepare(
     `SELECT i.id, i.invoice_no, i.patient_id, i.visit_id, i.kind, i.status,
             i.gross, i.net, i.paid, i.balance, i.notes, i.created_at,
@@ -46,14 +50,19 @@ router.get('/nurse-bills', raiseRoles, wrap((req, res) => {
       WHERE i.status != 'cancelled'
         AND i.kind != 'pharmacy'
         AND (u.role = 'nurse' OR i.created_by = ?)
+        AND (? IS NULL OR date(i.created_at) >= ?)
+        AND (? IS NULL OR date(i.created_at) <= ?)
       ORDER BY i.id DESC LIMIT ? OFFSET ?`
-  ).all(req.user.id, limit, offset);
+  ).all(req.user.id, from, from, to, to, limit, offset);
   res.json({ rows, page, limit });
 }));
 
 router.get('/invoices', viewRoles, wrap((req, res) => {
   const status = str(req.query.status);
   const patientId = req.query.patientId ? int(req.query.patientId) : null;
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const { limit, offset, page } = paging(req.query, 50);
   const rows = db.prepare(
     `SELECT i.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.phone,
@@ -61,8 +70,10 @@ router.get('/invoices', viewRoles, wrap((req, res) => {
        FROM invoices i JOIN patients p ON p.id = i.patient_id
        LEFT JOIN visits v ON v.id = i.visit_id LEFT JOIN admissions a ON a.id = i.admission_id
       WHERE (? IS NULL OR i.status = ?) AND (? IS NULL OR i.patient_id = ?)
+        AND (? IS NULL OR date(i.created_at) >= ?) AND (? IS NULL OR date(i.created_at) <= ?)
       ORDER BY i.id DESC LIMIT ? OFFSET ?`
-  ).all(status, status, patientId, patientId, limit, offset);
+  ).all(status, status, patientId, patientId, from, from, to, to, limit, offset);
+  attachPaymentsByMode(rows, 'id');
   const totals = db.prepare(
     `SELECT COALESCE(SUM(net),0) AS billed, COALESCE(SUM(paid),0) AS collected,
             COALESCE(SUM(CASE WHEN status IN ('unpaid','partial') THEN balance ELSE 0 END),0) AS outstanding,
@@ -96,6 +107,28 @@ router.get('/invoices', viewRoles, wrap((req, res) => {
 // building and what each of them owes, which is not a doctor's to read across
 // the whole clinic — they see their own day in My Clinic.
 const deskRoles = requireRole('cashier', 'counselor');
+
+function attachPaymentsByMode(rows, idField = 'invoice_id') {
+  const ids = [...new Set((rows || []).map((r) => r && r[idField]).filter(Boolean))];
+  const byInv = new Map();
+  if (ids.length) {
+    const placeholders = ids.map(() => '?').join(',');
+    const payRows = db.prepare(
+      `SELECT invoice_id, mode, COALESCE(SUM(amount), 0) AS total
+         FROM payments
+        WHERE invoice_id IN (${placeholders})
+        GROUP BY invoice_id, mode`
+    ).all(...ids);
+    for (const p of payRows) {
+      if (!byInv.has(p.invoice_id)) byInv.set(p.invoice_id, {});
+      byInv.get(p.invoice_id)[String(p.mode || '').toLowerCase()] = billing.round2(p.total);
+    }
+  }
+  for (const r of (rows || [])) {
+    r.payments_by_mode = r[idField] ? (byInv.get(r[idField]) || {}) : {};
+  }
+  return rows;
+}
 
 router.get('/pending', deskRoles, wrap((req, res) => {
   const date = str(req.query.date) || new Date().toISOString().slice(0, 10);
@@ -150,6 +183,7 @@ router.get('/pending', deskRoles, wrap((req, res) => {
       ORDER BY day.at`
   ).all(date, date, date, date, date);
 
+  attachPaymentsByMode(rows, 'invoice_id');
   for (const r of rows) {
     if (r.invoice_id && r.balance > 0.009) r.state = 'to_collect';
     else if (r.invoice_id) r.state = 'settled';
@@ -185,7 +219,10 @@ router.get('/pending', deskRoles, wrap((req, res) => {
  * and typed in where it has not — posts them to the visit's bill, and takes the
  * money. Settling the bill is what lets the order through to the bench.
  */
-router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
+router.get('/diagnostics/pending', cashRoles, wrap((req, res) => {
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const rows = db.prepare(
     `SELECT o.id, o.order_no, o.priority, o.ordered_at, o.clinical_notes, o.billing_status,
             o.invoice_id, o.visit_id, o.patient_id, o.referred_by, o.referrer_name,
@@ -200,8 +237,9 @@ router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
        LEFT JOIN visits v ON v.id = o.visit_id
        LEFT JOIN invoices i ON i.id = o.invoice_id
       WHERE o.released_at IS NULL AND (o.status IS NULL OR o.status != 'cancelled')
+        AND (? IS NULL OR date(o.ordered_at) >= ?) AND (? IS NULL OR date(o.ordered_at) <= ?)
       ORDER BY CASE o.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END, o.id`
-  ).all();
+  ).all(from, from, to, to);
 
   /*
    * Each line carries the tariff rate as `suggested_price` and whatever has
@@ -221,6 +259,7 @@ router.get('/diagnostics/pending', cashRoles, wrap((_req, res) => {
        FROM lab_order_items i LEFT JOIN lab_tests t ON t.id = i.test_id
       WHERE i.order_id = ? AND i.parent_item_id IS NULL ORDER BY i.id`
   );
+  attachPaymentsByMode(rows, 'invoice_id');
   for (const r of rows) {
     r.items = itemsOf.all(r.id);
     r.unpriced = r.items.filter((it) => !(it.price > 0) && !(it.suggested_price > 0)).length;
@@ -866,6 +905,64 @@ router.get('/daybook', viewRoles, wrap((req, res) => {
         WHERE date(pay.paid_at) = ? ORDER BY pay.id DESC`
     ).all(date),
   });
+}));
+
+// ------------------------------------------------ raise a bill: hold / reopen
+const raiseHoldRoles = requireRole('cashier', 'counselor', 'nurse');
+
+router.get('/raise-holds', raiseHoldRoles, wrap((req, res) => {
+  res.json(heldDrafts.list('billing_raise', req.branchId ?? null));
+}));
+
+router.post('/raise-holds', raiseHoldRoles, wrap((req, res) => {
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!items.length) throw badRequest('Add at least one item before holding the bill.');
+  const reference = str(req.body.reference ?? req.body.note);
+  if (!reference) throw badRequest('Enter a reference before holding the bill.');
+
+  const cleanItems = items.map((it) => ({
+    kind: str(it.kind, 'service'),
+    id: int(it.id),
+    name: str(it.name) || `Item #${it.id}`,
+    price: Number(it.price) || 0,
+    taxPct: Number(it.taxPct) || 0,
+    qty: Math.max(Number(it.qty) || 1, 1),
+  }));
+  const patientId = req.body.patientId ? int(req.body.patientId) : null;
+  const created = heldDrafts.create({
+    kind: 'billing_raise',
+    reference,
+    patientId,
+    payload: {
+      items: cleanItems,
+      discountMode: str(req.body.discountMode) === 'pct' ? 'pct' : 'amount',
+      discountValue: Math.max(num(req.body.discountValue, 0), 0),
+      discountReason: str(req.body.discountReason) || '',
+      mode: str(req.body.mode, 'cash'),
+      paymentReference: str(req.body.paymentReference) || '',
+      patient: req.body.patient || null,
+    },
+    itemCount: cleanItems.length,
+    totalEstimate: Math.max(money(req.body.totalEstimate, 0), 0),
+    branchId: req.branchId ?? null,
+    userId: req.user.id,
+  });
+  audit.log(req, 'hold', 'invoice', created.id, { holdNo: created.hold_no, items: cleanItems.length });
+  res.status(201).json(created);
+}));
+
+router.post('/raise-holds/:id/reopen', raiseHoldRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = heldDrafts.reopen('billing_raise', id, req.branchId ?? null);
+  audit.log(req, 'reopen', 'invoice', id, { holdNo: out.hold_no });
+  res.json(out);
+}));
+
+router.delete('/raise-holds/:id', raiseHoldRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = heldDrafts.discard('billing_raise', id, req.branchId ?? null);
+  audit.log(req, 'discard_hold', 'invoice', id, { holdNo: out.holdNo });
+  res.json(out);
 }));
 
 module.exports = router;

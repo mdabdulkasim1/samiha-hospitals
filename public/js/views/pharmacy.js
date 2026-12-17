@@ -292,26 +292,32 @@
          * no file, no clinic invoice — just a bill settled at the counter.
          */
         async counter() {
-          const drugs = await API.get('/api/pharmacy/drugs?limit=all');
+          let drugs = await API.get('/api/pharmacy/drugs?limit=all');
           const cart = [];
           // The discount in rupees, however it was entered — the percentage is
           // a way of typing it, not a thing the bill records.
           let cartDiscount = 0;
+          let cartNet = 0;
+          let holds = [];
 
           body.innerHTML = `
             <div class="grid sidebar-right">
-              <div class="card">
-                <div class="card-head"><h3>Counter sale</h3>
-                  <span class="muted small">For anyone buying medicines — they need not be our patient</span></div>
-                <div class="card-body">
-                  <div class="search-row">
-                    <input type="search" id="cs-scan" placeholder="Scan the barcode on the pack…" autofocus>
-                    <input type="search" id="cs-q" placeholder="…or search by name">
+              <div>
+                <div class="card">
+                  <div class="card-head"><h3>Counter sale</h3>
+                    <span class="muted small">For anyone buying medicines — they need not be our patient</span>
+                    <span id="cs-hold-badge"></span></div>
+                  <div class="card-body">
+                    <div class="search-row">
+                      <input type="search" id="cs-scan" placeholder="Scan the barcode on the pack…" autofocus>
+                      <input type="search" id="cs-q" placeholder="…or search by name">
+                    </div>
+                    <div id="cs-scan-out"></div>
+                    <div id="cs-results"></div>
+                    <div id="cs-cart" class="mt"></div>
                   </div>
-                  <div id="cs-scan-out"></div>
-                  <div id="cs-results"></div>
-                  <div id="cs-cart" class="mt"></div>
                 </div>
+                <div id="cs-holds" class="mt"></div>
               </div>
 
               <div>
@@ -337,7 +343,10 @@
                       ${UI.field({ name: 'paidAmount', label: 'Amount received', type: 'number', step: '0.01',
                         hint: 'Leave blank to record the bill as paid in full' })}
                       ${UI.field({ name: 'paymentReference', label: 'Reference' })}
-                      <button class="btn block" type="submit" id="cs-save" disabled>Complete sale</button>
+                      <div class="grid c2">
+                        <button class="btn ghost block" type="button" id="cs-hold" disabled>Hold</button>
+                        <button class="btn block" type="submit" id="cs-save" disabled>Complete sale</button>
+                      </div>
                     </form>
                     <div id="cs-out"></div>
                   </div>
@@ -347,12 +356,17 @@
 
           const drawCart = () => {
             const host = body.querySelector('#cs-cart');
+            const holdBtn = body.querySelector('#cs-hold');
             if (!cart.length) {
               host.innerHTML = UI.empty('Nothing on the bill yet — search for a medicine above.', '🧾');
               body.querySelector('#cs-total').innerHTML = '';
               body.querySelector('#cs-save').disabled = true;
+              if (holdBtn) holdBtn.disabled = true;
+              cartDiscount = 0;
+              cartNet = 0;
               return;
             }
+            if (holdBtn) holdBtn.disabled = false;
             host.innerHTML = UI.table([
               { label: 'Medicine', render: (c) => {
                 const meta = unitMeta(c);
@@ -442,6 +456,50 @@
             // anyway; better to say so before the cashier presses the button.
             body.querySelector('#cs-save').disabled = t.tooMuch;
             cartDiscount = t.discount;
+            cartNet = t.net;
+          };
+
+          const drawHolds = () => {
+            const badge = body.querySelector('#cs-hold-badge');
+            const host = body.querySelector('#cs-holds');
+            if (badge) {
+              badge.innerHTML = holds.length
+                ? UI.badge(`${holds.length} on hold`, 'warn')
+                : '';
+            }
+            if (!host) return;
+            if (!holds.length) {
+              host.innerHTML = '';
+              return;
+            }
+            host.innerHTML = `
+              <div class="card">
+                <div class="card-head"><h3>Held bills</h3>
+                  <span class="muted small">${UI.num(holds.length)} parked — reopen to continue billing</span></div>
+                <div class="card-body tight">
+                  ${UI.table([
+                    { label: 'Ref', render: (h) => `<code>${UI.esc(h.hold_no)}</code>` },
+                    { label: 'Reference', render: (h) => `<b>${UI.esc(h.note || '—')}</b>` },
+                    { label: 'Customer', render: (h) => (h.customer_name
+                      ? `<b>${UI.esc(h.customer_name)}</b>${h.customer_phone ? `<div class="muted small">${UI.esc(h.customer_phone)}</div>` : ''}`
+                      : (h.customer_phone ? UI.esc(h.customer_phone) : '<span class="muted">Walk-in</span>')) },
+                    { label: 'Medicines', render: (h) => `<div class="small">${UI.esc((h.items || [])
+                      .map((it) => `${it.drugName || `#${it.drugId}`} × ${it.qty}${it.unit ? ` ${it.unit}` : ''}`).join(', '))}</div>` },
+                    { label: 'Est.', num: true, render: (h) => UI.money(h.total_estimate) },
+                    { label: 'Held', render: (h) => `${UI.esc(UI.ago(h.created_at))}` +
+                      (h.held_by_name ? `<div class="muted small">${UI.esc(h.held_by_name)}</div>` : '') },
+                    { label: '', action: true, render: (h) => `<div class="btn-row nowrap">
+                      <button type="button" class="btn teal sm" data-reopen-hold="${h.id}">Reopen</button>
+                      <button type="button" class="btn ghost sm" data-discard-hold="${h.id}">Discard</button>
+                    </div>` },
+                  ], holds, { paginate: false })}
+                </div>
+              </div>`;
+          };
+
+          const loadHolds = async () => {
+            holds = await API.get('/api/pharmacy/counter-sale/holds').catch(() => []);
+            drawHolds();
           };
 
           /** Add a medicine to the bill, respecting what is actually in stock. */
@@ -568,7 +626,125 @@
             }
           });
 
+          body.querySelector('#cs-hold').addEventListener('click', async () => {
+            if (!cart.length) return;
+            const cust = UI.formValues(body.querySelector('#cs-form'));
+            const ref = await UI.prompt({
+              title: 'Hold bill',
+              label: 'Reference',
+              value: cust.customerName || cust.customerPhone || '',
+              placeholder: 'e.g. Customer name, token, or waiting reason',
+              okLabel: 'Hold bill',
+            });
+            if (!ref) return;
+            const holdBtn = body.querySelector('#cs-hold');
+            holdBtn.disabled = true;
+            try {
+              const payVals = UI.formValues(body.querySelector('#cs-pay'));
+              const held = await API.post('/api/pharmacy/counter-sale/holds', {
+                customerName: cust.customerName,
+                customerPhone: cust.customerPhone,
+                rxReference: cust.rxReference,
+                note: ref,
+                discountMode: payVals.discountMode || 'amount',
+                discountValue: Number(payVals.discountValue) || 0,
+                totalEstimate: cartNet,
+                items: cart.map((c) => ({
+                  drugId: c.id,
+                  qty: c.qty,
+                  unit: c.unit || unitMeta(c).unitLabel,
+                })),
+              });
+              cart.length = 0;
+              body.querySelector('#cs-form').reset();
+              body.querySelector('#cs-pay').reset();
+              body.querySelector('#cs-out').innerHTML = '';
+              body.querySelector('#cs-scan-out').innerHTML = '';
+              drawCart();
+              await loadHolds();
+              UI.ok(`Bill ${held.hold_no} put on hold.`);
+              scanInput.focus();
+            } catch (err) {
+              UI.err(err.message);
+              holdBtn.disabled = false;
+            }
+          });
+
+          body.querySelector('#cs-holds').addEventListener('click', async (e) => {
+            const reopenBtn = e.target.closest('[data-reopen-hold]');
+            if (reopenBtn) {
+              const holdId = Number(reopenBtn.dataset.reopenHold);
+              if (cart.length) {
+                const ok = await UI.confirm(
+                  'Replace the current items on the counter with this held bill?',
+                  { title: 'Reopen held bill' }
+                );
+                if (!ok) return;
+              }
+              reopenBtn.disabled = true;
+              try {
+                const [held, latestDrugs] = await Promise.all([
+                  API.post(`/api/pharmacy/counter-sale/holds/${holdId}/reopen`),
+                  API.get('/api/pharmacy/drugs?limit=all').catch(() => drugs),
+                ]);
+                drugs = latestDrugs;
+                cart.length = 0;
+                const skipped = [];
+                for (const it of (held.items || [])) {
+                  const drug = drugs.find((d) => d.id === Number(it.drugId));
+                  if (!drug || drug.on_hand <= 0) {
+                    skipped.push(it.drugName || `#${it.drugId}`);
+                    continue;
+                  }
+                  const meta = unitMeta(drug);
+                  const unit = it.unit || meta.unitLabel;
+                  const whole = isWholePackUnit(unit);
+                  const maxVal = whole ? drug.on_hand : UI.round2(drug.on_hand * meta.upp);
+                  const minVal = (meta.isMl && !whole) ? 0.01 : 1;
+                  const qty = Math.max(minVal, Math.min(Number(it.qty) || minVal, maxVal));
+                  cart.push({ ...drug, qty, unit });
+                }
+                const form = body.querySelector('#cs-form');
+                form.querySelector('[name=customerName]').value = held.customer_name || '';
+                form.querySelector('[name=customerPhone]').value = held.customer_phone || '';
+                form.querySelector('[name=rxReference]').value = held.rx_reference || '';
+                const payForm = body.querySelector('#cs-pay');
+                payForm.querySelector('[name=discountMode]').value = held.discount_mode || 'amount';
+                payForm.querySelector('[name=discountValue]').value = held.discount_value ? String(held.discount_value) : '0';
+                body.querySelector('#cs-out').innerHTML = '';
+                drawCart();
+                await loadHolds();
+                if (skipped.length) {
+                  UI.warn(`Reopened ${held.hold_no}; skipped out-of-stock item(s): ${skipped.join(', ')}.`);
+                } else {
+                  UI.ok(`Held bill ${held.hold_no} reopened.`);
+                }
+                scanInput.focus();
+              } catch (err) {
+                UI.err(err.message);
+                reopenBtn.disabled = false;
+              }
+              return;
+            }
+            const discardBtn = e.target.closest('[data-discard-hold]');
+            if (discardBtn) {
+              const holdId = Number(discardBtn.dataset.discardHold);
+              const ok = await UI.confirm('Discard this held bill?', { title: 'Discard held bill', danger: true });
+              if (!ok) return;
+              discardBtn.disabled = true;
+              try {
+                await API.del(`/api/pharmacy/counter-sale/holds/${holdId}`);
+                UI.ok('Held bill discarded.');
+                await loadHolds();
+              } catch (err) {
+                UI.err(err.message);
+                discardBtn.disabled = false;
+              }
+            }
+          });
+
           drawCart();
+          await loadHolds();
         },
 
         /**
@@ -577,24 +753,39 @@
          * visit only exists here, and this is where the counter finds it.
          */
         async prescriptions() {
-          const rows = await API.get('/api/prescriptions?limit=500');
           body.innerHTML = `<div class="card">
             <div class="card-head"><h3>Prescriptions from the doctors</h3>
               <span class="muted small">Newest first — open one to dispense against it</span></div>
             <div class="card-body tight" id="rx-list"></div></div>`;
-
-          body.querySelector('#rx-list').innerHTML = UI.table([
-            { label: 'Rx', render: (r) => `<code>${UI.esc(r.rx_no)}</code>` },
-            { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
-              `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}` +
-              `${r.age_years ? 'y' : ''} ${UI.esc(UI.titleise(r.gender || ''))}</div>` },
-            { label: 'Diagnosis', render: (r) => UI.esc(r.diagnosis || '—') },
-            { label: 'Medicines', render: (r) => `<div class="small">${UI.esc(r.medicines || '')}</div>` },
-            { label: 'Signed', render: (r) => r.signed_at
-              ? UI.badge('Signed', 'ok') : UI.badge('Not signed', '') },
-            { label: '', render: (r) => `<button class="btn ghost sm" data-rx="${r.id}">Open</button>` },
-          ], rows, { emptyText: 'No prescription has been written yet.', exportName: 'prescriptions' });
+          const host = body.querySelector('#rx-list');
+          const rxDr = UI.dateRangeFilter({
+            id: 'rx-date',
+            defaultToday: true,
+            onChange: () => loadRx(),
+          });
+          const loadRx = async () => {
+            host.innerHTML = UI.loading();
+            const d = rxDr.get();
+            const rows = await API.get('/api/prescriptions' + API.qs({ from: d.from, to: d.to, limit: 500 }));
+            host.innerHTML = UI.table([
+              { label: 'Rx', render: (r) => `<code>${UI.esc(r.rx_no)}</code>` },
+              { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
+              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
+                `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}` +
+                `${r.age_years ? 'y' : ''} ${UI.esc(UI.titleise(r.gender || ''))}</div>` },
+              { label: 'Diagnosis', render: (r) => UI.esc(r.diagnosis || '—') },
+              { label: 'Medicines', render: (r) => `<div class="small">${UI.esc(r.medicines || '')}</div>` },
+              { label: 'Signed', render: (r) => r.signed_at
+                ? UI.badge('Signed', 'ok') : UI.badge('Not signed', '') },
+              { label: '', render: (r) => `<button class="btn ghost sm" data-rx="${r.id}">Open</button>` },
+            ], rows, {
+              emptyText: 'No prescription matches this date range.',
+              exportName: 'prescriptions',
+              prependFilters: rxDr.render(),
+              keepBar: true,
+            });
+          };
+          rxDr.bind(host);
 
           if (!body._phRxBound) {
             body._phRxBound = true;
@@ -603,10 +794,17 @@
               if (b) openPrescription(Number(b.dataset.rx));
             });
           }
+          await loadRx();
         },
 
         async sales() {
-          const data = await API.get('/api/pharmacy/sales?limit=500');
+          const billDr = UI.dateRangeFilter({
+            id: 'ps-date',
+            defaultToday: true,
+            onChange: () => loadSales(),
+          });
+          const d0 = billDr.get();
+          const data = await API.get('/api/pharmacy/sales' + API.qs({ from: d0.from, to: d0.to, limit: 500 }));
           body.innerHTML = `
             <div class="grid c3 mb">
               <div class="stat teal"><div class="label">Prescription bills today</div>
@@ -619,26 +817,46 @@
                 <div class="value">${UI.money(data.today.prescription.total + data.today.counter.total)}</div></div>
             </div>
             <div class="card"><div class="card-head"><h3>Pharmacy bills</h3></div>
-              <div class="card-body tight">${UI.table([
-                { label: 'Bill', render: (r) => `<code>${UI.esc(r.bill_no)}</code>` },
-                { label: 'Type', render: (r) => r.sale_type === 'counter'
-                  ? UI.badge('Counter', 'orange') : UI.badge('Prescription', 'teal') },
-                { label: 'For', render: (r) => r.patient_name
-                  ? `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>`
-                  : `${UI.esc(r.customer_name || 'Walk-in')}<div class="muted small">${UI.esc(r.customer_phone || '')}</div>` },
-                { label: 'Items', num: true, render: (r) => UI.esc(r.item_count) },
-                { label: 'Net', num: true, render: (r) => UI.money(r.net) },
-                { label: 'Paid', num: true, render: (r) => r.sale_type === 'counter'
-                  ? UI.money(r.paid_amount) : UI.badge('On the visit bill', 'teal') },
-                { label: 'By', render: (r) => UI.esc(r.by_name || '') },
-                { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
-                { label: '', render: (r) => `<div class="btn-row nowrap">
-                    <button class="btn ghost sm" data-view-bill="${r.id}">View</button>
-                    <button class="btn ghost sm" data-bill="${r.id}">Print / send</button>
-                  </div>` },
-              ], data.rows, { emptyText: 'No pharmacy bills yet.', exportName: 'pharmacy-bills' })}</div></div>`;
+              <div class="card-body tight" id="ps-list"></div></div>`;
 
-          UI.bindRows(body, data.rows, (r) => viewGstBill(r.id));
+          const listHost = body.querySelector('#ps-list');
+          const drawSales = (rows) => {
+            listHost.innerHTML = UI.table([
+              { label: 'Bill', render: (r) => `<code>${UI.esc(r.bill_no)}</code>` },
+              { label: 'Type', render: (r) => r.sale_type === 'counter'
+                ? UI.badge('Counter', 'orange') : UI.badge('Prescription', 'teal') },
+              { label: 'For', render: (r) => r.patient_name
+                ? `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>`
+                : `${UI.esc(r.customer_name || 'Walk-in')}<div class="muted small">${UI.esc(r.customer_phone || '')}</div>` },
+              { label: 'Items', num: true, render: (r) => UI.esc(r.item_count) },
+              { label: 'Net', num: true, render: (r) => UI.money(r.net) },
+              { label: 'Paid', num: true, render: (r) => r.sale_type === 'counter'
+                ? UI.money(r.paid_amount) : UI.badge('On the visit bill', 'teal') },
+              { label: 'By', render: (r) => UI.esc(r.by_name || '') },
+              { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
+              { label: '', render: (r) => `<div class="btn-row nowrap">
+                  <button class="btn ghost sm" data-view-bill="${r.id}">View</button>
+                  <button class="btn ghost sm" data-bill="${r.id}">Print / send</button>
+                </div>` },
+            ], rows, {
+              emptyText: 'No pharmacy bills match this date range.',
+              exportName: 'pharmacy-bills',
+              prependFilters: billDr.render(),
+              keepBar: true,
+              footerSummary: UI.paymentFooterSummary,
+            });
+            UI.bindRows(listHost, rows, (r) => viewGstBill(r.id));
+          };
+
+          const loadSales = async () => {
+            listHost.innerHTML = UI.loading();
+            const d = billDr.get();
+            const res = await API.get('/api/pharmacy/sales' + API.qs({ from: d.from, to: d.to, limit: 500 }));
+            drawSales(res.rows || []);
+          };
+
+          billDr.bind(listHost);
+          drawSales(data.rows || []);
           if (!body._phBillBound) {
             body._phBillBound = true;
             body.addEventListener('click', (e) => {
@@ -658,36 +876,56 @@
          * because a patient deciding to buy on Friday is not a reason for the
          * record to lose sight of it.
          */
-        queue() {
-          const waiting = queue.filter((r) => r.days_waiting >= 1).length;
+        async queue() {
           body.innerHTML = `<div class="card">
             <div class="card-head"><h3>Prescriptions to dispense</h3>
-              <span class="muted small">${UI.num(queue.length)} open${
-                waiting ? ` · ${UI.num(waiting)} from an earlier day` : ''}</span></div>
+              <span class="muted small" id="q-sub"></span></div>
             <div class="card-body tight" id="q-list"></div></div>`;
           const host = body.querySelector('#q-list');
-          host.innerHTML = UI.table([
-            { label: 'Token', render: (r) => (r.token_no
-              ? `<span class="badge crimson">#${UI.esc(r.token_no)}</span>`
-              : '<span class="muted small">walk-in</span>') },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
-              `<div class="muted small">${UI.esc(r.uhid)}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
-            { label: 'Prescription', render: (r) => `<code>${UI.esc(r.rx_no)}</code>` +
-              (r.visit_no ? `<div class="muted small">${UI.esc(r.visit_no)}</div>` : '') },
-            { label: 'Doctor', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
-            { label: 'Items', num: true, render: (r) => UI.esc(r.pending_items) },
-            { label: 'Written', render: (r) => (r.days_waiting >= 1
-              ? `<b style="color:var(--orange-dark)">${UI.esc(UI.ago(r.created_at))}</b>`
-              : UI.esc(UI.ago(r.created_at))) },
-            { label: 'Flags', render: (r) => r.allergies ? UI.badge('⚠ Allergy', 'danger') : '' },
-            { label: '', render: (r) => `<button class="btn sm" data-open="${r.sheet_id}"
-                data-visit="${r.visit_id || ''}">Dispense</button>` +
-              (APP.can(['pharmacy', 'pharmacy_sales'])
-                ? ` <button class="btn ghost sm" data-skip="${r.sheet_id}"
-                     title="Not being filled here">Not here</button>` : '') },
-          ], queue, { emptyText: 'Nothing waiting at the pharmacy counter.', exportName: 'dispensing-queue' });
+          const subEl = body.querySelector('#q-sub');
+          const qDr = UI.dateRangeFilter({
+            id: 'pq-date',
+            defaultToday: true,
+            onChange: () => loadQueue(),
+          });
 
-          host._phQueue = queue;
+          const loadQueue = async () => {
+            host.innerHTML = UI.loading();
+            const d = qDr.get();
+            const rows = await API.get('/api/pharmacy/queue' + API.qs({ from: d.from, to: d.to }));
+            const waiting = rows.filter((r) => r.days_waiting >= 1).length;
+            if (subEl) {
+              subEl.textContent = `${UI.num(rows.length)} open${waiting ? ` · ${UI.num(waiting)} from an earlier day` : ''}`;
+            }
+            host.innerHTML = UI.table([
+              { label: 'Token', render: (r) => (r.token_no
+                ? `<span class="badge crimson">#${UI.esc(r.token_no)}</span>`
+                : '<span class="muted small">walk-in</span>') },
+              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
+                `<div class="muted small">${UI.esc(r.uhid)}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
+              { label: 'Prescription', render: (r) => `<code>${UI.esc(r.rx_no)}</code>` +
+                (r.visit_no ? `<div class="muted small">${UI.esc(r.visit_no)}</div>` : '') },
+              { label: 'Doctor', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
+              { label: 'Items', num: true, render: (r) => UI.esc(r.pending_items) },
+              { label: 'Written', render: (r) => (r.days_waiting >= 1
+                ? `<b style="color:var(--orange-dark)">${UI.esc(UI.ago(r.created_at))}</b>`
+                : UI.esc(UI.ago(r.created_at))) },
+              { label: 'Flags', render: (r) => r.allergies ? UI.badge('⚠ Allergy', 'danger') : '' },
+              { label: '', render: (r) => `<button class="btn sm" data-open="${r.sheet_id}"
+                  data-visit="${r.visit_id || ''}">Dispense</button>` +
+                (APP.can(['pharmacy', 'pharmacy_sales'])
+                  ? ` <button class="btn ghost sm" data-skip="${r.sheet_id}"
+                       title="Not being filled here">Not here</button>` : '') },
+            ], rows, {
+              emptyText: 'Nothing waiting at the pharmacy counter for this date range.',
+              exportName: 'dispensing-queue',
+              prependFilters: qDr.render(),
+              keepBar: true,
+            });
+            host._phQueue = rows;
+          };
+
+          qDr.bind(host);
           if (!host._phQueueBound) {
             host._phQueueBound = true;
             host.addEventListener('click', (e) => {
@@ -704,6 +942,7 @@
               }
             });
           }
+          await loadQueue();
         },
 
         stock() {

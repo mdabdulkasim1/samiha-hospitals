@@ -192,42 +192,61 @@
 
       const billsHost = el.querySelector('#vs-bills');
       if (billsHost) {
-        try {
-          const nb = await API.get('/api/billing/nurse-bills?limit=50');
-          const rows = nb.rows || [];
-          billsHost.innerHTML = `
-            <div class="card">
-              <div class="card-head"><h3>Bills raised at Nurse Station</h3>
-                <span class="muted small">${UI.num(rows.length)} bill(s)</span></div>
-              <div class="card-body tight" id="vs-bills-table"></div>
-            </div>`;
-          const tblHost = billsHost.querySelector('#vs-bills-table');
-          tblHost.innerHTML = UI.table([
-            { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoice_no)}</code>` },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid || '')}${r.visit_no ? ' · ' + UI.esc(r.visit_no) : ' · Walk-in'}</div>` },
-            { label: 'Services', render: (r) => `<div class="small">${UI.esc(r.items_summary || r.notes || '—')}</div>` },
-            { label: 'Total', num: true, render: (r) => `<b>${UI.money(r.net)}</b>` },
-            { label: 'Status', render: (r) => UI.statusBadge(r.status) },
-            { label: 'Raised', render: (r) => UI.esc(UI.ago(r.created_at)) },
-            { label: '', render: (r) => `<div class="btn-row"><button type="button" class="btn ghost sm" data-nb-view="${r.id}">View</button><button type="button" class="btn ghost sm" data-nb-print="${r.id}">Print</button></div>` },
-          ], rows, { emptyText: 'No service bills raised from Nurse Station yet.' });
-          UI.bindRows(tblHost, rows, (r) => openNurseBillView(r.id));
-          tblHost.querySelectorAll('[data-nb-view]').forEach((b) => b.addEventListener('click', (e) => {
-            e.stopPropagation();
-            openNurseBillView(Number(b.dataset.nbView));
-          }));
-          tblHost.querySelectorAll('[data-nb-print]').forEach((b) => b.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            const win = UI.openPrintWindow();
-            try {
-              const inv = await API.get(`/api/billing/invoices/${b.dataset.nbPrint}`);
-              if (APP.printInvoice) await APP.printInvoice(inv, win);
-              else { if (win) win.close(); UI.err('Print helper unavailable.'); }
-            } catch (err) { if (win) win.close(); UI.err(err.message); }
-          }));
-        } catch (err) {
-          billsHost.innerHTML = '';
-        }
+        billsHost.innerHTML = `
+          <div class="card">
+            <div class="card-head"><h3>Bills raised at Nurse Station</h3>
+              <span class="muted small" id="vs-bills-count"></span></div>
+            <div class="card-body tight" id="vs-bills-table"></div>
+          </div>`;
+        const tblHost = billsHost.querySelector('#vs-bills-table');
+        const cntEl = billsHost.querySelector('#vs-bills-count');
+        const nbDr = UI.dateRangeFilter({
+          id: 'vs-bill-date',
+          defaultToday: true,
+          onChange: () => loadNurseBills(),
+        });
+
+        const loadNurseBills = async () => {
+          tblHost.innerHTML = UI.loading();
+          try {
+            const d = nbDr.get();
+            const nb = await API.get('/api/billing/nurse-bills' + API.qs({ from: d.from, to: d.to, limit: 100 }));
+            const rows = nb.rows || [];
+            if (cntEl) cntEl.textContent = `${UI.num(rows.length)} bill(s)`;
+            tblHost.innerHTML = UI.table([
+              { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoice_no)}</code>` },
+              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid || '')}${r.visit_no ? ' · ' + UI.esc(r.visit_no) : ' · Walk-in'}</div>` },
+              { label: 'Services', render: (r) => `<div class="small">${UI.esc(r.items_summary || r.notes || '—')}</div>` },
+              { label: 'Total', num: true, render: (r) => `<b>${UI.money(r.net)}</b>` },
+              { label: 'Status', render: (r) => UI.statusBadge(r.status) },
+              { label: 'Raised', render: (r) => UI.esc(UI.ago(r.created_at)) },
+              { label: '', render: (r) => `<div class="btn-row"><button type="button" class="btn ghost sm" data-nb-view="${r.id}">View</button><button type="button" class="btn ghost sm" data-nb-print="${r.id}">Print</button></div>` },
+            ], rows, {
+              emptyText: 'No service bills raised from Nurse Station for this date range.',
+              prependFilters: nbDr.render(),
+              keepBar: true,
+            });
+            UI.bindRows(tblHost, rows, (r) => openNurseBillView(r.id));
+            tblHost.querySelectorAll('[data-nb-view]').forEach((b) => b.addEventListener('click', (e) => {
+              e.stopPropagation();
+              openNurseBillView(Number(b.dataset.nbView));
+            }));
+            tblHost.querySelectorAll('[data-nb-print]').forEach((b) => b.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const win = UI.openPrintWindow();
+              try {
+                const inv = await API.get(`/api/billing/invoices/${b.dataset.nbPrint}`);
+                if (APP.printInvoice) await APP.printInvoice(inv, win);
+                else { if (win) win.close(); UI.err('Print helper unavailable.'); }
+              } catch (err) { if (win) win.close(); UI.err(err.message); }
+            }));
+          } catch (err) {
+            billsHost.innerHTML = '';
+          }
+        };
+
+        nbDr.bind(tblHost);
+        await loadNurseBills();
       }
     },
   });

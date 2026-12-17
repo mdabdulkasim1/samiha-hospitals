@@ -361,6 +361,52 @@ async function run() {
         \`active\` TINYINT(1) NOT NULL DEFAULT 1,
         \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`expense_departments\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`dept_key\` VARCHAR(100) NOT NULL UNIQUE,
+        \`label\` VARCHAR(255) NOT NULL,
+        \`commercial\` VARCHAR(100) DEFAULT NULL,
+        \`seeded\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`active\` TINYINT(1) NOT NULL DEFAULT 1,
+        \`sort_order\` INT NOT NULL DEFAULT 0,
+        \`created_by\` INT DEFAULT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY \`idx_exp_dept_sort\` (\`active\`, \`sort_order\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`pharmacy_held_sales\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`hold_no\` VARCHAR(100) NOT NULL UNIQUE,
+        \`customer_name\` VARCHAR(255) DEFAULT NULL,
+        \`customer_phone\` VARCHAR(100) DEFAULT NULL,
+        \`rx_reference\` VARCHAR(255) DEFAULT NULL,
+        \`discount_mode\` VARCHAR(20) NOT NULL DEFAULT 'amount',
+        \`discount_value\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        \`note\` VARCHAR(255) DEFAULT NULL,
+        \`items_json\` TEXT NOT NULL,
+        \`item_count\` INT NOT NULL DEFAULT 0,
+        \`total_estimate\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        \`branch_id\` INT DEFAULT NULL,
+        \`created_by\` INT DEFAULT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY \`idx_ph_held_branch\` (\`branch_id\`, \`id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS \`held_drafts\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        \`kind\` VARCHAR(40) NOT NULL,
+        \`hold_no\` VARCHAR(100) NOT NULL UNIQUE,
+        \`reference\` VARCHAR(255) NOT NULL,
+        \`patient_id\` INT DEFAULT NULL,
+        \`payload_json\` TEXT NOT NULL,
+        \`item_count\` INT NOT NULL DEFAULT 0,
+        \`total_estimate\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+        \`branch_id\` INT DEFAULT NULL,
+        \`created_by\` INT DEFAULT NULL,
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        KEY \`idx_held_drafts_kind_branch\` (\`kind\`, \`branch_id\`, \`id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
     ];
 
     for (const q of tableQueries) {
@@ -607,6 +653,18 @@ async function run() {
       await conn.query("REPLACE INTO settings (`key`, value) VALUES ('pharmacy.ml_units_backfilled', NOW())");
       if (updatedMl) {
         console.log(`[migrate] Backfilled ml volume (units_per_pack) for ${updatedMl} liquid/ml medicine(s).`);
+      }
+    }
+
+    // Seed default expense_departments if missing (preserves user edits/deletions)
+    const { DEPARTMENTS } = require('../src/db/expenseBook');
+    for (const d of DEPARTMENTS) {
+      const [found] = await conn.query('SELECT id FROM expense_departments WHERE dept_key = ?', [d.key]);
+      if (found.length === 0) {
+        await conn.query(
+          'INSERT INTO expense_departments (dept_key, label, commercial, seeded, active, sort_order) VALUES (?, ?, ?, 1, 1, ?)',
+          [d.key, d.label, d.commercial || null, d.sort]
+        );
       }
     }
 

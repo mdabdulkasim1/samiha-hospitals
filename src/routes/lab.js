@@ -11,6 +11,7 @@ const audit = require('../lib/audit');
 const vitals = require('../services/vitals');
 const labOrders = require('../services/labOrders');
 const billShare = require('../services/billShare');
+const heldDrafts = require('../services/heldDrafts');
 
 const router = express.Router();
 const viewRoles = requireRole('lab', 'doctor', 'nurse', 'reception', 'cashier');
@@ -36,8 +37,24 @@ const shareRoles = requireRole('lab', 'doctor', 'reception', 'cashier');
  * order deliberately — a STAT troponin does not wait behind a queue at the
  * till — which is recorded as a waiver with a reason against their name.
  */
+function isOrderPaid(order) {
+  return Boolean(
+    order && order.billing_status === 'paid' && (!order.invoice_id || order.invoice_status === 'paid')
+  );
+}
+
 function assertReleased(order) {
-  if (order.released_at) return;
+  if (order.released_at) {
+    if (order.billing_status === 'paid' && order.invoice_id) {
+      const inv = db.prepare('SELECT status FROM invoices WHERE id = ?').get(order.invoice_id);
+      if (inv && inv.status !== 'paid') {
+        throw conflict(
+          `${order.order_no} has an unpaid balance — settle at the cash counter before verifying or printing the report.`
+        );
+      }
+    }
+    return;
+  }
   throw conflict(
     `${order.order_no} has not been paid for yet — settle at the cash counter before verifying or printing the report.`
   );
@@ -99,9 +116,16 @@ router.get('/orders', viewRoles, wrap((req, res) => {
    */
   const q = str(req.query.q, '');
   const like = `%${q}%`;
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
+  const dateCol = (str(req.query.dateField) === 'reported' || status === 'reported')
+    ? 'COALESCE(o.reported_at, o.ordered_at)'
+    : 'o.ordered_at';
   const rows = db.prepare(
     `SELECT o.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
             p.age_years, p.gender, p.phone, p.whatsapp, u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no,
+            inv.status AS invoice_status,
             -- What was ordered, not what it expands into: a worklist that named
             -- all twenty-three parameters of a blood count would be unreadable.
             (SELECT COUNT(*) FROM lab_order_items i
@@ -115,15 +139,18 @@ router.get('/orders', viewRoles, wrap((req, res) => {
        LEFT JOIN doctor_profiles dp ON dp.user_id = o.doctor_id
        LEFT JOIN visits v ON v.id = o.visit_id
        LEFT JOIN admissions a ON a.id = o.admission_id
+       LEFT JOIN invoices inv ON inv.id = o.invoice_id
       WHERE (? IS NULL OR o.status = ?) AND (? IS NULL OR o.visit_id = ?) AND (? IS NULL OR o.patient_id = ?)
         AND (? = '' OR (? = 'released' AND o.released_at IS NOT NULL)
                     OR (? = 'awaiting' AND o.released_at IS NULL AND (o.status IS NULL OR o.status != 'cancelled')))
         AND (? = '' OR o.order_no LIKE ? OR p.uhid LIKE ?
              OR TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name, ''))) LIKE ?)
+        AND (? IS NULL OR date(${dateCol}) >= ?)
+        AND (? IS NULL OR date(${dateCol}) <= ?)
       ORDER BY CASE o.priority WHEN 'stat' THEN 0 WHEN 'urgent' THEN 1 ELSE 2 END, o.id DESC
       LIMIT 300`
   ).all(status, status, visitId, visitId, patientId, patientId, gate, gate, gate,
-        q, like, like, like);
+        q, like, like, like, from, from, to, to);
 
   // What an order comes to is the counter's business. The bench reads this
   // list to know what to run and who for.
@@ -133,6 +160,8 @@ router.get('/orders', viewRoles, wrap((req, res) => {
     r.total_price = prices ? r.total_price_raw : null;
     delete r.total_price_raw;
     r.released = Boolean(r.released_at);
+    r.paid = isOrderPaid(r);
+    delete r.invoice_status;
     /*
      * Who sent them, in one line a desk can read.
      *
@@ -160,12 +189,14 @@ router.get('/orders/:id', viewRoles, wrap((req, res) => {
   const order = db.prepare(
     `SELECT o.*, p.uhid, TRIM(CONCAT(p.first_name, ' ', COALESCE(p.last_name,''))) AS patient_name,
             p.age_years, p.gender, p.whatsapp, p.phone, p.allergies, p.aadhaar_number,
-            u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no
+            u.name AS doctor_name, dp.doctor_code, v.visit_no, a.ip_no,
+            inv.status AS invoice_status
        FROM lab_orders o JOIN patients p ON p.id = o.patient_id
        LEFT JOIN users u ON u.id = o.doctor_id
        LEFT JOIN doctor_profiles dp ON dp.user_id = o.doctor_id
        LEFT JOIN visits v ON v.id = o.visit_id
        LEFT JOIN admissions a ON a.id = o.admission_id
+       LEFT JOIN invoices inv ON inv.id = o.invoice_id
       WHERE o.id = ?`
   ).get(id);
   if (!order) throw notFound('Order not found');
@@ -187,6 +218,8 @@ router.get('/orders/:id', viewRoles, wrap((req, res) => {
   ).all(id);
   order.samples = db.prepare('SELECT * FROM lab_samples WHERE order_id = ?').all(id);
   order.released = Boolean(order.released_at);
+  order.paid = isOrderPaid(order);
+  delete order.invoice_status;
   if (!seesPrices(req.user)) for (const it of order.items) it.price = null;
   res.json(order);
 }));
@@ -516,9 +549,21 @@ router.get('/orders/:id/report', viewRoles, wrap((req, res) => {
   res.json(labOrders.reportData(int(req.params.id)));
 }));
 
+function assertVerified(id) {
+  const order = db.prepare('SELECT id, order_no, status, released_at, billing_status, invoice_id FROM lab_orders WHERE id = ?').get(id);
+  if (!order) throw notFound('Order not found');
+  assertReleased(order);
+  if (!['verified', 'reported'].includes(order.status)) {
+    throw conflict(`${order.order_no} must be verified and released before printing or sharing the report.`);
+  }
+  return order;
+}
+
 /** Letterhead A4 diagnostic report PDF (header, watermark, and footer on every page). */
 router.get('/orders/:id/pdf', viewRoles, wrap((req, res) => {
-  const doc = billShare.build('lab_report', int(req.params.id));
+  const id = int(req.params.id);
+  assertVerified(id);
+  const doc = billShare.build('lab_report', id);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${doc.filename}"`);
   res.end(doc.content);
@@ -536,6 +581,7 @@ function requestBaseUrl(req) {
 /** Send the letterhead diagnostic report PDF to a WhatsApp number. */
 router.post('/orders/:id/whatsapp', shareRoles, wrap(async (req, res) => {
   const id = int(req.params.id);
+  assertVerified(id);
   const out = await billShare.sendToWhatsApp({
     kind: 'lab_report', refId: id, to: str(req.body.to), userId: req.user.id, baseUrl: requestBaseUrl(req),
   });
@@ -548,6 +594,7 @@ router.post('/orders/:id/whatsapp', shareRoles, wrap(async (req, res) => {
 /** Tokenised link to the diagnostic report PDF without sending on WhatsApp. */
 router.post('/orders/:id/share-link', shareRoles, wrap((req, res) => {
   const id = int(req.params.id);
+  assertVerified(id);
   const out = billShare.linkOnly({ kind: 'lab_report', refId: id, userId: req.user.id, baseUrl: requestBaseUrl(req) });
   audit.log(req, 'share', 'lab_order', id, { channel: 'link', docNo: out.docNo });
   res.json(out);
@@ -556,6 +603,60 @@ router.post('/orders/:id/share-link', shareRoles, wrap((req, res) => {
 /** Every shared copy of this diagnostic report, newest first. */
 router.get('/orders/:id/shares', viewRoles, wrap((req, res) => {
   res.json(billShare.history('lab_report', int(req.params.id)));
+}));
+
+// ------------------------------------------------ record tests done: hold/reopen
+const recordRoles = requireRole('lab', 'nurse', 'doctor');
+
+router.get('/record-holds', recordRoles, wrap((req, res) => {
+  res.json(heldDrafts.list('lab_record', req.branchId ?? null));
+}));
+
+router.post('/record-holds', recordRoles, wrap((req, res) => {
+  const tests = Array.isArray(req.body.tests) ? req.body.tests : [];
+  if (!tests.length) throw badRequest('Pick at least one test before holding.');
+  const reference = str(req.body.reference ?? req.body.note);
+  if (!reference) throw badRequest('Enter a reference before holding.');
+
+  const cleanTests = [];
+  for (const t of tests) {
+    const testId = int(t && (t.testId ?? t.id ?? t));
+    const row = db.prepare('SELECT id, name FROM lab_tests WHERE id = ?').get(testId);
+    if (!row) throw notFound(`Test #${testId} not found`);
+    cleanTests.push({ testId: row.id, name: row.name });
+  }
+  const patientId = req.body.patientId ? int(req.body.patientId) : null;
+  const created = heldDrafts.create({
+    kind: 'lab_record',
+    reference,
+    patientId,
+    payload: {
+      tests: cleanTests,
+      priority: str(req.body.priority, 'routine'),
+      clinicalNotes: str(req.body.clinicalNotes) || '',
+      patient: req.body.patient || null,
+    },
+    itemCount: cleanTests.length,
+    totalEstimate: 0,
+    branchId: req.branchId ?? null,
+    userId: req.user.id,
+  });
+  audit.log(req, 'hold', 'lab_order', created.id, { holdNo: created.hold_no, tests: cleanTests.length });
+  res.status(201).json(created);
+}));
+
+router.post('/record-holds/:id/reopen', recordRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = heldDrafts.reopen('lab_record', id, req.branchId ?? null);
+  audit.log(req, 'reopen', 'lab_order', id, { holdNo: out.hold_no });
+  res.json(out);
+}));
+
+router.delete('/record-holds/:id', recordRoles, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = heldDrafts.discard('lab_record', id, req.branchId ?? null);
+  audit.log(req, 'discard_hold', 'lab_order', id, { holdNo: out.holdNo });
+  res.json(out);
 }));
 
 module.exports = router;

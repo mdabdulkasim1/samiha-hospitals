@@ -7,7 +7,13 @@
     subtitle: 'Laboratory and radiology workflow',
 
     async render(el, params) {
-      const res = await API.get('/api/lab/orders' + API.qs({ status: params.status, visitId: params.visitId }));
+      const todayStr = UI.today();
+      const res = await API.get('/api/lab/orders' + API.qs({
+        status: params.status,
+        visitId: params.visitId,
+        from: params.from || params.date || todayStr,
+        to: params.to || params.date || todayStr,
+      }));
       const c = res.counts;
 
       el.innerHTML = `
@@ -41,6 +47,28 @@
       const ordersHtml = body.innerHTML;
       let statusVal = params.status || '';
       let ordersRes = res;
+      const orderDr = UI.dateRangeFilter({
+        id: 'lo-date',
+        initialFrom: params.from || params.date || '',
+        initialTo: params.to || params.date || '',
+        initialPreset: params.preset || '',
+        defaultToday: true,
+        onChange: () => reloadOrders(),
+      });
+
+      const reloadOrders = async () => {
+        const listHost = body.querySelector('#lo-list');
+        if (!listHost) return;
+        const d = orderDr.get();
+        listHost.innerHTML = UI.loading();
+        ordersRes = await API.get('/api/lab/orders' + API.qs({
+          status: statusVal,
+          visitId: params.visitId,
+          from: d.from,
+          to: d.to,
+        }));
+        drawOrders(listHost);
+      };
 
       /*
        * The bench's list is what has been paid for. What has not appears
@@ -50,6 +78,7 @@
        * paid. Clicking one says where it is, rather than doing nothing.
        */
       const renderOrdersFilters = () => `
+        ${orderDr.render()}
         <div class="dt-filter-item">
           <select id="l-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
             <option value="">All statuses</option>
@@ -115,12 +144,11 @@
       const showOrders = () => {
         body.innerHTML = ordersHtml;
         const listHost = body.querySelector('#lo-list');
+        orderDr.bind(listHost);
         listHost.addEventListener('change', async (e) => {
           if (e.target.id !== 'l-status') return;
           statusVal = e.target.value;
-          listHost.innerHTML = UI.loading();
-          ordersRes = await API.get('/api/lab/orders' + API.qs({ status: statusVal, visitId: params.visitId }));
-          drawOrders(listHost);
+          reloadOrders();
         });
         drawOrders(listHost);
       };
@@ -152,10 +180,20 @@
    * the one who can read it.
    */
   async function renderReports(host) {
+    const reportDr = UI.dateRangeFilter({
+      id: 'rp-date',
+      defaultToday: true,
+      onChange: () => {
+        const slot = host.querySelector('#rp-date-slot');
+        if (slot) slot.innerHTML = reportDr.render();
+        load();
+      },
+    });
     host.innerHTML = `
       <div class="search-row">
         <input type="search" id="rp-q" autocomplete="off"
                placeholder="Patient, register number or order number">
+        <div id="rp-date-slot">${reportDr.render()}</div>
       </div>
       <div class="alert info">Reports already verified and released. Printing one issues the
         patient's copy — it carries every parameter with its reference range, the result as it
@@ -164,13 +202,15 @@
 
     const listHost = host.querySelector('#rp-list');
     const input = host.querySelector('#rp-q');
+    reportDr.bind(host);
 
     const load = async () => {
       listHost.innerHTML = UI.loading();
+      const d = reportDr.get();
       // Searched in the query, not here: a copy of a report from last year has
       // to be findable, and it is long out of any recent window.
       const res = await API.get('/api/lab/orders'
-        + API.qs({ status: 'reported', q: input.value.trim() }));
+        + API.qs({ status: 'reported', q: input.value.trim(), from: d.from, to: d.to }));
       const rows = res.rows || [];
       const term = input.value.trim();
 
@@ -184,11 +224,13 @@
         { label: 'Referred by', render: (o) => UI.esc(o.doctor_name || o.referral || '—') },
         { label: 'Reported', render: (o) => UI.esc(UI.dateTime(o.reported_at || o.ordered_at)) },
         {
-          label: '', render: (o) => `<div style="display:flex;gap:6px;flex-wrap:wrap">
+          label: '', render: (o) => (o.paid
+            ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="btn ghost sm" data-print="${o.id}">Print report</button>
             <button class="btn ghost sm" data-pdf="${o.id}">Print PDF</button>
             <button class="btn teal sm" data-wa="${o.id}">WhatsApp</button>
           </div>`
+            : UI.badge('Awaiting payment', 'warn'))
         },
       ], rows, {
         emptyText: term
@@ -208,12 +250,16 @@
           const b = e.target.closest('[data-print]');
           if (b) {
             e.stopPropagation();
+            const row = (listHost._labRows || []).find((r) => r.id === Number(b.dataset.print));
+            if (!row || !row.paid) return UI.warn('Payment is required at the cash counter before printing the report.');
             APP.printLabReport(Number(b.dataset.print), UI.openPrintWindow());
             return;
           }
           const pdfBtn = e.target.closest('[data-pdf]');
           if (pdfBtn) {
             e.stopPropagation();
+            const row = (listHost._labRows || []).find((r) => r.id === Number(pdfBtn.dataset.pdf));
+            if (!row || !row.paid) return UI.warn('Payment is required at the cash counter before printing the report PDF.');
             openReportPdf(Number(pdfBtn.dataset.pdf));
             return;
           }
@@ -221,7 +267,8 @@
           if (waBtn) {
             e.stopPropagation();
             const row = (listHost._labRows || []).find((r) => r.id === Number(waBtn.dataset.wa));
-            if (row) deliverReport(row).catch((err) => UI.err(err.message));
+            if (!row || !row.paid) return UI.warn('Payment is required at the cash counter before sending the report on WhatsApp.');
+            deliverReport(row).catch((err) => UI.err(err.message));
           }
         });
       } else {
@@ -276,13 +323,15 @@
     let patient = null;
     let open = groups.length ? groups[0].group : null;
     let query = '';
+    let holds = [];
 
     body.innerHTML = `
       <div class="grid sidebar-right">
         <div>
           <div class="card">
             <div class="card-head"><h3>What did you run?</h3>
-              <span class="muted small">Press a test to add it — press again for another</span></div>
+              <span class="muted small">Press a test to add it — press again for another</span>
+              <span id="lr-hold-badge"></span></div>
             <div class="card-body">
               ${groups.length ? `<div class="search-row mb">
                 <input type="search" id="lr-test-q" placeholder="Search test by name, code, sample or category…" autocomplete="off">
@@ -290,6 +339,7 @@
               <div id="lr-board"></div>
             </div>
           </div>
+          <div id="lr-holds" class="mt"></div>
         </div>
         <div>
           <div class="card"><div class="card-head"><h3>This order</h3>
@@ -306,7 +356,10 @@
       name: 'clinicalNotes', label: 'Note', rows: 2,
       placeholder: 'Fasting sample, repeat, sample haemolysed…'
     })}
-              <button class="btn block mt" id="lr-save" disabled>Record these tests</button>
+              <div class="grid c2 mt">
+                <button class="btn ghost block" type="button" id="lr-hold" disabled>Hold</button>
+                <button class="btn block" type="button" id="lr-save" disabled>Record these tests</button>
+              </div>
               <div id="lr-out"></div>
             </div>
           </div>
@@ -396,6 +449,43 @@
         paintPicked();
       }));
       body.querySelector('#lr-save').disabled = !(picked.length && patient);
+      const holdBtn = body.querySelector('#lr-hold');
+      if (holdBtn) holdBtn.disabled = !picked.length;
+    };
+
+    const drawHolds = () => {
+      const badge = body.querySelector('#lr-hold-badge');
+      const host = body.querySelector('#lr-holds');
+      if (badge) badge.innerHTML = holds.length ? UI.badge(`${holds.length} on hold`, 'warn') : '';
+      if (!host) return;
+      if (!holds.length) { host.innerHTML = ''; return; }
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head"><h3>Held orders</h3>
+            <span class="muted small">${UI.num(holds.length)} parked — reopen to continue</span></div>
+          <div class="card-body tight">
+            ${UI.table([
+              { label: 'Ref', render: (h) => `<code>${UI.esc(h.hold_no)}</code>` },
+              { label: 'Reference', render: (h) => `<b>${UI.esc(h.reference || '—')}</b>` },
+              { label: 'Patient', render: (h) => (h.patient_name
+                ? `<b>${UI.esc(h.patient_name)}</b>${h.uhid ? `<div class="muted small">${UI.esc(h.uhid)}</div>` : ''}`
+                : '<span class="muted">Not selected</span>') },
+              { label: 'Tests', render: (h) => `<div class="small">${UI.esc(((h.payload && h.payload.tests) || [])
+                .map((t) => t.name || `#${t.testId}`).join(', '))}</div>` },
+              { label: 'Held', render: (h) => `${UI.esc(UI.ago(h.created_at))}` +
+                (h.held_by_name ? `<div class="muted small">${UI.esc(h.held_by_name)}</div>` : '') },
+              { label: '', action: true, render: (h) => `<div class="btn-row nowrap">
+                <button type="button" class="btn teal sm" data-reopen-lr="${h.id}">Reopen</button>
+                <button type="button" class="btn ghost sm" data-discard-lr="${h.id}">Discard</button>
+              </div>` },
+            ], holds, { paginate: false })}
+          </div>
+        </div>`;
+    };
+
+    const loadHolds = async () => {
+      holds = await API.get('/api/lab/record-holds').catch(() => []);
+      drawHolds();
     };
 
     // ---- whose tests they are
@@ -480,9 +570,122 @@
       }
     });
 
+    body.querySelector('#lr-hold').addEventListener('click', async () => {
+      if (!picked.length) return;
+      const defaultRef = patient
+        ? `${patient.first_name} ${patient.last_name || ''}`.trim() || patient.uhid
+        : '';
+      const ref = await UI.prompt({
+        title: 'Hold test order',
+        label: 'Reference',
+        value: defaultRef,
+        placeholder: 'e.g. Patient name, token, or waiting reason',
+        okLabel: 'Hold order',
+      });
+      if (!ref) return;
+      const holdBtn = body.querySelector('#lr-hold');
+      holdBtn.disabled = true;
+      try {
+        const held = await API.post('/api/lab/record-holds', {
+          reference: ref,
+          patientId: patient ? patient.id : null,
+          patient: patient ? {
+            id: patient.id,
+            first_name: patient.first_name,
+            last_name: patient.last_name,
+            uhid: patient.uhid,
+            phone: patient.phone,
+          } : null,
+          priority: body.querySelector('[name=priority]').value,
+          clinicalNotes: body.querySelector('[name=clinicalNotes]').value || '',
+          tests: picked.map((t) => ({ testId: t.id })),
+        });
+        picked.length = 0;
+        patient = null;
+        body.querySelector('[name=priority]').value = 'routine';
+        body.querySelector('[name=clinicalNotes]').value = '';
+        body.querySelector('#lr-out').innerHTML = '';
+        paintWho();
+        paintPicked();
+        await loadHolds();
+        UI.ok(`Order ${held.hold_no} put on hold.`);
+      } catch (err) {
+        UI.err(err.message);
+        holdBtn.disabled = false;
+      }
+    });
+
+    body.querySelector('#lr-holds').addEventListener('click', async (e) => {
+      const reopenBtn = e.target.closest('[data-reopen-lr]');
+      if (reopenBtn) {
+        const holdId = Number(reopenBtn.dataset.reopenLr);
+        if (picked.length) {
+          const ok = await UI.confirm(
+            'Replace the current picked tests with this held order?',
+            { title: 'Reopen held order' }
+          );
+          if (!ok) return;
+        }
+        reopenBtn.disabled = true;
+        try {
+          const held = await API.post(`/api/lab/record-holds/${holdId}/reopen`);
+          const p = held.payload || {};
+          picked.length = 0;
+          const missing = [];
+          for (const it of (p.tests || [])) {
+            const t = tests.find((x) => x.id === Number(it.testId));
+            if (t && !picked.some((x) => x.id === t.id)) picked.push(t);
+            else if (!t) missing.push(it.name || `#${it.testId}`);
+          }
+          if (p.patient && p.patient.id) {
+            patient = p.patient;
+          } else if (held.patient_id) {
+            const nameParts = String(held.patient_name || '').trim().split(/\s+/);
+            patient = {
+              id: held.patient_id,
+              first_name: nameParts[0] || '',
+              last_name: nameParts.slice(1).join(' '),
+              uhid: held.uhid || '',
+              phone: held.phone || '',
+            };
+          } else {
+            patient = null;
+          }
+          body.querySelector('[name=priority]').value = p.priority || 'routine';
+          body.querySelector('[name=clinicalNotes]').value = p.clinicalNotes || '';
+          body.querySelector('#lr-out').innerHTML = '';
+          paintWho();
+          paintPicked();
+          await loadHolds();
+          if (missing.length) UI.warn(`Reopened ${held.hold_no}; skipped unavailable test(s): ${missing.join(', ')}.`);
+          else UI.ok(`Held order ${held.hold_no} reopened.`);
+        } catch (err) {
+          UI.err(err.message);
+          reopenBtn.disabled = false;
+        }
+        return;
+      }
+      const discardBtn = e.target.closest('[data-discard-lr]');
+      if (discardBtn) {
+        const holdId = Number(discardBtn.dataset.discardLr);
+        const ok = await UI.confirm('Discard this held order?', { title: 'Discard held order', danger: true });
+        if (!ok) return;
+        discardBtn.disabled = true;
+        try {
+          await API.del(`/api/lab/record-holds/${holdId}`);
+          UI.ok('Held order discarded.');
+          await loadHolds();
+        } catch (err) {
+          UI.err(err.message);
+          discardBtn.disabled = false;
+        }
+      }
+    });
+
     paintBoard();
     paintWho();
     paintPicked();
+    await loadHolds();
   }
 
   /** X-ray, ultrasound, ECG — reported in words rather than in numbers. */
@@ -734,6 +937,8 @@
   async function openOrder(id) {
     const o = await API.get(`/api/lab/orders/${id}`);
     const canEdit = APP.can(['lab']);
+    const isPaid = o.paid === true;
+    const isVerified = ['verified', 'reported'].includes(o.status);
 
     const open = (i) => canEdit && ['in_process', 'sample_collected', 'result_entered'].includes(i.status);
 
@@ -873,7 +1078,7 @@
           <span class="muted small">Ordered ${UI.dateTime(o.ordered_at)} by
             ${o.doctor_code ? `<code>${UI.esc(o.doctor_code)}</code> ` : ''}${UI.esc(o.doctor_name || '—')}</span>
         </div>
-        ${!o.released ? `<div class="alert warn"><b>Awaiting payment at the cash counter</b> —
+        ${!isPaid ? `<div class="alert warn"><b>Awaiting payment at the cash counter</b> —
           sample collection and result entry are allowed, but the report cannot be verified, printed, or given to the patient until paid.</div>` : ''}
         ${o.clinical_notes ? `<div class="alert info"><b>Clinical notes:</b> ${UI.esc(o.clinical_notes)}</div>` : ''}
         ${o.samples.length ? `<div class="alert ok"><b>Sample:</b> <code>${UI.esc(o.samples[0].barcode)}</code>
@@ -1020,43 +1225,49 @@
       },
       footer: `<button class="btn ghost" data-act="__close">Close</button>
         <button class="btn ghost" data-act="requisition">Print the order</button>
-        ${['result_entered', 'verified', 'reported'].includes(o.status)
-          ? (o.released
-            ? `<button class="btn ghost" data-act="print">Print report</button>
-               <button class="btn teal" data-act="print-pdf">Print PDF</button>
-               <button class="btn teal" data-act="whatsapp">Send to WhatsApp</button>`
-            : `<button class="btn ghost" disabled title="Payment required at the cash counter before printing or handing over the report">Print report (unpaid)</button>
-               <button class="btn ghost" disabled title="Payment required at the cash counter before printing the report PDF">Print PDF (unpaid)</button>
-               <button class="btn ghost" disabled title="Payment required at the cash counter before sending the report">Send to WhatsApp (unpaid)</button>`)
+        ${isPaid && isVerified
+          ? `<button class="btn ghost" data-act="print">Print report</button>
+             <button class="btn teal" data-act="print-pdf">Print PDF</button>
+             <button class="btn teal" data-act="whatsapp">Send to WhatsApp</button>`
           : ''}
         ${canEdit && (!o.status || o.status === 'ordered') ? '<button class="btn teal" data-act="collect">Collect sample</button>' : ''}
         ${canEdit && o.status === 'sample_collected' ? '<button class="btn teal" data-act="start">Start processing</button>' : ''}
         ${canEdit && ['in_process', 'sample_collected', 'result_entered'].includes(o.status) ? '<button class="btn" data-act="save">Save results</button>' : ''}
-        ${APP.can(['lab', 'doctor']) && o.status === 'result_entered'
-          ? (o.released
-            ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>'
-            : '<button class="btn ok" disabled title="Payment required at the cash counter before verifying and releasing the report">Verify &amp; release (unpaid)</button>')
+        ${isPaid && APP.can(['lab', 'doctor']) && o.status === 'result_entered'
+          ? '<button class="btn ok" data-act="verify">Verify &amp; release</button>'
           : ''}`,
 
       async onAction(act, modal) {
         if (act === 'print') {
-          if (!o.released) {
+          if (!isPaid) {
             UI.warn('Payment is required at the cash counter before printing or giving the report to the patient.');
+            return 'keep';
+          }
+          if (!isVerified) {
+            UI.warn('Verify & release the report first before printing.');
             return 'keep';
           }
           return printReport(o);
         }
         if (act === 'print-pdf') {
-          if (!o.released) {
+          if (!isPaid) {
             UI.warn('Payment is required at the cash counter before printing the report PDF.');
+            return 'keep';
+          }
+          if (!isVerified) {
+            UI.warn('Verify & release the report first before printing the PDF.');
             return 'keep';
           }
           openReportPdf(o.id);
           return 'keep';
         }
         if (act === 'whatsapp') {
-          if (!o.released) {
+          if (!isPaid) {
             UI.warn('Payment is required at the cash counter before sending the report on WhatsApp.');
+            return 'keep';
+          }
+          if (!isVerified) {
+            UI.warn('Verify & release the report first before sending on WhatsApp.');
             return 'keep';
           }
           await deliverReport(o);
@@ -1089,7 +1300,7 @@
           await API.post(`/api/lab/orders/${id}/results`, { results });
           UI.ok(`${results.length} result(s) saved.`);
         } else if (act === 'verify') {
-          if (!o.released) {
+          if (!isPaid) {
             UI.warn('Payment is required at the cash counter before verifying and releasing the report.');
             return 'keep';
           }
@@ -1198,7 +1409,7 @@
    * and on to a pharmacist.)
    */
   async function printReport(order, windowRef = null) {
-    if (order && order.released === false) {
+    if (order && (order.paid === false || order.released === false)) {
       UI.err(`${order.order_no || 'This order'} has not been paid for yet — settle at the cash counter before printing the report.`);
       if (windowRef) windowRef.close();
       return;

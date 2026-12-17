@@ -870,14 +870,18 @@
         return `<tr class="${clickable}" data-row="${origIdx}">${cells}</tr>`;
       }).join('');
     },
-    _dtRenderFoot(st, totalMatched, start, end, totalPages) {
+    _dtRenderFoot(st, totalMatched, start, end, totalPages, matchedIndices = []) {
+      const summaryHtml = typeof st.opts.footerSummary === 'function'
+        ? st.opts.footerSummary(matchedIndices.map((i) => st.rows[i]), st)
+        : '';
+      const summaryEl = summaryHtml ? `<div class="dt-summary">${summaryHtml}</div>` : '';
       if (st.opts.paginate === false) {
-        return `<div class="dt-info">Showing <b>${totalMatched}</b> of <b>${st.rows.length}</b> entries</div>`;
+        return `<div class="dt-info">Showing <b>${totalMatched}</b> of <b>${st.rows.length}</b> entries</div>${summaryEl}`;
       }
       const rangeText = totalMatched
         ? `Showing <b>${start + 1}–${end}</b> of <b>${totalMatched}</b>${totalMatched < st.rows.length ? ` (filtered from ${st.rows.length})` : ''}`
         : `Showing <b>0</b> of <b>${st.rows.length}</b>`;
-      if (totalPages <= 1) return `<div class="dt-info">${rangeText}</div>`;
+      if (totalPages <= 1) return `<div class="dt-info">${rangeText}</div>${summaryEl}`;
       const p = st.page;
       const nums = new Set([1, totalPages, p - 1, p, p + 1].filter((n) => n >= 1 && n <= totalPages));
       const sortedNums = [...nums].sort((a, b) => a - b);
@@ -891,7 +895,7 @@
       }
       btns += `<button type="button" class="dt-page" data-page="${p + 1}" ${p >= totalPages ? 'disabled' : ''} title="Next page">›</button>`
             + `<button type="button" class="dt-page" data-page="${totalPages}" ${p >= totalPages ? 'disabled' : ''} title="Last page">»</button>`;
-      return `<div class="dt-info">${rangeText}</div><div class="dt-pages">${btns}</div>`;
+      return `<div class="dt-info">${rangeText}</div>${summaryEl}<div class="dt-pages">${btns}</div>`;
     },
     _dtPageSlice(st) {
       const matched = UI._dtFilteredIndices(st);
@@ -933,7 +937,7 @@
       const tbody = wrap.querySelector('tbody');
       if (tbody) tbody.innerHTML = UI._dtRenderBody(st, slice);
       const foot = wrap.querySelector('.dt-foot');
-      if (foot) foot.innerHTML = UI._dtRenderFoot(st, matched.length, start, end, totalPages);
+      if (foot) foot.innerHTML = UI._dtRenderFoot(st, matched.length, start, end, totalPages, matched);
       if (typeof st.opts.onRender === 'function') st.opts.onRender(wrap, st);
     },
     _dtExportCsv(st) {
@@ -1038,7 +1042,7 @@
         return `<th${cls ? ` class="${cls}"` : ''} data-col="${ci}">${esc(c.label)}${ind}</th>`;
       }).join('');
       const body = UI._dtRenderBody(st, slice);
-      const foot = UI._dtRenderFoot(st, matched.length, start, end, totalPages);
+      const foot = UI._dtRenderFoot(st, matched.length, start, end, totalPages, matched);
       const sizes = [10, 25, 50, 100, 0];
       const sizeOptions = sizes.map((n) => `<option value="${n}"${st.pageSize === n ? ' selected' : ''}>${n ? `${n} / page` : 'All'}</option>`).join('');
       const showSearch = opts.searchable !== false;
@@ -1766,6 +1770,276 @@
       });
 
       syncDisplay();
+    },
+
+    /**
+     * Reusable calendar preset + custom From/To date-range filter control.
+     *
+     * Renders a compact calendar trigger button that opens a 2-column preset
+     * list (Today default, All dates 2nd, Yesterday, Last 2/3/7/14 days,
+     * Last 1 month) plus custom From / To inputs.
+     */
+    dateRangeFilter({
+      id = 'dt-date',
+      initialFrom = '',
+      initialTo = '',
+      initialPreset = '',
+      defaultToday = true,
+      allowAll = true,
+      onChange = null,
+    } = {}) {
+      const todayStr = UI.today();
+      const hasExplicit = Boolean(initialFrom || initialTo || initialPreset === 'all');
+      let fromVal = initialPreset === 'all' ? '' : (hasExplicit ? initialFrom : (defaultToday ? todayStr : ''));
+      let toVal = initialPreset === 'all' ? '' : (hasExplicit ? initialTo : (defaultToday ? todayStr : ''));
+      let presetVal = initialPreset || (hasExplicit ? '' : (defaultToday ? 'today' : 'all'));
+      let datePop = null;
+      let docCleanup = null;
+
+      const shiftDays = (ymd, delta) => {
+        const [y, m, d] = String(ymd).split('-').map(Number);
+        const dt = new Date(y, m - 1, d + delta);
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      };
+      const shiftMonths = (ymd, delta) => {
+        const [y, m, d] = String(ymd).split('-').map(Number);
+        const dt = new Date(y, m - 1 + delta, d);
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      };
+      const presets = () => {
+        const t = UI.today();
+        return [
+          { key: 'today', label: 'Today', from: t, to: t },
+          ...(allowAll ? [{ key: 'all', label: 'All dates', from: '', to: '' }] : []),
+          { key: 'yesterday', label: 'Yesterday', from: shiftDays(t, -1), to: shiftDays(t, -1) },
+          { key: 'last2', label: 'Last 2 days', from: shiftDays(t, -1), to: t },
+          { key: 'last3', label: 'Last 3 days', from: shiftDays(t, -2), to: t },
+          { key: 'last7', label: 'Last 7 days', from: shiftDays(t, -6), to: t },
+          { key: 'last14', label: 'Last 14 days', from: shiftDays(t, -13), to: t },
+          { key: 'last1m', label: 'Last 1 month', from: shiftMonths(t, -1), to: t },
+        ];
+      };
+      const activePresetKey = () => {
+        if (!fromVal && !toVal) return allowAll ? 'all' : '';
+        if (presetVal) return presetVal;
+        const match = presets().find((p) => p.key !== 'all' && p.from === fromVal && p.to === toVal);
+        return match ? match.key : '';
+      };
+      const label = () => {
+        const key = activePresetKey();
+        const match = presets().find((p) => p.key === key);
+        if (match) return match.label;
+        if (fromVal && toVal) {
+          return fromVal === toVal ? UI.date(fromVal) : `${UI.date(fromVal)} – ${UI.date(toVal)}`;
+        }
+        if (fromVal) return `From ${UI.date(fromVal)}`;
+        if (toVal) return `Until ${UI.date(toVal)}`;
+        return 'All dates';
+      };
+
+      const close = () => {
+        if (datePop) { datePop.remove(); datePop = null; }
+        if (docCleanup) { docCleanup(); docCleanup = null; }
+        const btn = document.getElementById(`${id}-trigger`);
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      };
+
+      const open = (trigger) => {
+        if (!trigger) return;
+        if (datePop) { close(); return; }
+        document.querySelectorAll('.dt-date-pop').forEach((p) => p.remove());
+        const list = presets();
+        const curKey = activePresetKey();
+        datePop = document.createElement('div');
+        datePop.className = 'dt-date-pop';
+        datePop.innerHTML = `
+          <div class="dt-date-pop-row">
+            <div class="dt-date-presets">
+              ${list.map((p) => `
+                <button type="button" class="dt-date-pill${curKey === p.key ? ' is-active' : ''}" data-preset="${p.key}">${UI.esc(p.label)}</button>
+              `).join('')}
+            </div>
+            <div class="dt-date-custom">
+              <div class="dt-date-field">
+                <label for="${id}-from">From</label>
+                <input type="date" id="${id}-from" value="${UI.esc(fromVal)}">
+              </div>
+              <div class="dt-date-field">
+                <label for="${id}-to">To</label>
+                <input type="date" id="${id}-to" value="${UI.esc(toVal)}">
+              </div>
+              <div class="dt-date-actions">
+                <button type="button" class="btn teal sm" id="${id}-apply">Apply</button>
+                ${(allowAll && (fromVal || toVal)) ? `<button type="button" class="btn ghost sm" id="${id}-clear">Clear</button>` : ''}
+              </div>
+            </div>
+          </div>`;
+        document.body.appendChild(datePop);
+        trigger.setAttribute('aria-expanded', 'true');
+
+        const position = () => {
+          if (!datePop || !document.body.contains(trigger)) return close();
+          const tr = trigger.getBoundingClientRect();
+          const pr = datePop.getBoundingClientRect();
+          let left = Math.min(tr.left, window.innerWidth - pr.width - 12);
+          left = Math.max(12, left);
+          let top = tr.bottom + 6;
+          if (top + pr.height > window.innerHeight - 12 && tr.top - pr.height - 6 > 12) {
+            top = tr.top - pr.height - 6;
+          }
+          datePop.style.left = `${Math.round(left)}px`;
+          datePop.style.top = `${Math.round(top)}px`;
+        };
+        position();
+
+        const apply = (nextFrom, nextTo, nextPreset = '') => {
+          let f = String(nextFrom || '').trim();
+          let t = String(nextTo || '').trim();
+          if (f && t && f > t) { const tmp = f; f = t; t = tmp; }
+          fromVal = f;
+          toVal = t;
+          presetVal = nextPreset;
+          close();
+          if (onChange) onChange(api.get());
+        };
+
+        datePop.addEventListener('click', (e) => {
+          const pill = e.target.closest('[data-preset]');
+          if (pill) {
+            const p = list.find((x) => x.key === pill.dataset.preset);
+            if (p) apply(p.from, p.to, p.key);
+            return;
+          }
+          if (e.target.id === `${id}-apply`) {
+            const f = datePop.querySelector(`#${id}-from`)?.value || '';
+            const t = datePop.querySelector(`#${id}-to`)?.value || '';
+            apply(f, t, (!f && !t && allowAll) ? 'all' : '');
+            return;
+          }
+          if (e.target.id === `${id}-clear`) {
+            apply('', '', 'all');
+          }
+        });
+        datePop.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && e.target.matches('input[type="date"]')) {
+            e.preventDefault();
+            const f = datePop.querySelector(`#${id}-from`)?.value || '';
+            const t = datePop.querySelector(`#${id}-to`)?.value || '';
+            apply(f, t, (!f && !t && allowAll) ? 'all' : '');
+          }
+        });
+
+        const onDocDown = (e) => {
+          if (!datePop) return;
+          if (datePop.contains(e.target) || trigger.contains(e.target)) return;
+          close();
+        };
+        const onDocKey = (e) => { if (e.key === 'Escape') close(); };
+        document.addEventListener('mousedown', onDocDown);
+        document.addEventListener('keydown', onDocKey);
+        window.addEventListener('resize', position);
+        docCleanup = () => {
+          document.removeEventListener('mousedown', onDocDown);
+          document.removeEventListener('keydown', onDocKey);
+          window.removeEventListener('resize', position);
+        };
+      };
+
+      const api = {
+        render(extraClass = '') {
+          const filtered = Boolean(fromVal || toVal);
+          return `
+            <div class="dt-filter-item dt-date-wrap${filtered ? ' is-filtered' : ''}${extraClass ? ' ' + extraClass : ''}">
+              <button type="button" id="${id}-trigger" class="dt-date-btn" title="Filter by Date" aria-expanded="false">
+                <span class="dt-date-ico" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                </span>
+                <span class="dt-date-label">${UI.esc(label())}</span>
+                <span class="dt-date-caret" aria-hidden="true">▾</span>
+              </button>
+            </div>`;
+        },
+        bind(container) {
+          if (!container || container[`_drBound_${id}`]) return;
+          container[`_drBound_${id}`] = true;
+          container.addEventListener('click', (e) => {
+            const btn = e.target.closest(`#${id}-trigger`);
+            if (!btn) return;
+            e.stopPropagation();
+            open(btn);
+          });
+        },
+        get() {
+          return {
+            from: fromVal,
+            to: toVal,
+            preset: activePresetKey(),
+            all: !fromVal && !toVal ? '1' : '',
+            label: label(),
+          };
+        },
+        set(from, to, preset = '') {
+          fromVal = from || '';
+          toVal = to || '';
+          presetVal = preset;
+        },
+        close,
+      };
+      return api;
+    },
+
+    paymentFooterSummary(rows) {
+      const MODES = [
+        ['cash', 'Cash'],
+        ['upi', 'UPI'],
+        ['card', 'Card'],
+        ['netbanking', 'Netbanking'],
+        ['cheque', 'Cheque'],
+        ['insurance', 'Insurance'],
+        ['wallet', 'Wallet'],
+      ];
+      const seen = new Set();
+      let total = 0;
+      let paid = 0;
+      let unpaid = 0;
+      const modeSums = {};
+      for (const r of (rows || [])) {
+        if (!r || (r.invoice_status || r.status) === 'cancelled') continue;
+        const key = r.bill_no
+          ? `bill:${r.id || r.bill_no}`
+          : (r.invoice_id || (r.id && r.invoice_no ? `inv:${r.id}` : (r.invoice_no ? `no:${r.invoice_no}` : null)));
+        if (key) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        const net = Number(r.net || 0);
+        const pd = Number(r.paid !== undefined && r.paid !== null ? r.paid : (r.paid_amount || 0));
+        const bal = r.balance !== undefined && r.balance !== null ? Number(r.balance) : Math.max(0, net - pd);
+        total += net;
+        paid += pd;
+        unpaid += Math.max(0, bal);
+        const byMode = r.payments_by_mode || {};
+        for (const [m, amt] of Object.entries(byMode)) {
+          const k = String(m || '').toLowerCase();
+          modeSums[k] = UI.round2((modeSums[k] || 0) + (Number(amt) || 0));
+        }
+      }
+      const line1 = `<div class="dt-summary-line">`
+        + `<span>Total: <b>${UI.money(UI.round2(total))}</b></span>`
+        + ` · <span style="color:var(--ok)">Paid: <b>${UI.money(UI.round2(paid))}</b></span>`
+        + ` · <span style="color:${unpaid > 0.009 ? 'var(--danger)' : 'var(--ink-2)'}">Unpaid: <b>${UI.money(UI.round2(unpaid))}</b></span>`
+        + `</div>`;
+
+      const modeParts = MODES.map(([key, label]) => {
+        const val = UI.round2(modeSums[key] || 0);
+        return `<span${val > 0 ? '' : ' class="muted"'}>${label}: <b>${UI.money(val)}</b></span>`;
+      });
+      for (const [key, val] of Object.entries(modeSums)) {
+        if (!MODES.some(([k]) => k === key) && val > 0) {
+          modeParts.push(`<span>${UI.esc(UI.titleise(key))}: <b>${UI.money(UI.round2(val))}</b></span>`);
+        }
+      }
+      return line1 + `<div class="dt-summary-line dt-summary-modes">${modeParts.join(' · ')}</div>`;
     },
 
     _initSelectEnhancer() {

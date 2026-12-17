@@ -2,6 +2,8 @@
 (function () {
   'use strict';
 
+  const invoiceFooterSummary = (rows) => UI.paymentFooterSummary(rows);
+
   APP.register('billing', {
     title: 'Billing & Check-out',
     subtitle: 'Payments, plans and assistance cover',
@@ -112,6 +114,7 @@
           ], pending.rows, {
             emptyText: 'Nobody is booked and nobody has walked in today.',
             exportName: 'billing-pending',
+            footerSummary: invoiceFooterSummary,
           });
           if (!host._bPendBound) {
             host._bPendBound = true;
@@ -137,56 +140,83 @@
          * takes the money; the lab sees the order only once that is done.
          */
         diagnostics() {
-          const rows = diagnostics.rows;
-          body.innerHTML = `
-            ${rows.length
-              ? `<div class="alert warn"><b>${UI.num(rows.length)} order(s)</b> are waiting to be
-                   priced. Nothing reaches the lab bench until the bill is settled.</div>`
-              : '<div class="alert ok">No diagnostic order is waiting to be priced.</div>'}
-            <div class="card"><div class="card-head"><h3>Ordered, not yet paid</h3>
-              <span class="muted small">Newest urgent first</span></div>
-              <div class="card-body tight" id="dx-list"></div></div>`;
+          const dxDr = UI.dateRangeFilter({
+            id: 'dx-date',
+            defaultToday: true,
+            onChange: () => loadDiag(),
+          });
 
-          const host = body.querySelector('#dx-list');
-          host.innerHTML = UI.table([
-            { label: 'Order', render: (r) => `<code>${UI.esc(r.order_no)}</code>` +
-              (r.priority && r.priority !== 'routine'
-                ? ' ' + UI.badge(r.priority.toUpperCase(), r.priority === 'stat' ? 'danger' : 'warn') : '') },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
-              `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}${
-                UI.esc((r.gender || '').charAt(0).toUpperCase())}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
-            // A walk-in has no ordering doctor; "Self" is the honest answer.
-            { label: 'Ordered by', render: (r) => UI.esc(r.doctor_code || r.doctor_name || r.referral || '—') },
-            { label: 'Tests', render: (r) => `<div class="small">${
-              UI.esc(r.items.map((i) => i.test_name).join(', '))}</div>` },
-            { label: 'Ordered', render: (r) => UI.esc(UI.ago(r.ordered_at)) },
-            { label: 'Rate so far', num: true, render: (r) => UI.money(r.total) +
-              (r.unpriced ? `<div class="muted small">${UI.num(r.unpriced)} to set</div>` : '') },
-            { label: 'State', render: (r) => (r.billing_status === 'billed'
-              ? UI.badge('On ' + (r.invoice_no || 'a bill'), 'warn') : UI.badge('Not billed', 'danger')) },
-            { label: '', render: (r) => `<button class="btn sm" data-price="${r.id}">Price &amp; bill</button>` },
-          ], rows, { emptyText: 'Nothing ordered is waiting on payment.', exportName: 'diagnostics-to-price' });
+          const loadDiag = async () => {
+            const d = dxDr.get();
+            const res = await API.get('/api/billing/diagnostics/pending' + API.qs({ from: d.from, to: d.to }));
+            const rows = res.rows || [];
+            body.innerHTML = `
+              ${rows.length
+                ? `<div class="alert warn"><b>${UI.num(rows.length)} order(s)</b> are waiting to be
+                     priced. Nothing reaches the lab bench until the bill is settled.</div>`
+                : '<div class="alert ok">No diagnostic order is waiting to be priced for this date range.</div>'}
+              <div class="card"><div class="card-head"><h3>Ordered, not yet paid</h3>
+                <span class="muted small">Newest urgent first</span></div>
+                <div class="card-body tight" id="dx-list"></div></div>`;
 
-          host._bDiagRows = rows;
-          if (!host._bDiagBound) {
-            host._bDiagBound = true;
-            host.addEventListener('click', (e) => {
-              const b = e.target.closest('[data-price]');
-              if (!b) return;
-              const row = (host._bDiagRows || []).find((r) => r.id === Number(b.dataset.price));
-              if (row) priceDiagnostics(row);
+            const host = body.querySelector('#dx-list');
+            host.innerHTML = UI.table([
+              { label: 'Order', render: (r) => `<code>${UI.esc(r.order_no)}</code>` +
+                (r.priority && r.priority !== 'routine'
+                  ? ' ' + UI.badge(r.priority.toUpperCase(), r.priority === 'stat' ? 'danger' : 'warn') : '') },
+              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
+                `<div class="muted small">${UI.esc(r.uhid)} · ${UI.esc(r.age_years || '—')}${
+                  UI.esc((r.gender || '').charAt(0).toUpperCase())}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
+              // A walk-in has no ordering doctor; "Self" is the honest answer.
+              { label: 'Ordered by', render: (r) => UI.esc(r.doctor_code || r.doctor_name || r.referral || '—') },
+              { label: 'Tests', render: (r) => `<div class="small">${
+                UI.esc(r.items.map((i) => i.test_name).join(', '))}</div>` },
+              { label: 'Ordered', render: (r) => UI.esc(UI.ago(r.ordered_at)) },
+              { label: 'Rate so far', num: true, render: (r) => UI.money(r.total) +
+                (r.unpriced ? `<div class="muted small">${UI.num(r.unpriced)} to set</div>` : '') },
+              { label: 'State', render: (r) => (r.billing_status === 'billed'
+                ? UI.badge('On ' + (r.invoice_no || 'a bill'), 'warn') : UI.badge('Not billed', 'danger')) },
+              { label: '', render: (r) => `<button class="btn sm" data-price="${r.id}">Price &amp; bill</button>` },
+            ], rows, {
+              emptyText: 'Nothing ordered is waiting on payment.',
+              exportName: 'diagnostics-to-price',
+              prependFilters: dxDr.render(),
+              keepBar: true,
             });
-          }
-          UI.bindRows(host, rows, (r) => priceDiagnostics(r));
+
+            dxDr.bind(host);
+            host._bDiagRows = rows;
+            if (!host._bDiagBound) {
+              host._bDiagBound = true;
+              host.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-price]');
+                if (!b) return;
+                const row = (host._bDiagRows || []).find((r) => r.id === Number(b.dataset.price));
+                if (row) priceDiagnostics(row);
+              });
+            }
+            UI.bindRows(host, rows, (r) => priceDiagnostics(r));
+          };
+
+          loadDiag();
         },
 
         invoices() {
           body.innerHTML = `<div class="card"><div class="card-body tight" id="i-list"></div></div>`;
           const host = body.querySelector('#i-list');
           let statusVal = params.status || '';
-          let firstLoad = true;
+          const invDr = UI.dateRangeFilter({
+            id: 'i-date',
+            initialFrom: params.from || params.date || '',
+            initialTo: params.to || params.date || '',
+            initialPreset: params.preset || '',
+            defaultToday: true,
+            onChange: () => drawInvoices(),
+          });
+          let firstLoad = !invDr.get().from && !invDr.get().to;
 
           const renderFilters = () => `
+            ${invDr.render()}
             <div class="dt-filter-item">
               <select id="i-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
                 <option value="">All statuses</option>
@@ -196,13 +226,20 @@
             </div>`;
 
           const drawInvoices = async () => {
+            invDr.close();
             let listData;
             if (firstLoad) {
               firstLoad = false;
               listData = invoices;
             } else {
               host.innerHTML = UI.loading();
-              listData = await API.get('/api/billing/invoices' + API.qs({ status: statusVal, limit: 500 }));
+              const d = invDr.get();
+              listData = await API.get('/api/billing/invoices' + API.qs({
+                from: d.from,
+                to: d.to,
+                status: statusVal,
+                limit: 500,
+              }));
             }
             host.innerHTML = UI.table([
               { label: 'Invoice', render: (i) => `<code>${UI.esc(i.invoice_no)}</code>` },
@@ -220,10 +257,12 @@
               emptyText: 'No invoices yet.',
               prependFilters: renderFilters(),
               keepBar: true,
+              footerSummary: invoiceFooterSummary,
             });
             UI.bindRows(host, listData.rows, (i) => APP.navigate('billing', { invoiceId: i.id }));
           };
 
+          invDr.bind(host);
           host.addEventListener('change', (e) => {
             if (e.target.id === 'i-status') {
               statusVal = e.target.value;
@@ -529,6 +568,8 @@
   async function renderCounterDesk(body) {
     const draft = [];          // { kind, id, name, price, taxPct, qty }
     let patient = null;
+    let holds = [];
+    let currentNet = 0;
 
     body.innerHTML = `
       <div class="grid sidebar-right">
@@ -536,9 +577,11 @@
           <div class="card">
             <div class="card-head"><h3>What did the patient have?</h3>
               <span class="muted small">Press an item to put it on the bill — rates are the ones set
-                under Services &amp; Rates</span></div>
+                under Services &amp; Rates</span>
+              <span id="cd-hold-badge"></span></div>
             <div class="card-body" id="cd-board">${UI.loading()}</div>
           </div>
+          <div id="cd-holds" class="mt"></div>
         </div>
 
         <div>
@@ -558,7 +601,10 @@
                   .map((m) => ({ value: m, label: UI.titleise(m) })) })}
               ${UI.field({ name: 'reference', label: 'Reference', placeholder: 'UPI / card reference' })}
               <button class="btn block mt" id="cd-raise" disabled>Raise the bill &amp; collect</button>
-              <button class="btn ghost block mt" id="cd-raise-only" disabled>Raise it without taking money</button>
+              <div class="grid c2 mt">
+                <button class="btn ghost block" type="button" id="cd-hold" disabled>Hold</button>
+                <button class="btn ghost block" type="button" id="cd-raise-only" disabled>Raise without pay</button>
+              </div>
               <div id="cd-out"></div>
             </div>
           </div>
@@ -654,8 +700,47 @@
       }));
 
       const ready = Boolean(draft.length && patient && d.asked <= d.chargeable);
+      currentNet = net;
       body.querySelector('#cd-raise').disabled = !ready;
       body.querySelector('#cd-raise-only').disabled = !ready;
+      const holdBtn = body.querySelector('#cd-hold');
+      if (holdBtn) holdBtn.disabled = !draft.length;
+    };
+
+    const drawHolds = () => {
+      const badge = body.querySelector('#cd-hold-badge');
+      const host = body.querySelector('#cd-holds');
+      if (badge) badge.innerHTML = holds.length ? UI.badge(`${holds.length} on hold`, 'warn') : '';
+      if (!host) return;
+      if (!holds.length) { host.innerHTML = ''; return; }
+      host.innerHTML = `
+        <div class="card">
+          <div class="card-head"><h3>Held bills</h3>
+            <span class="muted small">${UI.num(holds.length)} parked — reopen to continue billing</span></div>
+          <div class="card-body tight">
+            ${UI.table([
+              { label: 'Ref', render: (h) => `<code>${UI.esc(h.hold_no)}</code>` },
+              { label: 'Reference', render: (h) => `<b>${UI.esc(h.reference || '—')}</b>` },
+              { label: 'Patient', render: (h) => (h.patient_name
+                ? `<b>${UI.esc(h.patient_name)}</b>${h.uhid ? `<div class="muted small">${UI.esc(h.uhid)}</div>` : ''}`
+                : '<span class="muted">Not selected</span>') },
+              { label: 'Items', render: (h) => `<div class="small">${UI.esc(((h.payload && h.payload.items) || [])
+                .map((it) => `${it.name || `#${it.id}`} × ${it.qty}`).join(', '))}</div>` },
+              { label: 'Est.', num: true, render: (h) => UI.money(h.total_estimate) },
+              { label: 'Held', render: (h) => `${UI.esc(UI.ago(h.created_at))}` +
+                (h.held_by_name ? `<div class="muted small">${UI.esc(h.held_by_name)}</div>` : '') },
+              { label: '', action: true, render: (h) => `<div class="btn-row nowrap">
+                <button type="button" class="btn teal sm" data-reopen-cd="${h.id}">Reopen</button>
+                <button type="button" class="btn ghost sm" data-discard-cd="${h.id}">Discard</button>
+              </div>` },
+            ], holds, { paginate: false })}
+          </div>
+        </div>`;
+    };
+
+    const loadHolds = async () => {
+      holds = await API.get('/api/billing/raise-holds').catch(() => []);
+      drawHolds();
     };
 
     body.querySelectorAll('[name=discountValue], [name=discountMode]')
@@ -743,8 +828,136 @@
     body.querySelector('#cd-raise').addEventListener('click', () => raise(true));
     body.querySelector('#cd-raise-only').addEventListener('click', () => raise(false));
 
+    body.querySelector('#cd-hold').addEventListener('click', async () => {
+      if (!draft.length) return;
+      const defaultRef = patient
+        ? `${patient.first_name} ${patient.last_name || ''}`.trim() || patient.uhid
+        : '';
+      const ref = await UI.prompt({
+        title: 'Hold bill',
+        label: 'Reference',
+        value: defaultRef,
+        placeholder: 'e.g. Patient name, token, or waiting reason',
+        okLabel: 'Hold bill',
+      });
+      if (!ref) return;
+      const holdBtn = body.querySelector('#cd-hold');
+      holdBtn.disabled = true;
+      try {
+        const held = await API.post('/api/billing/raise-holds', {
+          reference: ref,
+          patientId: patient ? patient.id : null,
+          patient: patient ? {
+            id: patient.id,
+            first_name: patient.first_name,
+            last_name: patient.last_name,
+            uhid: patient.uhid,
+            phone: patient.phone,
+          } : null,
+          discountMode: body.querySelector('[name=discountMode]').value,
+          discountValue: Number(body.querySelector('[name=discountValue]').value) || 0,
+          discountReason: body.querySelector('[name=discountReason]').value || '',
+          mode: body.querySelector('[name=mode]').value,
+          paymentReference: body.querySelector('[name=reference]').value || '',
+          totalEstimate: currentNet,
+          items: draft.map((l) => ({
+            kind: l.kind, id: l.id, name: l.name, price: l.price, taxPct: l.taxPct || 0, qty: l.qty,
+          })),
+        });
+        draft.length = 0;
+        patient = null;
+        body.querySelector('[name=discountMode]').value = 'amount';
+        body.querySelector('[name=discountValue]').value = 0;
+        body.querySelector('[name=discountReason]').value = '';
+        body.querySelector('[name=mode]').value = 'cash';
+        body.querySelector('[name=reference]').value = '';
+        body.querySelector('#cd-out').innerHTML = '';
+        drawWho();
+        refresh();
+        await loadHolds();
+        UI.ok(`Bill ${held.hold_no} put on hold.`);
+      } catch (err) {
+        UI.err(err.message);
+        holdBtn.disabled = false;
+      }
+    });
+
+    body.querySelector('#cd-holds').addEventListener('click', async (e) => {
+      const reopenBtn = e.target.closest('[data-reopen-cd]');
+      if (reopenBtn) {
+        const holdId = Number(reopenBtn.dataset.reopenCd);
+        if (draft.length) {
+          const ok = await UI.confirm(
+            'Replace the current items on the bill with this held bill?',
+            { title: 'Reopen held bill' }
+          );
+          if (!ok) return;
+        }
+        reopenBtn.disabled = true;
+        try {
+          const held = await API.post(`/api/billing/raise-holds/${holdId}/reopen`);
+          const p = held.payload || {};
+          draft.length = 0;
+          for (const it of (p.items || [])) {
+            draft.push({
+              kind: it.kind || 'service',
+              id: Number(it.id),
+              name: it.name,
+              price: Number(it.price) || 0,
+              taxPct: Number(it.taxPct) || 0,
+              qty: Math.max(Number(it.qty) || 1, 1),
+            });
+          }
+          if (p.patient && p.patient.id) {
+            patient = p.patient;
+          } else if (held.patient_id) {
+            const nameParts = String(held.patient_name || '').trim().split(/\s+/);
+            patient = {
+              id: held.patient_id,
+              first_name: nameParts[0] || '',
+              last_name: nameParts.slice(1).join(' '),
+              uhid: held.uhid || '',
+              phone: held.phone || '',
+            };
+          } else {
+            patient = null;
+          }
+          body.querySelector('[name=discountMode]').value = p.discountMode || 'amount';
+          body.querySelector('[name=discountValue]').value = p.discountValue ? String(p.discountValue) : '0';
+          body.querySelector('[name=discountReason]').value = p.discountReason || '';
+          body.querySelector('[name=mode]').value = p.mode || 'cash';
+          body.querySelector('[name=reference]').value = p.paymentReference || '';
+          body.querySelector('#cd-out').innerHTML = '';
+          drawWho();
+          refresh();
+          await loadHolds();
+          UI.ok(`Held bill ${held.hold_no} reopened.`);
+        } catch (err) {
+          UI.err(err.message);
+          reopenBtn.disabled = false;
+        }
+        return;
+      }
+      const discardBtn = e.target.closest('[data-discard-cd]');
+      if (discardBtn) {
+        const holdId = Number(discardBtn.dataset.discardCd);
+        const ok = await UI.confirm('Discard this held bill?', { title: 'Discard held bill', danger: true });
+        if (!ok) return;
+        discardBtn.disabled = true;
+        try {
+          await API.del(`/api/billing/raise-holds/${holdId}`);
+          UI.ok('Held bill discarded.');
+          await loadHolds();
+        } catch (err) {
+          UI.err(err.message);
+          discardBtn.disabled = false;
+        }
+      }
+    });
+
     drawWho();
     refresh();
+    await loadHolds();
   }
 
   // ------------------------------------------------------------ counter bill

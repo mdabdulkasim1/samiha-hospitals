@@ -30,6 +30,131 @@ const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kol
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 const MODES = ['cash', 'card', 'upi', 'netbanking', 'cheque', 'other'];
 
+/* ---------------------------------------------------------- the departments */
+
+let departmentsReady = false;
+function ensureDepartmentsReady() {
+  if (departmentsReady) return;
+  book.ensureDepartmentsTable(db);
+  const count = db.prepare('SELECT COUNT(*) AS c FROM expense_departments').get().c;
+  if (!count) {
+    const ins = db.prepare(
+      'INSERT INTO expense_departments (dept_key, label, commercial, seeded, active, sort_order) VALUES (?, ?, ?, 1, 1, ?)'
+    );
+    for (const d of book.DEPARTMENTS) {
+      ins.run(d.key, d.label, d.commercial || null, d.sort);
+    }
+  }
+  departmentsReady = true;
+}
+
+const DEPT_SELECT = `
+  SELECT d.*,
+         (SELECT COUNT(*) FROM expenses e WHERE e.department = d.dept_key AND e.voided_at IS NULL) AS used
+    FROM expense_departments d`;
+
+const shapeDept = (r) => (r ? {
+  id: r.id,
+  key: r.dept_key,
+  label: r.label,
+  commercial: r.commercial || null,
+  seeded: r.seeded,
+  active: r.active,
+  sort_order: r.sort_order,
+  used: Number(r.used || 0),
+  created_by: r.created_by,
+  created_at: r.created_at,
+} : null);
+
+function departments({ includeInactive = false } = {}) {
+  ensureDepartmentsReady();
+  return db.prepare(
+    `${DEPT_SELECT} ${includeInactive ? '' : 'WHERE d.active = 1'} ORDER BY d.sort_order, d.id`
+  ).all().map(shapeDept);
+}
+
+function departmentById(id) {
+  ensureDepartmentsReady();
+  return shapeDept(db.prepare(`${DEPT_SELECT} WHERE d.id = ?`).get(id));
+}
+
+function departmentByKey(key) {
+  ensureDepartmentsReady();
+  return shapeDept(db.prepare(`${DEPT_SELECT} WHERE d.dept_key = ?`).get(String(key || '').trim()));
+}
+
+function createDepartment(input, userId) {
+  ensureDepartmentsReady();
+  const label = String(input.label ?? input.name ?? '').trim();
+  if (!label) throw badRequest('Give the department a name.');
+  if (db.prepare('SELECT 1 FROM expense_departments WHERE LOWER(label) = LOWER(?)').get(label)) {
+    throw conflict(`There is already a department called "${label}".`);
+  }
+
+  let key = String(input.key || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40);
+  if (key) {
+    if (db.prepare('SELECT 1 FROM expense_departments WHERE dept_key = ?').get(key)) {
+      throw conflict(`There is already a department with key "${key}".`);
+    }
+  } else {
+    const base = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'dept';
+    key = base;
+    for (let n = 2; db.prepare('SELECT 1 FROM expense_departments WHERE dept_key = ?').get(key); n += 1) {
+      key = `${base}_${n}`;
+    }
+  }
+
+  const last = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM expense_departments').get().m;
+  const info = db.prepare(
+    `INSERT INTO expense_departments (dept_key, label, commercial, seeded, active, sort_order, created_by)
+     VALUES (?, ?, ?, 0, 1, ?, ?)`
+  ).run(key, label, String(input.commercial || '').trim() || null, last + 10, userId || null);
+  return departmentById(info.lastInsertRowid);
+}
+
+function updateDepartment(id, patch) {
+  const row = departmentById(id);
+  if (!row) throw notFound('Expense department not found');
+
+  const label = (patch.label === undefined && patch.name === undefined)
+    ? row.label
+    : String(patch.label ?? patch.name ?? '').trim();
+  if (!label) throw badRequest('A department needs a name.');
+  if (db.prepare('SELECT 1 FROM expense_departments WHERE LOWER(label) = LOWER(?) AND id != ?').get(label, id)) {
+    throw conflict(`There is already a department called "${label}".`);
+  }
+
+  db.prepare(
+    `UPDATE expense_departments
+        SET label = ?, commercial = ?, active = ?, sort_order = ?
+      WHERE id = ?`
+  ).run(
+    label,
+    patch.commercial === undefined ? row.commercial : (String(patch.commercial || '').trim() || null),
+    patch.active === undefined ? row.active : (patch.active ? 1 : 0),
+    patch.sortOrder === undefined ? row.sort_order : (Number(patch.sortOrder) || 0),
+    id
+  );
+  return departmentById(id);
+}
+
+function deleteDepartment(id) {
+  const row = departmentById(id);
+  if (!row) throw notFound('Expense department not found');
+  const usedInCategories = db.prepare(
+    'SELECT COUNT(*) AS c FROM expense_categories WHERE default_department = ?'
+  ).get(row.key).c;
+  const usedAnywhere = db.prepare(
+    'SELECT COUNT(*) AS c FROM expenses WHERE department = ?'
+  ).get(row.key).c;
+  if (row.seeded || row.used || usedAnywhere || usedInCategories) {
+    db.prepare('UPDATE expense_departments SET active = 0 WHERE id = ?').run(id);
+    return { ...departmentById(id), switchedOff: true };
+  }
+  db.prepare('DELETE FROM expense_departments WHERE id = ?').run(id);
+  return { removed: true, id, key: row.key, label: row.label };
+}
+
 /* ------------------------------------------------------------- the headings */
 
 const CATEGORY_SELECT = `
@@ -90,7 +215,8 @@ function createCategory(input, userId) {
     throw badRequest(`"${nature}" is not a nature a heading can have.`, { natures: book.NATURES });
   }
   const department = String(input.department || book.DEFAULT_DEPARTMENT);
-  if (!book.DEPARTMENT_KEYS.includes(department)) throw badRequest(`"${department}" is not a department.`);
+  const deptRow = departmentByKey(department);
+  if (!deptRow || !deptRow.active) throw badRequest(`"${department}" is not an active department.`);
 
   /*
    * A code is generated from the name rather than asked for. It is what the
@@ -160,7 +286,10 @@ function updateCategory(id, patch, { seededMayMove = false } = {}) {
   }
 
   const department = patch.department === undefined ? row.default_department : String(patch.department);
-  if (!book.DEPARTMENT_KEYS.includes(department)) throw badRequest(`"${department}" is not a department.`);
+  const deptRow = departmentByKey(department);
+  if (!deptRow || (patch.department !== undefined && !deptRow.active && department !== row.default_department)) {
+    throw badRequest(`"${department}" is not an active department.`);
+  }
 
   db.prepare(
     `UPDATE expense_categories
@@ -326,9 +455,10 @@ function create(input, userId) {
   }
 
   const department = String(input.department || category.default_department);
-  if (!book.DEPARTMENT_KEYS.includes(department)) {
-    throw badRequest(`"${department}" is not one of the clinic's departments.`,
-      { departments: book.DEPARTMENT_KEYS });
+  const deptRow = departmentByKey(department);
+  if (!deptRow || !deptRow.active) {
+    throw badRequest(`"${department}" is not one of the clinic's active departments.`,
+      { departments: departments().map((d) => d.key) });
   }
 
   const invoiceDate = String(input.invoiceDate || today());
@@ -515,7 +645,10 @@ function update(id, patch) {
   }
 
   const department = patch.department === undefined ? row.department : String(patch.department);
-  if (!book.DEPARTMENT_KEYS.includes(department)) throw badRequest(`"${department}" is not a department.`);
+  const deptRow = departmentByKey(department);
+  if (!deptRow || (patch.department !== undefined && !deptRow.active && department !== row.department)) {
+    throw badRequest(`"${department}" is not an active department.`);
+  }
 
   const invoiceDate = patch.invoiceDate === undefined ? row.invoice_date : String(patch.invoiceDate);
   if (!isDate(invoiceDate)) throw badRequest('Give the invoice date as YYYY-MM-DD.');
@@ -650,6 +783,8 @@ function payable() {
 
 module.exports = {
   MODES,
+  departments, departmentById, departmentByKey,
+  createDepartment, updateDepartment, deleteDepartment,
   categories, categoryById, categoryByCode,
   createCategory, updateCategory, deleteCategory,
   createItem, updateItem, deleteItem,

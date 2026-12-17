@@ -279,11 +279,17 @@
   // ------------------------------------------------------------- purchases
   async function purchases(body) {
     body.innerHTML = UI.loading();
-    const data = await API.get('/api/stock/purchases?limit=500');
+    const puDr = UI.dateRangeFilter({
+      id: 'pu-date',
+      defaultToday: true,
+      onChange: () => loadPurchases(),
+    });
+    const d0 = puDr.get();
+    const data = await API.get('/api/stock/purchases' + API.qs({ from: d0.from, to: d0.to, limit: 500 }));
     body.innerHTML = `
       <div class="grid c3 mb">
         <div class="stat teal"><div class="label">Goods-received notes</div>
-          <div class="value">${UI.num(data.rows.length)}</div><div class="foot">Most recent first</div></div>
+          <div class="value" id="pu-count">${UI.num(data.rows.length)}</div><div class="foot">Most recent first</div></div>
         <div class="stat crimson"><div class="label">Purchases booked</div>
           <div class="value">${money(data.totals.net)}</div><div class="foot">All suppliers</div></div>
         <div class="stat orange"><div class="label">Owed to suppliers</div>
@@ -294,17 +300,35 @@
         ${isPharmacist() ? '<button class="btn sm" id="pu-new">+ Record goods received</button>' : ''}</div>
         <div class="card-body tight" id="pu-list"></div></div>`;
 
-    body.querySelector('#pu-list').innerHTML = UI.table([
-      { label: 'GRN', render: (r) => `<code>${UI.esc(r.grn_no)}</code>` },
-      { label: 'Supplier', render: (r) => `<b>${UI.esc(r.supplier_name)}</b>` +
-        `<div class="muted small">${UI.esc(r.invoice_no || 'no invoice number')}</div>` },
-      { label: 'Received', render: (r) => UI.esc(UI.dateTime(r.received_at)) },
-      { label: 'Lines', num: true, render: (r) => UI.esc(r.lines) },
-      { label: 'Net', num: true, render: (r) => money(r.net) },
-      { label: 'Paid', num: true, render: (r) => money(r.paid) },
-      { label: 'Status', render: (r) => UI.statusBadge(r.status) },
-      { label: '', render: (r) => `<button class="btn ghost sm" data-grn="${r.id}">Open</button>` },
-    ], data.rows, { emptyText: 'No goods-received note recorded yet.', exportName: 'stock-purchases' });
+    const listHost = body.querySelector('#pu-list');
+    const drawPurchases = (rows) => {
+      const cntEl = body.querySelector('#pu-count');
+      if (cntEl) cntEl.textContent = UI.num(rows.length);
+      listHost.innerHTML = UI.table([
+        { label: 'GRN', render: (r) => `<code>${UI.esc(r.grn_no)}</code>` },
+        { label: 'Supplier', render: (r) => `<b>${UI.esc(r.supplier_name)}</b>` +
+          `<div class="muted small">${UI.esc(r.invoice_no || 'no invoice number')}</div>` },
+        { label: 'Received', render: (r) => UI.esc(UI.dateTime(r.received_at)) },
+        { label: 'Lines', num: true, render: (r) => UI.esc(r.lines) },
+        { label: 'Net', num: true, render: (r) => money(r.net) },
+        { label: 'Paid', num: true, render: (r) => money(r.paid) },
+        { label: 'Status', render: (r) => UI.statusBadge(r.status) },
+        { label: '', render: (r) => `<button class="btn ghost sm" data-grn="${r.id}">Open</button>` },
+      ], rows, {
+        emptyText: 'No goods-received note recorded for this date range.',
+        exportName: 'stock-purchases',
+        prependFilters: puDr.render(),
+        keepBar: true,
+      });
+    };
+    const loadPurchases = async () => {
+      listHost.innerHTML = UI.loading();
+      const d = puDr.get();
+      const res = await API.get('/api/stock/purchases' + API.qs({ from: d.from, to: d.to, limit: 500 }));
+      drawPurchases(res.rows || []);
+    };
+    puDr.bind(listHost);
+    drawPurchases(data.rows || []);
 
     if (!body._puGrnBound) {
       body._puGrnBound = true;

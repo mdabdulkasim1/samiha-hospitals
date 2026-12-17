@@ -27,13 +27,25 @@
       el.querySelector('#tab-upcoming').addEventListener('click', () => APP.navigate('upcoming-appointments'));
 
       const host = el.querySelector('#alist');
-      let dateVal = date;
+      const labHost = el.querySelector('#lab-bookings');
       let statusVal = '';
+      const apptDr = UI.dateRangeFilter({
+        id: 'a-date',
+        initialFrom: params.from || params.date || '',
+        initialTo: params.to || params.date || '',
+        initialPreset: params.preset || '',
+        defaultToday: true,
+        onChange: () => load(),
+      });
+      const labDr = UI.dateRangeFilter({
+        id: 'lab-book-date',
+        defaultToday: true,
+        onChange: () => drawLabBookings(labHost, labDr),
+      });
+      labDr.bind(labHost);
 
       const renderFilters = () => `
-        <div class="dt-filter-item dt-filter-date">
-          <input type="date" id="a-date" class="dt-filter-input" value="${UI.esc(dateVal)}" title="Appointment date" aria-label="Appointment date">
-        </div>
+        ${apptDr.render()}
         <div class="dt-filter-item">
           <select id="a-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
             <option value="">All statuses</option>
@@ -44,8 +56,10 @@
 
       const load = async () => {
         host.innerHTML = UI.loading();
+        const d = apptDr.get();
         const res = await API.get('/api/appointments' + API.qs({
-          date: dateVal,
+          from: d.from,
+          to: d.to,
           status: statusVal,
         }));
         host.innerHTML = UI.table([
@@ -59,25 +73,22 @@
           { label: 'Status', filterable: false, render: (a) => UI.statusBadge(a.status) },
           { label: 'Reason', render: (a) => UI.esc(a.reason || '—') },
         ], res.rows, {
-          emptyText: 'No appointments for this day.',
+          emptyText: 'No appointments for this date range.',
           prependFilters: renderFilters(),
           keepBar: true,
         });
         UI.bindRows(host, res.rows, openAppointment);
-        await drawLabBookings(el.querySelector('#lab-bookings'));
-        APP.setSubtitle(`${res.rows.length} appointment(s) on ${UI.date(dateVal)}`);
+        APP.setSubtitle(`${res.rows.length} appointment(s) · ${d.label}`);
       };
 
+      apptDr.bind(host);
       host.addEventListener('change', (e) => {
-        if (e.target.id === 'a-date') {
-          dateVal = e.target.value;
-          load();
-        } else if (e.target.id === 'a-status') {
+        if (e.target.id === 'a-status') {
           statusVal = e.target.value;
           load();
         }
       });
-      await load();
+      await Promise.all([load(), drawLabBookings(labHost, labDr)]);
     },
   });
 
@@ -90,19 +101,17 @@
    * without opening the laboratory's own screen. One line each: who, what
    * they came for, and whether the counter has let them through.
    */
-  async function drawLabBookings(host) {
+  async function drawLabBookings(host, labDr) {
     if (!host) return;
+    const d = labDr.get();
     let rows;
-    try { rows = (await API.get('/api/lab/orders' + API.qs({ limit: 50 }))).rows || []; }
+    try { rows = (await API.get('/api/lab/orders' + API.qs({ from: d.from, to: d.to, limit: 500 }))).rows || []; }
     catch { host.innerHTML = ''; return; }
 
-    const today = UI.today();
-    const mine = rows.filter((o) => !o.visit_id && o.referred_by
-      && String(o.ordered_at || '').slice(0, 10) === today);
-    if (!mine.length) { host.innerHTML = ''; return; }
+    const mine = rows.filter((o) => !o.visit_id && o.referred_by);
 
     host.innerHTML = `
-      <div class="card mt"><div class="card-head"><h3>Lab visits today</h3>
+      <div class="card mt"><div class="card-head"><h3>Lab visits${d.preset === 'today' ? ' today' : ''}</h3>
         <span class="muted small">Came for a test, not for a doctor</span></div>
         <div class="card-body tight">${UI.table([
     { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` },
@@ -116,7 +125,11 @@
       ? UI.badge('With the lab', 'ok')
       : UI.badge('At the cash counter', 'warn')) },
     { label: 'Booked', render: (o) => UI.esc(UI.ago(o.ordered_at)) },
-  ], mine)}</div></div>`;
+  ], mine, {
+    emptyText: 'No walk-in lab visits for this date range.',
+    prependFilters: labDr.render(),
+    keepBar: true,
+  })}</div></div>`;
   }
 
   /**

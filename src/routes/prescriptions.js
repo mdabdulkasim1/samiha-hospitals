@@ -212,6 +212,9 @@ function buildItem(it) {
 router.get('/', readerRoles, wrap((req, res) => {
   const { limit, offset } = paging(req.query, 30);
   const patientId = req.query.patientId ? int(req.query.patientId) : null;
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   // A doctor is always scoped to themselves, whatever they ask for.
   const doctorId = req.user.role === 'doctor'
     ? req.user.id
@@ -229,8 +232,9 @@ router.get('/', readerRoles, wrap((req, res) => {
        JOIN users u ON u.id = s.doctor_id
        JOIN patients p ON p.id = s.patient_id
       WHERE (? IS NULL OR s.doctor_id = ?) AND (? IS NULL OR s.patient_id = ?)
+        AND (? IS NULL OR date(s.created_at) >= ?) AND (? IS NULL OR date(s.created_at) <= ?)
       ORDER BY s.id DESC LIMIT ? OFFSET ?`
-  ).all(doctorId, doctorId, patientId, patientId, limit, offset);
+  ).all(doctorId, doctorId, patientId, patientId, from, from, to, to, limit, offset);
   res.json(rows);
 }));
 

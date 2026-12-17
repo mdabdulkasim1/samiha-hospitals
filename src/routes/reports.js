@@ -10,9 +10,28 @@ const branches = require('../services/branches');
 const router = express.Router();
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 
+function parseDashboardWindow(query) {
+  const isAll = query.all === '1' || (query.from === '' && query.to === '' && !query.date);
+  const dateParam = str(query.date);
+  if (isAll) return { from: null, to: null, isAll: true, refDate: today() };
+  const from = str(query.from) || dateParam || (query.to ? null : today());
+  const to = str(query.to) || dateParam || (query.from ? null : today());
+  const refDate = (from && from === to) ? from : today();
+  return { from, to, isAll: false, refDate };
+}
+
+function dateRangeSql(col, win) {
+  const parts = [];
+  const args = [];
+  if (win.from) { parts.push(`date(${col}) >= ?`); args.push(win.from); }
+  if (win.to) { parts.push(`date(${col}) <= ?`); args.push(win.to); }
+  return { sql: parts.length ? parts.join(' AND ') : '1=1', args };
+}
+
 /** Role-aware landing dashboard. */
 router.get('/dashboard', requireAuth, wrap((req, res) => {
-  const date = str(req.query.date) || today();
+  const win = parseDashboardWindow(req.query);
+  const date = win.refDate;
 
   /*
    * The board belongs to the branch the person is standing in.
@@ -30,32 +49,36 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
    */
   const B = (alias) => branches.clause(req.branchId, alias);
 
+  const opdR = dateRangeSql('arrived_at', win);
   const opd = db.prepare(
     `SELECT COUNT(*) AS visits,
             SUM(CASE WHEN status = 'checked_out' THEN 1 ELSE 0 END) AS completed,
             SUM(CASE WHEN status NOT IN ('checked_out','cancelled') THEN 1 ELSE 0 END) AS in_progress,
             SUM(is_new_patient) AS new_patients
-       FROM visits WHERE date(arrived_at) = ?${B()}`
-  ).get(date);
+       FROM visits WHERE ${opdR.sql}${B()}`
+  ).get(...opdR.args);
 
+  const apptR = dateRangeSql('scheduled_at', win);
   const appointments = db.prepare(
     `SELECT COUNT(*) AS total,
             SUM(CASE WHEN source = 'whatsapp' THEN 1 ELSE 0 END) AS via_whatsapp,
             SUM(CASE WHEN status = 'no_show' THEN 1 ELSE 0 END) AS no_shows,
             SUM(CASE WHEN status IN ('booked','confirmed') THEN 1 ELSE 0 END) AS upcoming
-       FROM appointments WHERE date(scheduled_at) = ?${B()}`
-  ).get(date);
+       FROM appointments WHERE ${apptR.sql}${B()}`
+  ).get(...apptR.args);
 
+  const payR = dateRangeSql('paid_at', win);
   const revenue = db.prepare(
     `SELECT COALESCE(SUM(amount),0) AS collected, COUNT(*) AS receipts
-       FROM payments WHERE date(paid_at) = ?${B()}`
-  ).get(date);
+       FROM payments WHERE ${payR.sql}${B()}`
+  ).get(...payR.args);
 
+  const billR = dateRangeSql('created_at', win);
   const billed = db.prepare(
     `SELECT COALESCE(SUM(net),0) AS billed, COALESCE(SUM(sliding_discount),0) AS sliding,
             COALESCE(SUM(assistance_covered),0) AS assistance
-       FROM invoices WHERE date(created_at) = ? AND status != 'cancelled'${B()}`
-  ).get(date);
+       FROM invoices WHERE ${billR.sql} AND status != 'cancelled'${B()}`
+  ).get(...billR.args);
 
   const beds = db.prepare(
     `SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'occupied' THEN 1 ELSE 0 END) AS occupied
@@ -68,6 +91,7 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
    * still open. Doctors with nothing booked and no hours fixed are left out —
    * they are not at the clinic that day and would only be noise.
    */
+  const docApptR = dateRangeSql('a.scheduled_at', win);
   const byDoctor = db.prepare(
     `SELECT u.id, u.name, dep.name AS department_name, dp.specialization, dp.room_no,
             COUNT(a.id) AS total,
@@ -82,11 +106,11 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
        FROM users u
        LEFT JOIN departments dep ON dep.id = u.department_id
        LEFT JOIN doctor_profiles dp ON dp.user_id = u.id
-       LEFT JOIN appointments a ON a.doctor_id = u.id AND date(a.scheduled_at) = ?${B('a')}
+       LEFT JOIN appointments a ON a.doctor_id = u.id AND ${docApptR.sql}${B('a')}
       WHERE u.role = 'doctor' AND u.active = 1
       GROUP BY u.id
       ORDER BY booked DESC, u.name`
-  ).all(date);
+  ).all(...docApptR.args);
 
   for (const d of byDoctor) {
     d.hours = scheduling.windowLabel(d.id, date);
@@ -103,9 +127,19 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
     : byDoctor.filter((d) => d.total > 0 || d.hours);
 
   const money = seesMoney(req.user);
+  const admR = dateRangeSql('admitted_at', win);
+  const disR = dateRangeSql('discharged_at', win);
+  const labR = dateRangeSql('ordered_at', win);
+  const phR = dateRangeSql('created_at', win);
+  const patEnqR = dateRangeSql('enquiry_at', win);
+  const patRegR = dateRangeSql('registered_at', win);
+  const enqR = dateRangeSql('created_at', win);
 
   res.json({
     date,
+    from: win.from,
+    to: win.to,
+    isAll: win.isAll,
     opd,
     appointments,
     byDoctor: visibleDoctors,
@@ -119,9 +153,9 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
     } : null,
     ipd: {
       admittedToday: db.prepare(
-        `SELECT COUNT(*) AS c FROM admissions WHERE date(admitted_at) = ?${B()}`).get(date).c,
+        `SELECT COUNT(*) AS c FROM admissions WHERE ${admR.sql}${B()}`).get(...admR.args).c,
       dischargedToday: db.prepare(
-        `SELECT COUNT(*) AS c FROM admissions WHERE date(discharged_at) = ?${B()}`).get(date).c,
+        `SELECT COUNT(*) AS c FROM admissions WHERE ${disR.sql}${B()}`).get(...disR.args).c,
       currentInPatients: db.prepare("SELECT COUNT(*) AS c FROM admissions WHERE status = 'admitted'").get().c,
       beds: { ...beds, occupancyPct: beds.total ? Math.round((beds.occupied / beds.total) * 1000) / 10 : 0 },
     },
@@ -141,13 +175,13 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
     lab: db.prepare(
       `SELECT COUNT(*) AS ordered_today,
               SUM(CASE WHEN status IN ('ordered','sample_collected','in_process') THEN 1 ELSE 0 END) AS pending
-         FROM lab_orders WHERE date(ordered_at) = ?${B()}`
-    ).get(date),
+         FROM lab_orders WHERE ${labR.sql}${B()}`
+    ).get(...labR.args),
     pharmacy: {
       // What the counter took is money; what is running out is the shelf's.
       salesToday: money
         ? db.prepare(`SELECT COALESCE(SUM(net),0) AS s FROM pharmacy_sales
-            WHERE date(created_at) = ?${B()}`).get(date).s
+            WHERE ${phR.sql}${B()}`).get(...phR.args).s
         : null,
       lowStockCount: db.prepare(
         `SELECT COUNT(*) AS c FROM (
@@ -165,12 +199,12 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
         registered: byStage.registered || 0,
         enquiryToday: db.prepare(
           `SELECT COUNT(*) AS c FROM patients
-            WHERE active = 1 AND stage = 'enquiry' AND date(enquiry_at) = ?${B()}`
-        ).get(date).c,
+            WHERE active = 1 AND stage = 'enquiry' AND ${patEnqR.sql}${B()}`
+        ).get(...patEnqR.args).c,
         registeredToday: db.prepare(
           `SELECT COUNT(*) AS c FROM patients
-            WHERE active = 1 AND stage = 'registered' AND date(registered_at) = ?${B()}`
-        ).get(date).c,
+            WHERE active = 1 AND stage = 'registered' AND ${patRegR.sql}${B()}`
+        ).get(...patRegR.args).c,
         // Who pays for themselves and who has an insurer behind them. Most of
         // an OPD is self-paying, and the cash counter is sized for that.
         uninsured: db.prepare(
@@ -190,8 +224,8 @@ router.get('/dashboard', requireAuth, wrap((req, res) => {
     enquiries: db.prepare(
       `SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'new' THEN 1 ELSE 0 END) AS open,
               SUM(CASE WHEN source = 'whatsapp' THEN 1 ELSE 0 END) AS via_whatsapp
-         FROM enquiries WHERE date(created_at) = ?${B()}`
-    ).get(date),
+         FROM enquiries WHERE ${enqR.sql}${B()}`
+    ).get(...enqR.args),
     insurance: (() => {
       const pa = db.prepare(
         `SELECT SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draft,
@@ -548,69 +582,81 @@ const DETAILS = Object.assign(Object.create(null), {
 
   open_enquiries: {
     title: 'Open enquiries',
-    caption: 'Asked today and still unanswered',
+    caption: 'Asked and still unanswered',
     roles: DESK_ROLES,
     route: 'enquiries', routeLabel: 'Open the enquiry desk',
-    rows: (date) => db.prepare(
-      `SELECT e.id, e.ref_no, e.name, e.phone, e.source, e.subject, e.created_at AS at
-         FROM enquiries e
-        WHERE date(e.created_at) = ? AND e.status = 'new'
-        ORDER BY e.created_at DESC`
-    ).all(date),
+    rows: (win) => {
+      const r = dateRangeSql('e.created_at', win);
+      return db.prepare(
+        `SELECT e.id, e.ref_no, e.name, e.phone, e.source, e.subject, e.created_at AS at
+           FROM enquiries e
+          WHERE ${r.sql} AND e.status = 'new'
+          ORDER BY e.created_at DESC`
+      ).all(...r.args);
+    },
   },
 
   opd_visits: {
-    title: 'OPD visits today',
-    caption: 'Everyone who walked in today',
+    title: 'OPD visits',
+    caption: 'Walk-ins and consultations',
     roles: DESK_ROLES, scopeToDoctor: true,
     route: 'queue', routeLabel: 'Open the queue board',
-    rows: (date, user) => db.prepare(
-      `SELECT v.id, v.visit_no, v.token_no, ${PATIENT_NAME} AS name, p.uhid,
-              u.name AS doctor, v.status, v.arrived_at AS at
-         FROM visits v
-         JOIN patients p ON p.id = v.patient_id
-         LEFT JOIN users u ON u.id = v.doctor_id
-        WHERE date(v.arrived_at) = ?
-          AND (? IS NULL OR v.doctor_id = ?)
-        ORDER BY v.arrived_at DESC`
-    ).all(date, user, user),
+    rows: (win, user) => {
+      const r = dateRangeSql('v.arrived_at', win);
+      return db.prepare(
+        `SELECT v.id, v.visit_no, v.token_no, ${PATIENT_NAME} AS name, p.uhid,
+                u.name AS doctor, v.status, v.arrived_at AS at
+           FROM visits v
+           JOIN patients p ON p.id = v.patient_id
+           LEFT JOIN users u ON u.id = v.doctor_id
+          WHERE ${r.sql}
+            AND (? IS NULL OR v.doctor_id = ?)
+          ORDER BY v.arrived_at DESC`
+      ).all(...r.args, user, user);
+    },
   },
 
   appointments: {
-    title: 'Appointments today',
-    caption: "Today's diary",
+    title: 'Appointments',
+    caption: 'Clinic diary',
     roles: DESK_ROLES, scopeToDoctor: true,
     route: 'appointments', routeLabel: 'Open the diary',
-    rows: (date, user) => db.prepare(
-      `SELECT a.id, a.appt_no, a.token_no, a.scheduled_at AS at,
-              COALESCE(${PATIENT_NAME}, a.guest_name) AS name,
-              COALESCE(p.phone, a.guest_phone) AS phone,
-              u.name AS doctor, a.status, a.source
-         FROM appointments a
-         LEFT JOIN patients p ON p.id = a.patient_id
-         LEFT JOIN users u ON u.id = a.doctor_id
-        WHERE date(a.scheduled_at) = ?
-          AND (? IS NULL OR a.doctor_id = ?)
-        ORDER BY a.scheduled_at`
-    ).all(date, user, user),
+    rows: (win, user) => {
+      const r = dateRangeSql('a.scheduled_at', win);
+      return db.prepare(
+        `SELECT a.id, a.appt_no, a.token_no, a.scheduled_at AS at,
+                COALESCE(${PATIENT_NAME}, a.guest_name) AS name,
+                COALESCE(p.phone, a.guest_phone) AS phone,
+                u.name AS doctor, a.status, a.source
+           FROM appointments a
+           LEFT JOIN patients p ON p.id = a.patient_id
+           LEFT JOIN users u ON u.id = a.doctor_id
+          WHERE ${r.sql}
+            AND (? IS NULL OR a.doctor_id = ?)
+          ORDER BY a.scheduled_at`
+      ).all(...r.args, user, user);
+    },
   },
 
   collections: {
-    title: 'Collected today',
-    caption: 'Every receipt taken today',
+    title: 'Collected',
+    caption: 'Receipts taken in selected range',
     roles: MONEY_ROLES, money: true,
     route: 'billing', routeLabel: 'Open billing',
-    rows: (date) => db.prepare(
-      `SELECT pay.id, pay.receipt_no, ${PATIENT_NAME} AS name, p.uhid,
-              pay.invoice_id, i.invoice_no, pay.mode, pay.amount,
-              u.name AS taken_by, pay.paid_at AS at
-         FROM payments pay
-         LEFT JOIN patients p ON p.id = pay.patient_id
-         LEFT JOIN invoices i ON i.id = pay.invoice_id
-         LEFT JOIN users u ON u.id = pay.received_by
-        WHERE date(pay.paid_at) = ?
-        ORDER BY pay.paid_at DESC`
-    ).all(date),
+    rows: (win) => {
+      const r = dateRangeSql('pay.paid_at', win);
+      return db.prepare(
+        `SELECT pay.id, pay.receipt_no, ${PATIENT_NAME} AS name, p.uhid,
+                pay.invoice_id, i.invoice_no, pay.mode, pay.amount,
+                u.name AS taken_by, pay.paid_at AS at
+           FROM payments pay
+           LEFT JOIN patients p ON p.id = pay.patient_id
+           LEFT JOIN invoices i ON i.id = pay.invoice_id
+           LEFT JOIN users u ON u.id = pay.received_by
+          WHERE ${r.sql}
+          ORDER BY pay.paid_at DESC`
+      ).all(...r.args);
+    },
   },
 
   outstanding: {
@@ -693,10 +739,10 @@ router.get('/dashboard/detail', requireAuth, wrap((req, res) => {
     throw forbidden(`These details are restricted to: ${spec.roles.join(', ')}`);
   }
 
-  const date = str(req.query.date) || today();
+  const win = parseDashboardWindow(req.query);
   // A doctor's dashboard shows their own clinic, so their drill-down does too.
   const scopeTo = spec.scopeToDoctor && req.user.role === 'doctor' ? req.user.id : null;
-  const rows = spec.rows(date, scopeTo);
+  const rows = spec.rows(win, scopeTo);
   if (spec.priced && !seesPrices(req.user)) {
     for (const r of rows) for (const k of spec.priced) r[k] = null;
   }

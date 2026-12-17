@@ -241,6 +241,8 @@ router.get('/upcoming', deskRoles, wrap((req, res) => {
 // -------------------------------------------------------------------- list
 router.get('/', deskRoles, wrap((req, res) => {
   const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const status = str(req.query.status);
   const doctorId = req.query.doctorId ? int(req.query.doctorId) : null;
   const serviceId = req.query.serviceId ? int(req.query.serviceId) : null;
@@ -259,12 +261,13 @@ router.get('/', deskRoles, wrap((req, res) => {
        LEFT JOIN departments d ON d.id = a.department_id
        LEFT JOIN services s ON s.id = a.service_id
        LEFT JOIN patients p ON p.id = a.patient_id
-      WHERE (? IS NULL OR date(a.scheduled_at) = ?)
+      WHERE (? IS NULL OR date(a.scheduled_at) >= ?)
+        AND (? IS NULL OR date(a.scheduled_at) <= ?)
         AND (? IS NULL OR a.status = ?)
         AND (? IS NULL OR a.doctor_id = ?)
         AND (? IS NULL OR a.service_id = ?)
       ORDER BY a.scheduled_at LIMIT ? OFFSET ?`
-  ).all(date, date, status, status, doctorId, doctorId, serviceId, serviceId, limit, offset);
+  ).all(from, from, to, to, status, status, doctorId, doctorId, serviceId, serviceId, limit, offset);
 
   res.json({ rows: rows.map((r) => ({ ...r, display_name: patientLabel(r), when: scheduling.humanDateTime(r.scheduled_at, r.has_time) })), page, limit });
 }));

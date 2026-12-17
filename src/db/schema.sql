@@ -587,6 +587,39 @@ CREATE TABLE IF NOT EXISTS pharmacy_sale_items (
   amount       REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pharmacy_held_sales (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  hold_no        TEXT NOT NULL UNIQUE,
+  customer_name  TEXT,
+  customer_phone TEXT,
+  rx_reference   TEXT,
+  discount_mode  TEXT NOT NULL DEFAULT 'amount',
+  discount_value REAL NOT NULL DEFAULT 0,
+  note           TEXT,
+  items_json     TEXT NOT NULL,
+  item_count     INTEGER NOT NULL DEFAULT 0,
+  total_estimate REAL NOT NULL DEFAULT 0,
+  branch_id      INTEGER REFERENCES branches(id),
+  created_by     INTEGER REFERENCES users(id),
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ph_held_branch ON pharmacy_held_sales(branch_id, id);
+
+CREATE TABLE IF NOT EXISTS held_drafts (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind           TEXT NOT NULL,
+  hold_no        TEXT NOT NULL UNIQUE,
+  reference      TEXT NOT NULL,
+  patient_id     INTEGER REFERENCES patients(id),
+  payload_json   TEXT NOT NULL,
+  item_count     INTEGER NOT NULL DEFAULT 0,
+  total_estimate REAL NOT NULL DEFAULT 0,
+  branch_id      INTEGER REFERENCES branches(id),
+  created_by     INTEGER REFERENCES users(id),
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_held_drafts_kind_branch ON held_drafts(kind, branch_id, id);
+
 CREATE TABLE IF NOT EXISTS stock_ledger (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   drug_id       INTEGER NOT NULL REFERENCES drugs(id),
@@ -1688,6 +1721,19 @@ CREATE INDEX IF NOT EXISTS idx_doc_shares_made ON document_shares(created_at);
 -- the cash book entry it always would have — linked both ways — so the money
 -- appears exactly once wherever money is counted, and the cost appears
 -- exactly once wherever costs are counted.
+CREATE TABLE IF NOT EXISTS expense_departments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  dept_key   TEXT NOT NULL UNIQUE,
+  label      TEXT NOT NULL,
+  commercial TEXT,
+  seeded     INTEGER NOT NULL DEFAULT 0,
+  active     INTEGER NOT NULL DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_exp_dept_sort ON expense_departments(active, sort_order);
+
 CREATE TABLE IF NOT EXISTS expense_categories (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   -- Never changes once it has been used: the reports key on it. The name

@@ -284,7 +284,44 @@ const CATEGORIES = [
  * Items are added if the category has none of that name, so a later release
  * can lengthen a list without disturbing what the clinic has done to it.
  */
+function ensureDepartmentsTable(db) {
+  const config = require('../config');
+  if (config.dbEngine === 'mysql') {
+    db.exec(`CREATE TABLE IF NOT EXISTS expense_departments (
+      id         INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      dept_key   VARCHAR(100) NOT NULL UNIQUE,
+      label      VARCHAR(255) NOT NULL,
+      commercial VARCHAR(100) DEFAULT NULL,
+      seeded     TINYINT(1) NOT NULL DEFAULT 0,
+      active     TINYINT(1) NOT NULL DEFAULT 1,
+      sort_order INT NOT NULL DEFAULT 0,
+      created_by INT DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_exp_dept_sort (active, sort_order)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    return;
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS expense_departments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    dept_key   TEXT NOT NULL UNIQUE,
+    label      TEXT NOT NULL,
+    commercial TEXT,
+    seeded     INTEGER NOT NULL DEFAULT 0,
+    active     INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_exp_dept_sort ON expense_departments(active, sort_order)');
+}
+
 function load(db) {
+  ensureDepartmentsTable(db);
+  const findDept = db.prepare('SELECT id FROM expense_departments WHERE dept_key = ?');
+  const insertDept = db.prepare(
+    `INSERT INTO expense_departments (dept_key, label, commercial, seeded, active, sort_order)
+     VALUES (?, ?, ?, 1, 1, ?)`
+  );
   const findCategory = db.prepare('SELECT id FROM expense_categories WHERE code = ?');
   const insertCategory = db.prepare(
     `INSERT INTO expense_categories
@@ -299,7 +336,13 @@ function load(db) {
 
   let added = 0;
   let items = 0;
+  let departments = 0;
   db.transaction(() => {
+    DEPARTMENTS.forEach((d) => {
+      if (findDept.get(d.key)) return;
+      insertDept.run(d.key, d.label, d.commercial || null, d.sort);
+      departments += 1;
+    });
     CATEGORIES.forEach((c, i) => {
       let row = findCategory.get(c.code);
       if (!row) {
@@ -316,9 +359,10 @@ function load(db) {
       });
     });
   })();
-  return { added, items };
+  return { added, items, departments };
 }
 
 module.exports = {
-  DEPARTMENTS, DEPARTMENT_KEYS, DEFAULT_DEPARTMENT, GROUPS, NATURES, CATEGORIES, load,
+  DEPARTMENTS, DEPARTMENT_KEYS, DEFAULT_DEPARTMENT, GROUPS, NATURES, CATEGORIES,
+  ensureDepartmentsTable, load,
 };

@@ -48,8 +48,6 @@
       if (isAdmin) actions.push({ id: 'cfg-hc-doc', label: 'Assign Homecare doctor', kind: 'ghost', onClick: () => openDoctorScheduleModal(null, reloadAll) });
       APP.actions(actions);
 
-      const initDate = params.date !== undefined ? params.date : '';
-
       el.innerHTML = `
         <div class="grid c4 mb" id="hc-tiles"></div>
         <div class="card mb" id="hc-docs-card">
@@ -68,20 +66,24 @@
           <div class="card-body tight" id="hc-list">${UI.loading()}</div>
         </div>`;
 
-      let dateVal = initDate;
+      const hcDr = UI.dateRangeFilter({
+        id: 'hc-date',
+        initialFrom: params.from || (params.date || ''),
+        initialTo: params.to || (params.date || ''),
+        initialPreset: params.preset || '',
+        defaultToday: true,
+        onChange: () => load(),
+      });
       let statusVal = '';
 
       const renderFilters = () => `
-        <div class="dt-filter-item dt-filter-date">
-          <input type="date" id="hc-date" class="dt-filter-input" value="${UI.esc(dateVal)}" title="Filter by scheduled date (clear for all dates)" aria-label="Scheduled date">
-        </div>
+        ${hcDr.render()}
         <div class="dt-filter-item">
           <select id="hc-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
             <option value="">All statuses</option>
             ${metaCache.statuses.map((s) => `<option value="${UI.esc(s)}"${statusVal === s ? ' selected' : ''}>${UI.esc(UI.titleise(s))}</option>`).join('')}
           </select>
-        </div>
-        ${dateVal ? '<button type="button" class="btn ghost sm dt-filter-clear" id="hc-clear">All dates</button>' : ''}`;
+        </div>`;
 
       const typeLabel = (val) => {
         const found = metaCache.serviceTypes.find((t) => t.value === val);
@@ -137,8 +139,10 @@
       };
 
       const load = async () => {
+        const d = hcDr.get();
         const data = await API.get('/api/homecare' + API.qs({
-          date: dateVal,
+          from: d.from,
+          to: d.to,
           status: statusVal,
         }));
 
@@ -226,16 +230,9 @@
       };
 
       const listHost = el.querySelector('#hc-list');
+      hcDr.bind(listHost);
       listHost.addEventListener('change', (e) => {
-        if (e.target.id === 'hc-date') { dateVal = e.target.value; load(); }
-        else if (e.target.id === 'hc-status') { statusVal = e.target.value; load(); }
-      });
-      listHost.addEventListener('click', (e) => {
-        if (e.target.id === 'hc-clear') {
-          dateVal = '';
-          statusVal = '';
-          load();
-        }
+        if (e.target.id === 'hc-status') { statusVal = e.target.value; load(); }
       });
       if (el.querySelector('#hc-add')) {
         el.querySelector('#hc-add').addEventListener('click', () => openBookingModal(null, reloadAll));

@@ -82,6 +82,60 @@ function doctorCode(name, clinicCode = 'SPC', serial = null) {
   return `${String(clinicCode).toUpperCase()}-${nameMnemonic(name)}-${pad(n, 3)}`;
 }
 
+const STAFF_ROLE_PREFIX = {
+  admin: 'ADMIN',
+  doctor: 'DOC',
+  nurse: 'NUR',
+  lab: 'LAB',
+  pharmacy: 'PHR',
+  pharmacy_sales: 'PHRS',
+  cashier: 'CSH',
+  ward: 'WRD',
+  reception: 'REC',
+  counselor: 'CNS',
+  owner: 'OWN',
+  store: 'STR',
+};
+
+/**
+ * Generate a role-based sequential staff code (e.g. ADMIN01, DOC01, NUR01),
+ * continuing past any existing codes for that role in `users` and `counters`.
+ */
+function staffCodeForRole(role) {
+  const prefix = STAFF_ROLE_PREFIX[String(role || '').toLowerCase().trim()];
+  if (!prefix) return `EMP${pad(nextSeq('staff'), 4)}`;
+
+  const d = database();
+  const re = new RegExp(`^${prefix}(\\d+)$`, 'i');
+  const existing = d.prepare('SELECT staff_code FROM users WHERE staff_code LIKE ?').all(`${prefix}%`);
+  let maxNum = 0;
+  for (const r of existing) {
+    const m = String(r.staff_code || '').match(re);
+    if (m) maxNum = Math.max(maxNum, Number(m[1]) || 0);
+  }
+  const counterKey = `staff-${prefix.toLowerCase()}`;
+  const isMysql = require('../config').dbEngine === 'mysql';
+  const curRow = d.prepare(
+    isMysql ? 'SELECT `value` FROM counters WHERE `name` = ?' : 'SELECT value FROM counters WHERE name = ?'
+  ).get(counterKey);
+  let next = Math.max(maxNum, curRow ? Number(curRow.value) || 0 : 0) + 1;
+  let code = `${prefix}${pad(next, 2)}`;
+  while (d.prepare('SELECT 1 FROM users WHERE staff_code = ?').get(code)) {
+    next += 1;
+    code = `${prefix}${pad(next, 2)}`;
+  }
+  if (isMysql) {
+    d.prepare(
+      'INSERT INTO counters (`name`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = GREATEST(`value`, VALUES(`value`))'
+    ).run(counterKey, next);
+  } else {
+    d.prepare(
+      'INSERT INTO counters (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = MAX(value, excluded.value)'
+    ).run(counterKey, next);
+  }
+  return code;
+}
+
 const generators = {
   uhid:        () => `SPD${yy()}${pad(nextSeq(`uhid-${yy()}`), 6)}`,
   enquiry:     () => `ENQ${yymm()}${pad(nextSeq(`enq-${yymm()}`), 4)}`,
@@ -97,7 +151,7 @@ const generators = {
   screening:   () => `FS${yymm()}${pad(nextSeq(`fs-${yymm()}`), 4)}`,
   paymentPlan: () => `PPA${yymm()}${pad(nextSeq(`ppa-${yymm()}`), 4)}`,
   exitPass:    () => `EX${yymm()}${pad(nextSeq(`exit-${yymm()}`), 5)}`,
-  staff:       () => `EMP${pad(nextSeq('staff'), 4)}`,
+  staff:       (role) => staffCodeForRole(role),
   preauth:     () => `PA${yymm()}${pad(nextSeq(`pa-${yymm()}`), 4)}`,
   claim:       () => `CLM${yymm()}${pad(nextSeq(`clm-${yymm()}`), 5)}`,
   grn:         () => `GRN${yymm()}${pad(nextSeq(`grn-${yymm()}`), 4)}`,
@@ -121,10 +175,10 @@ const generators = {
   },
 };
 
-function generate(kind) {
+function generate(kind, ...args) {
   const fn = generators[kind];
   if (!fn) throw new Error(`Unknown id generator: ${kind}`);
-  return fn();
+  return fn(...args);
 }
 
-module.exports = { generate, nextSeq, ean13CheckDigit, doctorCode, nameMnemonic };
+module.exports = { generate, nextSeq, ean13CheckDigit, doctorCode, nameMnemonic, staffCodeForRole, STAFF_ROLE_PREFIX };

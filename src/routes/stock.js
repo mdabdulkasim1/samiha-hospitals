@@ -232,14 +232,18 @@ router.get('/purchases', readRoles, wrap((req, res) => {
   const { limit, offset } = paging(req.query, 50);
   const supplierId = req.query.supplierId ? int(req.query.supplierId) : null;
   const status = oneOf(req.query.status, ['received', 'partially_paid', 'paid', 'cancelled'], 'status');
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const rows = db.prepare(
     `SELECT p.*, s.name AS supplier_name, u.name AS received_by,
             (SELECT COUNT(*) FROM stock_purchase_items i WHERE i.purchase_id = p.id) AS lines
        FROM stock_purchases p JOIN suppliers s ON s.id = p.supplier_id
        LEFT JOIN users u ON u.id = p.created_by
       WHERE (? IS NULL OR p.supplier_id = ?) AND (? IS NULL OR p.status = ?)
+        AND (? IS NULL OR date(p.received_at) >= ?) AND (? IS NULL OR date(p.received_at) <= ?)
       ORDER BY p.id DESC LIMIT ? OFFSET ?`
-  ).all(supplierId, supplierId, status, status, limit, offset);
+  ).all(supplierId, supplierId, status, status, from, from, to, to, limit, offset);
   const totals = db.prepare(
     `SELECT COALESCE(SUM(net), 0) AS net, COALESCE(SUM(net - paid), 0) AS outstanding
        FROM stock_purchases WHERE status <> 'cancelled'`

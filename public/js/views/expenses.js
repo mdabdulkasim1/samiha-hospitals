@@ -33,7 +33,8 @@
     return catalogue;
   };
   const deptLabel = (key) => {
-    const d = (catalogue && catalogue.departments || []).find((x) => x.key === key);
+    const list = (catalogue && (catalogue.allDepartments || catalogue.departments)) || [];
+    const d = list.find((x) => x.key === key);
     return d ? d.label : key;
   };
   const allHeadings = () => (catalogue ? catalogue.groups.flatMap((g) => g.categories) : []);
@@ -51,7 +52,7 @@
 
   // ------------------------------------------------------------------- the book
   async function bookTab(body) {
-    await loadCatalogue();
+    await loadCatalogue(true);
     const state = {
       from: new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10),
       to: today(),
@@ -159,6 +160,11 @@
            ${UI.esc(c.name)}</option>`).join('')}
        </optgroup>`).join('');
 
+    const deptChoices = [...catalogue.departments];
+    if (existing && existing.department && !deptChoices.some((d) => d.key === existing.department)) {
+      deptChoices.push({ key: existing.department, label: deptLabel(existing.department) });
+    }
+
     UI.modal({
       title: existing ? `Correct ${existing.ref_no}` : 'Book an expense',
       size: 'wide',
@@ -169,7 +175,7 @@
           <label class="field"><span>Item</span>
             <select name="itemId" id="ex-item"><option value="">Not itemised</option></select></label>
           <label class="field"><span>Department <span class="req">*</span></span>
-            <select name="department" id="ex-dept-f">${catalogue.departments.map((d) =>
+            <select name="department" id="ex-dept-f">${deptChoices.map((d) =>
     `<option value="${UI.esc(d.key)}">${UI.esc(d.label)}</option>`).join('')}</select></label>
           <label class="field"><span>Supplier or payee <span class="req">*</span></span>
             <input name="supplierName" required placeholder="Who it was paid to"
@@ -801,5 +807,134 @@
     });
   }
 
-  window.ExpenseBook = { bookTab, reportTab, headingsTab, openExpense, isManagement };
+  // ----------------------------------------------------------- the departments
+  const COMMERCIAL_LINKS = [
+    { value: '', label: 'Shared overhead / none' },
+    { value: 'consultation', label: 'OPD / Consultation' },
+    { value: 'procedures', label: 'Procedures & Day Care' },
+    { value: 'laboratory', label: 'Laboratory' },
+    { value: 'imaging', label: 'X-ray / Scans / ECG' },
+    { value: 'pharmacy', label: 'Pharmacy' },
+  ];
+
+  async function departmentsTab(body) {
+    const draw = async () => {
+      const depts = await API.get('/api/expenses/departments?all=1');
+      catalogue = await loadCatalogue(true);
+      body.innerHTML = `
+        <div class="card"><div class="card-head"><h3>Expense departments</h3>
+          <button class="btn sm" id="ed-add">+ Add a department</button></div>
+          <div class="card-body">
+            <p class="muted small">Departments group expenses on the monthly report and set the default
+              department for each heading. A department with expenses booked under it is switched off
+              rather than deleted so past months still read.</p>
+            <table class="plain small"><thead><tr><th>Department</th><th>Key</th>
+              <th>Used</th><th></th></tr></thead><tbody>
+              ${depts.map((d) => `<tr${d.active ? '' : ' class="muted"'}>
+                <td><b>${UI.esc(d.label)}</b> ${d.active ? '' : UI.badge('Off', 'warn')}
+                  ${d.seeded ? '' : UI.badge('Yours', 'teal')}</td>
+                <td><code>${UI.esc(d.key)}</code></td>
+                <td>${UI.num(d.used || 0)}</td>
+                <td><div class="btn-row">
+                  <button class="btn ghost sm" data-edit-dept="${d.id}">Edit</button>
+                  ${d.active ? `<button class="btn ghost sm" data-del-dept="${d.id}">${d.seeded || d.used ? 'Switch off' : 'Remove'}</button>` : ''}
+                </div></td>
+              </tr>`).join('')}
+            </tbody></table>
+          </div></div>`;
+
+      body.querySelector('#ed-add').addEventListener('click', () => addDepartment(draw));
+      body.querySelectorAll('[data-edit-dept]').forEach((b) => b.addEventListener('click', () => {
+        const row = depts.find((x) => x.id === Number(b.dataset.editDept));
+        if (row) editDepartment(row, draw);
+      }));
+      body.querySelectorAll('[data-del-dept]').forEach((b) => b.addEventListener('click', async () => {
+        const row = depts.find((x) => x.id === Number(b.dataset.delDept));
+        if (!row) return;
+        const msg = row.seeded || row.used
+          ? `Switch off "${row.label}"? Existing expenses stay intact, and it will no longer appear on new expense forms.`
+          : `Remove "${row.label}"?`;
+        if (!await UI.confirm(msg, { title: row.seeded || row.used ? 'Switch off department' : 'Remove department' })) return;
+        try {
+          const out = await API.del(`/api/expenses/departments/${row.id}`);
+          UI.ok(out.switchedOff ? 'Switched off.' : 'Removed.');
+          catalogue = null;
+          await draw();
+        } catch (err) {
+          UI.err(err.message);
+        }
+      }));
+    };
+    await draw();
+  }
+
+  function addDepartment(onSaved) {
+    UI.modal({
+      title: 'Add an expense department',
+      size: 'narrow',
+      body: `<form id="ed-form">
+        ${UI.field({ name: 'label', label: 'Department name', required: true,
+    placeholder: 'e.g. Dental, Physiotherapy, Housekeeping' })}
+        ${UI.field({ name: 'commercial', label: 'Revenue department link', options: COMMERCIAL_LINKS })}
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+               <button class="btn" data-act="save">Add it</button>`,
+      async onAction(act, modal) {
+        if (act !== 'save') return undefined;
+        const form = modal.querySelector('#ed-form');
+        if (!form.reportValidity()) return 'keep';
+        const values = UI.formValues(form);
+        try {
+          await API.post('/api/expenses/departments', values);
+          UI.ok('Added. The counter can book to it now.');
+          catalogue = null;
+          if (onSaved) await onSaved();
+        } catch (err) {
+          UI.err(err.message);
+          return 'keep';
+        }
+        return undefined;
+      },
+    });
+  }
+
+  function editDepartment(row, onSaved) {
+    UI.modal({
+      title: row.label,
+      size: 'narrow',
+      body: `<form id="ed-edit">
+        ${UI.field({ name: 'label', label: 'Department name', value: row.label, required: true })}
+        ${UI.field({ name: 'commercial', label: 'Revenue department link', value: row.commercial || '',
+    options: COMMERCIAL_LINKS })}
+        <label class="field"><span>Offered to the counter</span>
+          <select name="active"><option value="true"${row.active ? ' selected' : ''}>Yes</option>
+            <option value="false"${row.active ? '' : ' selected'}>No — switched off</option></select></label>
+        ${UI.field({ name: 'sortOrder', label: 'Sort order', type: 'number', value: row.sort_order ?? 0 })}
+      </form>`,
+      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
+               <button class="btn" data-act="save">Save</button>`,
+      async onAction(act, modal) {
+        if (act !== 'save') return undefined;
+        const form = modal.querySelector('#ed-edit');
+        if (!form.reportValidity()) return 'keep';
+        const values = UI.formValues(form);
+        try {
+          await API.patch(`/api/expenses/departments/${row.id}`, {
+            ...values,
+            commercial: values.commercial || null,
+            active: values.active === 'true',
+          });
+          UI.ok('Saved.');
+          catalogue = null;
+          if (onSaved) await onSaved();
+        } catch (err) {
+          UI.err(err.message);
+          return 'keep';
+        }
+        return undefined;
+      },
+    });
+  }
+
+  window.ExpenseBook = { bookTab, reportTab, headingsTab, departmentsTab, openExpense, isManagement };
 })();

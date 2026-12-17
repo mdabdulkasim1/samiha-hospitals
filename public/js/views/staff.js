@@ -510,8 +510,8 @@
               value: existing ? existing.reg_no || '' : '' })}
             ${UI.field({ name: 'doctorCode', label: 'Doctor code',
               value: existing ? existing.doctor_code || '' : '',
-              placeholder: 'SPC-MHD-002',
-              hint: 'Clinic · name · joining number. Blank generates one. Printed on every '
+              placeholder: 'Same as staff code (e.g. DOC12)',
+              hint: 'Leave blank to use the same code as staff code (e.g. DOC12). Printed on every '
                 + 'prescription and report, so change it only before the first is issued.' })}
           </div>
           <div class="grid c4">

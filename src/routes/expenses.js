@@ -54,12 +54,42 @@ router.get('/categories', requireRole('cashier', 'counselor'), wrap((req, res) =
   const all = req.query.all === '1' || req.query.all === 'true';
   res.json({
     groups: expenses.categories({ includeInactive: all }),
-    departments: book.DEPARTMENTS,
+    departments: expenses.departments({ includeInactive: all }),
+    allDepartments: expenses.departments({ includeInactive: true }),
     natures: book.NATURES,
     modes: expenses.MODES,
     reportLines: require('../lib/commercial').COMPARISON_LINES
       .filter((l) => l.kind === 'cost').map((l) => ({ key: l.key, label: l.label })),
   });
+}));
+
+// ------------------------------------------------------------- departments
+router.get('/departments', requireRole('cashier', 'counselor'), wrap((req, res) => {
+  const all = req.query.all === '1' || req.query.all === 'true';
+  res.json(expenses.departments({ includeInactive: all }));
+}));
+
+router.post('/departments', management, wrap((req, res) => {
+  const row = expenses.createDepartment(req.body || {}, req.user.id);
+  audit.log(req, 'create', 'expense_department', row.id, { key: row.key, label: row.label });
+  res.status(201).json(row);
+}));
+
+router.patch('/departments/:id', management, wrap((req, res) => {
+  const id = int(req.params.id);
+  const before = expenses.departmentById(id);
+  if (!before) throw notFound('Expense department not found');
+  const row = expenses.updateDepartment(id, req.body || {});
+  audit.log(req, 'update', 'expense_department', id,
+    { key: row.key, was: before.label, now: row.label, active: row.active });
+  res.json(row);
+}));
+
+router.delete('/departments/:id', management, wrap((req, res) => {
+  const id = int(req.params.id);
+  const out = expenses.deleteDepartment(id);
+  audit.log(req, out.removed ? 'delete' : 'disable', 'expense_department', id, { label: out.label });
+  res.json(out);
 }));
 
 router.post('/categories', management, wrap((req, res) => {

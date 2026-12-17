@@ -41,6 +41,9 @@ const deskRoles = requireRole('reception', 'counselor', 'nurse', 'cashier');
 router.get('/', deskRoles, wrap((req, res) => {
   const status = str(req.query.status);
   const source = str(req.query.source);
+  const date = str(req.query.date);
+  const from = str(req.query.from) || date;
+  const to = str(req.query.to) || date;
   const { limit, offset, page } = paging(req.query, 50);
   const rows = db.prepare(
     `SELECT e.*, d.name AS department_name, u.name AS doctor_name, a.appt_no,
@@ -54,11 +57,14 @@ router.get('/', deskRoles, wrap((req, res) => {
        LEFT JOIN appointments a ON a.id = e.appointment_id
        LEFT JOIN patients p ON p.id = e.patient_id
       WHERE (? IS NULL OR e.status = ?) AND (? IS NULL OR e.source = ?)
+        AND (? IS NULL OR date(e.created_at) >= ?) AND (? IS NULL OR date(e.created_at) <= ?)
       ORDER BY e.id DESC LIMIT ? OFFSET ?`
-  ).all(status, status, source, source, limit, offset);
+  ).all(status, status, source, source, from, from, to, to, limit, offset);
   const total = db.prepare(
-    'SELECT COUNT(*) AS c FROM enquiries WHERE (? IS NULL OR status = ?) AND (? IS NULL OR source = ?)'
-  ).get(status, status, source, source).c;
+    `SELECT COUNT(*) AS c FROM enquiries e
+      WHERE (? IS NULL OR e.status = ?) AND (? IS NULL OR e.source = ?)
+        AND (? IS NULL OR date(e.created_at) >= ?) AND (? IS NULL OR date(e.created_at) <= ?)`
+  ).get(status, status, source, source, from, from, to, to).c;
   res.json({ rows, total, page, limit });
 }));
 
