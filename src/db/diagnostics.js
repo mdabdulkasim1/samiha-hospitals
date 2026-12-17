@@ -351,6 +351,21 @@ const PACKAGES = [
     ['FBS', 'HBA1C', 'LIPID'],
     []],
 
+  /*
+   * Opening offer pamphlets (29 November – 10 December 2026), for men & women,
+   * with home collection available. Kept alongside PKG-BASIC so the clinic's
+   * standard ₹500 rate card entry stays intact when the offer closes.
+   */
+  ['PKG-BASIC-OFFER', 'Basic Health Check-Up Package — Opening Offer', 350,
+    'Opening Offer (29 Nov – 10 Dec 2026) · For Men & Women · Home collection available · Fasting / Random Blood Sugar',
+    ['FBS', 'HBA1C', 'LIPID'],
+    []],
+
+  ['PKG-MASTER-OFFER', 'Master Health Check-Up Package — Opening Offer', 949,
+    'Opening Offer (29 Nov – 10 Dec 2026) · For Men & Women · Home collection available',
+    ['FBS', 'PPBS', 'CBC', 'RFT', 'LFT', 'LIPID', 'THYP'],
+    []],
+
   ['PKG-LIFESTYLE', 'Lifestyle Screening — Annual Wellness Check', 1499,
     'Know your numbers early',
     ['CBC', 'FBS', 'UREA', 'CREAT', 'LIPID', 'TSH', 'URINE', 'ECG12'],

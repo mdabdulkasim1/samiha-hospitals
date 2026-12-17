@@ -94,6 +94,22 @@ test('the basic health check is the three numbers, at the price the clinic set',
   }
 });
 
+test('the opening-offer pamphlet packages carry their advertised prices and tests', () => {
+  assert.deepStrictEqual(membersOf('PKG-BASIC-OFFER'), ['FBS', 'HBA1C', 'LIPID']);
+  assert.strictEqual(priceOf('PKG-BASIC-OFFER'), 350);
+
+  assert.deepStrictEqual(membersOf('PKG-MASTER-OFFER'),
+    ['FBS', 'PPBS', 'CBC', 'RFT', 'LFT', 'LIPID', 'THYP']);
+  assert.strictEqual(priceOf('PKG-MASTER-OFFER'), 949);
+
+  for (const code of ['PKG-BASIC-OFFER', 'PKG-MASTER-OFFER']) {
+    const apart = db.prepare(
+      `SELECT SUM(t.price) AS s FROM lab_package_items i JOIN lab_tests t ON t.code = i.test_code
+        WHERE i.package_code = ?`).get(code).s;
+    assert.ok(priceOf(code) < apart, `${code} saves the patient something`);
+  }
+});
+
 // --------------------------------------------------- surviving the restart
 test('a package still resolves after the catalogue is rebuilt, twice', () => {
   /*

@@ -69,6 +69,7 @@
         <div class="tabs" id="rt-tabs">
           <button data-tab="groups" class="active">By bill group</button>
           <button data-tab="diagnostics">Diagnostics</button>
+          <button data-tab="packages">Health packages</button>
           <button data-tab="directory">The clinic's directory</button>
         </div>
 
@@ -81,15 +82,19 @@
             <option value="">All medical sub-groups</option>
           </select>
           ${mayEditRanges ? '<button type="button" class="btn sm" id="rt-add-test" hidden>+ Add lab test</button>' : ''}
+          ${mayEdit ? '<button type="button" class="btn sm" id="rt-add-pkg-top" hidden>+ Create health package</button>' : ''}
           <button type="button" class="btn ghost sm" id="rt-export-all">⤓ Export full catalogue</button>
         </div>
         <div id="rt-groups"></div>
+        <div id="rt-packages" hidden></div>
         <div id="rt-directory" hidden></div>`;
 
       const host = el.querySelector('#rt-groups');
+      const pkgHost = el.querySelector('#rt-packages');
       const billSelect = el.querySelector('#rt-bill-filter');
       const subSelect = el.querySelector('#rt-sub-filter');
       const addTestBtn = el.querySelector('#rt-add-test');
+      const addPkgTopBtn = el.querySelector('#rt-add-pkg-top');
       let activeTab = 'groups';
 
       const tabGroups = () => groups
@@ -277,13 +282,25 @@
 
       populateBillFilter();
       populateSubFilter();
-      el.querySelector('#rt-q').addEventListener('input', (e) => draw(e.target.value));
+      const refreshActiveTab = () => {
+        const needle = el.querySelector('#rt-q').value;
+        if (activeTab === 'packages') drawPackages(pkgHost, mayEdit, showPrices, () => el.querySelector('#rt-q').value);
+        else draw(needle);
+      };
+      el.querySelector('#rt-q').addEventListener('input', refreshActiveTab);
       billSelect.addEventListener('change', () => { populateSubFilter(); draw(el.querySelector('#rt-q').value); });
       subSelect.addEventListener('change', () => draw(el.querySelector('#rt-q').value));
       if (addTestBtn) {
         addTestBtn.addEventListener('click', () => {
           openLabTestModal(null, billSelect.value || 'Clinical Biochemistry', groups, allItems, mayEdit, () => APP.reload());
         });
+      }
+      if (addPkgTopBtn) {
+        addPkgTopBtn.addEventListener('click', () => openPackage(null, async () => {
+          const latest = await API.get('/api/masters/catalogue?all=1');
+          groups.splice(0, groups.length, ...latest);
+          await drawPackages(pkgHost, mayEdit, showPrices, () => el.querySelector('#rt-q').value, true, groups);
+        }));
       }
       el.querySelector('#rt-export-all').addEventListener('click', () => {
         const allRows = groups.flatMap((g) => g.items.map((i) => ({ ...i, _group: g.group })));
@@ -306,20 +323,29 @@
       const dirHost = el.querySelector('#rt-directory');
       const groupHost = el.querySelector('#rt-groups');
       let dirLoaded = false;
+      let pkgLoaded = false;
       el.querySelectorAll('#rt-tabs button').forEach((b) => b.addEventListener('click', async () => {
         el.querySelectorAll('#rt-tabs button').forEach((x) => x.classList.toggle('active', x === b));
         const tab = b.dataset.tab;
         const dir = tab === 'directory';
-        groupHost.hidden = dir;
+        const isPkg = tab === 'packages';
+        activeTab = tab;
+        groupHost.hidden = dir || isPkg;
+        pkgHost.hidden = !isPkg;
         dirHost.hidden = !dir;
         el.querySelector('.search-row').hidden = dir;
+        billSelect.hidden = isPkg || dir;
+        subSelect.hidden = isPkg || dir;
         const reprice = el.querySelector('#rt-reprice');
         if (reprice) reprice.hidden = dir;
         if (addTestBtn) addTestBtn.hidden = tab !== 'diagnostics';
+        if (addPkgTopBtn) addPkgTopBtn.hidden = !isPkg;
         if (dir) {
           if (!dirLoaded) { dirLoaded = true; await drawDirectory(dirHost, mayEdit, showPrices); }
+        } else if (isPkg) {
+          await drawPackages(pkgHost, mayEdit, showPrices, () => el.querySelector('#rt-q').value, !pkgLoaded, groups);
+          pkgLoaded = true;
         } else {
-          activeTab = tab;
           billSelect.value = '';
           subSelect.value = '';
           populateBillFilter();
@@ -329,6 +355,174 @@
       }));
     },
   });
+
+  function extractStrapline(refText) {
+    const s = String(refText || '');
+    const idx = s.indexOf('. Covers:');
+    return idx !== -1 ? s.slice(0, idx).trim() : '';
+  }
+
+  let cachedPackages = null;
+  async function drawPackages(host, mayEdit, showPrices, getNeedle, reload = false, groups = null) {
+    if (reload || !cachedPackages) {
+      host.innerHTML = UI.loading();
+      cachedPackages = await API.get('/api/masters/packages');
+    }
+    const q = String((getNeedle && getNeedle()) || '').trim().toLowerCase();
+    const all = cachedPackages || [];
+    const shown = q
+      ? all.filter((p) => {
+        const memText = (p.members || []).map((m) => `${m.name || ''} ${m.code || ''}`).join(' ');
+        return `${p.name || ''} ${p.code || ''} ${p.ref_text || ''} ${memText}`.toLowerCase().includes(q);
+      })
+      : all;
+
+    const offeredCount = all.filter((p) => p.active).length;
+    const customCount = all.filter((p) => !p.seeded).length;
+    const reloadPkgs = async () => {
+      if (groups) {
+        const latest = await API.get('/api/masters/catalogue?all=1');
+        groups.splice(0, groups.length, ...latest);
+      }
+      await drawPackages(host, mayEdit, showPrices, getNeedle, true, groups);
+    };
+
+    host.innerHTML = `
+      <div class="grid c3 mb">
+        <div class="stat teal"><div class="label">Health packages</div>
+          <div class="value">${UI.num(all.length)}</div>
+          <div class="foot">${UI.num(offeredCount)} active on the charge board</div></div>
+        <div class="stat ok"><div class="label">Shipped packages</div>
+          <div class="value">${UI.num(all.length - customCount)}</div>
+          <div class="foot">Standard clinic catalogue</div></div>
+        <div class="stat info"><div class="label">Custom packages</div>
+          <div class="value">${UI.num(customCount)}</div>
+          <div class="foot">Built &amp; editable by management</div></div>
+      </div>
+
+      <div class="alert info mb">
+        A health package bills as a single item at its package price and automatically expands into its
+        included tests on the lab bench. ${mayEdit
+          ? 'Use <b>+ Create health package</b> to build a new package, <b>Edit</b> to update a custom package, or <b>Duplicate</b> to create a new offer from an existing one.'
+          : 'Management configures packages and prices.'}
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Health Check-Up Packages</h3>
+          <span class="muted small">${UI.num(shown.length)} of ${UI.num(all.length)} package(s)</span>
+          ${mayEdit ? '<button class="btn sm" id="rt-pkg-create" style="margin-left:auto">+ Create health package</button>' : ''}
+        </div>
+        <div class="card-body tight">
+          ${UI.table([
+            {
+              label: 'Code', render: (p) => `<code>${UI.esc(p.code)}</code>`
+                + `<div class="mt">${p.seeded ? UI.badge('Shipped', 'info') : UI.badge('Custom', 'teal')}`
+                + `${p.active ? '' : ' ' + UI.badge('Retired', 'warn')}</div>`,
+            },
+            {
+              label: 'Package', render: (p) => {
+                const strap = extractStrapline(p.ref_text);
+                return `<b>${UI.esc(p.name)}</b>`
+                  + (strap ? `<div class="muted small">${UI.esc(strap)}</div>` : '');
+              },
+            },
+            {
+              label: 'Included tests', render: (p) => `<div class="small">
+                <b>${UI.num((p.members || []).length)} test(s):</b>
+                ${(p.members || []).map((m) => `${UI.esc(m.name || m.code)}${showPrices && m.price ? ` <span class="muted">(${UI.money(m.price)})</span>` : ''}`).join(' · ')}
+              </div>`,
+            },
+            ...(showPrices ? [
+              { label: 'Tests total', num: true, render: (p) => UI.money(p.apart) },
+              {
+                label: 'Package price', num: true, render: (p) => (mayEdit
+                  ? `<input class="rate-input" type="number" min="1" step="1"
+                       value="${p.price != null ? p.price : ''}"
+                       data-kind="test" data-id="${p.id}" data-was="${p.price}">`
+                  : UI.money(p.price)),
+              },
+              {
+                label: 'Saving', render: (p) => {
+                  const pct = p.apart ? Math.round((p.saving / p.apart) * 100) : 0;
+                  return p.saving >= 0
+                    ? UI.badge(`Save ${UI.money(p.saving)} (${pct}% off)`, 'ok')
+                    : UI.badge(`+${UI.money(-p.saving)} above parts`, 'danger');
+                },
+              },
+            ] : []),
+            {
+              label: 'Offered', render: (p) => (mayEdit
+                ? `<input type="checkbox" class="offer-input" data-kind="test" data-id="${p.id}"${p.active ? ' checked' : ''}>`
+                : (p.active ? UI.badge('Yes', 'ok') : UI.badge('No', 'warn'))),
+            },
+            ...(mayEdit ? [{
+              label: '', render: (p) => `<div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">
+                ${!p.seeded ? `<button type="button" class="btn ghost sm" data-pkg-edit="${UI.esc(p.code)}">Edit</button>` : ''}
+                <button type="button" class="btn ghost sm" data-pkg-dup="${UI.esc(p.code)}">Duplicate</button>
+                ${!p.seeded ? (p.active
+                  ? `<button type="button" class="btn ghost sm" data-pkg-retire="${UI.esc(p.code)}">Retire</button>`
+                  : `<button type="button" class="btn ghost sm" data-pkg-restore="${p.id}">Restore</button>`) : ''}
+              </div>`,
+            }] : []),
+          ], shown, { emptyText: 'No health packages match your search.' })}
+        </div>
+      </div>`;
+
+    const createBtn = host.querySelector('#rt-pkg-create');
+    if (createBtn) createBtn.addEventListener('click', () => openPackage(null, reloadPkgs));
+
+    if (mayEdit) {
+      host.querySelectorAll('.rate-input').forEach((inp) => inp.addEventListener('change', async () => {
+        const was = inp.dataset.was === '' ? null : Number(inp.dataset.was);
+        const now = Number(inp.value);
+        if (inp.value === '' || Number.isNaN(now) || now <= 0) { inp.value = was != null ? was : ''; return; }
+        if (now === was) return;
+        try {
+          const saved = await API.patch(`/api/masters/lab-tests/${inp.dataset.id}`, { price: now });
+          UI.ok(`${saved.name} — ${UI.money(saved.price)}.`);
+          await reloadPkgs();
+        } catch (err) {
+          UI.err(err.message);
+          inp.value = was != null ? was : '';
+        }
+      }));
+      host.querySelectorAll('.offer-input').forEach((box) => box.addEventListener('change', async () => {
+        try {
+          const saved = await API.patch(`/api/masters/lab-tests/${box.dataset.id}`, { active: box.checked });
+          UI.ok(`${saved.name} — ${saved.active ? 'offered' : 'no longer offered'}.`);
+          await reloadPkgs();
+        } catch (err) {
+          UI.err(err.message);
+          box.checked = !box.checked;
+        }
+      }));
+      host.querySelectorAll('[data-pkg-edit]').forEach((b) => b.addEventListener('click', () => {
+        const pkg = all.find((p) => p.code === b.dataset.pkgEdit);
+        if (pkg) openPackage(pkg, reloadPkgs);
+      }));
+      host.querySelectorAll('[data-pkg-dup]').forEach((b) => b.addEventListener('click', () => {
+        const pkg = all.find((p) => p.code === b.dataset.pkgDup);
+        if (pkg) openPackage(null, reloadPkgs, pkg);
+      }));
+      host.querySelectorAll('[data-pkg-retire]').forEach((b) => b.addEventListener('click', async () => {
+        const pkg = all.find((p) => p.code === b.dataset.pkgRetire);
+        if (!pkg) return;
+        const ok = await UI.confirm(`Retire "${pkg.name}"? It will be hidden from the charge board without deleting past bills.`, {
+          title: 'Retire health package', danger: true,
+        });
+        if (!ok) return;
+        await API.del(`/api/masters/packages/${pkg.code}`);
+        UI.ok(`${pkg.name} retired.`);
+        await reloadPkgs();
+      }));
+      host.querySelectorAll('[data-pkg-restore]').forEach((b) => b.addEventListener('click', async () => {
+        const saved = await API.patch(`/api/masters/lab-tests/${b.dataset.pkgRestore}`, { active: true });
+        UI.ok(`${saved.name} restored.`);
+        await reloadPkgs();
+      }));
+    }
+  }
 
   /**
    * Building a health package.
@@ -345,64 +539,78 @@
    * package a patient can beat by asking for the tests separately is worth
    * knowing about before it goes on a poster.
    */
-  async function openPackage(existing, onDone) {
+  async function openPackage(existing, onDone, template = null) {
     const choices = await API.get('/api/masters/packages/choices');
     const byGroup = {};
     for (const c of choices) (byGroup[c.bill_group] = byGroup[c.bill_group] || []).push(c);
-    const chosen = new Set((existing && existing.members ? existing.members : []).map((m) => m.code));
+    const seed = existing || template;
+    const chosen = new Set((seed && seed.members ? seed.members : []).map((m) => m.code));
+    const initialStrapline = seed ? extractStrapline(seed.ref_text) : '';
+    const initialName = existing ? existing.name : (template ? `${template.name} (Copy)` : '');
 
     UI.modal({
-      title: existing ? `Edit — ${existing.name}` : 'Build a health package',
+      title: existing ? `Edit package — ${existing.name}` : (template ? `Duplicate package — ${template.name}` : 'Create health package'),
       size: 'wide',
       body: `<form id="pk-form">
         <div class="grid c2">
           ${UI.field({
-        name: 'name', label: 'What it is called', required: true,
-        value: existing ? existing.name : '',
-        placeholder: 'e.g. Basic Health Check Up'
+        name: 'name', label: 'Package name', required: true,
+        value: initialName,
+        placeholder: 'e.g. Basic Health Check-Up Package — Opening Offer'
       })}
           ${UI.field({
-        name: 'strapline', label: 'One line for the poster', value: '',
-        placeholder: 'e.g. The three numbers worth knowing'
+        name: 'strapline', label: 'Offer / poster details', value: initialStrapline,
+        placeholder: 'e.g. Opening Offer (29 Nov – 10 Dec 2026) · For Men & Women · Home collection available'
       })}
         </div>
-        <fieldset><legend>What it covers</legend>
-          <input type="search" id="pk-q" placeholder="Search the catalogue…" class="mb">
+        <fieldset><legend>Included tests</legend>
+          <input type="search" id="pk-q" placeholder="Search by test name, code (e.g. FBS, CBC, RFT, LFT, THYP) or group…" class="mb">
           <div id="pk-list" class="pk-list">
             ${Object.keys(byGroup).sort().map((grp) => `
               <div class="pk-group" data-group="${UI.esc(grp)}">
                 <h5>${UI.esc(grp)}</h5>
                 ${byGroup[grp].map((c) => `
-                  <label class="pk-item" data-name="${UI.esc(c.name.toLowerCase())}">
-                    <input type="checkbox" value="${UI.esc(c.code)}" data-price="${c.price}"
+                  <label class="pk-item" data-name="${UI.esc(`${c.name} ${c.code} ${c.bill_group}`.toLowerCase())}">
+                    <input type="checkbox" value="${UI.esc(c.code)}" data-price="${c.price}" data-label="${UI.esc(c.name)}"
                       ${chosen.has(c.code) ? 'checked' : ''}>
-                    <span>${UI.esc(c.name)}</span>
+                    <span>${UI.esc(c.name)} <code class="muted small">${UI.esc(c.code)}</code></span>
                     <b>${UI.money(c.price)}</b>
                   </label>`).join('')}
               </div>`).join('')}
           </div>
+          <div id="pk-picked" class="mt"></div>
         </fieldset>
         <div class="pk-sum" id="pk-sum"></div>
         ${UI.field({
         name: 'price', label: 'Package price (₹)', type: 'number', min: 1,
-        step: '1', required: true, value: existing ? existing.price : ''
+        step: '1', required: true, value: seed ? seed.price : ''
       })}
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button>
                <button class="btn ghost" data-act="suggest">Use three quarters</button>
-               <button class="btn" data-act="save">${existing ? 'Save' : 'Create it'}</button>`,
+               <button class="btn" data-act="save">${existing ? 'Save package' : 'Create package'}</button>`,
       onMount: (modal) => {
         const priceBox = modal.querySelector('[name="price"]');
         const sum = modal.querySelector('#pk-sum');
+        const picked = modal.querySelector('#pk-picked');
         const boxes = () => [...modal.querySelectorAll('#pk-list input:checked')];
         const total = () => boxes().reduce((t, b) => t + Number(b.dataset.price || 0), 0);
 
         const refresh = () => {
+          const selected = boxes();
           const apart = total();
-          const n = boxes().length;
+          const n = selected.length;
           const price = Number(priceBox.value) || 0;
           const suggested = Math.round(apart * 0.75);
           const over = price > 0 && price > apart;
+          picked.innerHTML = n
+            ? selected.map((b) => `<span class="pill">${UI.esc(b.dataset.label || b.value)}
+                <button type="button" class="link-btn" data-pk-drop="${UI.esc(b.value)}">×</button></span>`).join(' ')
+            : '<span class="muted small">Select the tests included in this package above.</span>';
+          picked.querySelectorAll('[data-pk-drop]').forEach((btn) => btn.addEventListener('click', () => {
+            const box = modal.querySelector(`#pk-list input[value="${CSS.escape(btn.dataset.pkDrop)}"]`);
+            if (box) { box.checked = false; refresh(); }
+          }));
           sum.innerHTML = !n
             ? '<span class="muted">Nothing chosen yet.</span>'
             : `<b>${UI.num(n)} test(s)</b> — ${UI.money(apart)} bought one at a time.
@@ -410,7 +618,7 @@
                ${price ? `At ${UI.money(price)} the patient
                  ${over ? `<span style="color:var(--danger)">pays ${UI.money(price - apart)}
                    <b>more</b> than buying them separately</span>`
-                : `saves ${UI.money(apart - price)} (${Math.round((1 - price / apart) * 100)}% off)`}.` : ''}`;
+                : `saves ${UI.money(apart - price)} (${apart ? Math.round((1 - price / apart) * 100) : 0}% off)`}.` : ''}`;
         };
         modal.querySelector('#pk-list').addEventListener('change', refresh);
         priceBox.addEventListener('input', refresh);
@@ -438,11 +646,19 @@
         }
         if (act !== 'save') return;
         const v = UI.formValues(modal.querySelector('#pk-form'));
+        if (!String(v.name || '').trim()) { UI.err('Enter a package name.'); return 'keep'; }
+        if (!members.length) { UI.err('Choose at least one test for the package.'); return 'keep'; }
+        if (!(Number(v.price) > 0)) { UI.err('Enter a package price above ₹0.'); return 'keep'; }
         const body = { name: v.name, strapline: v.strapline, price: v.price, members };
-        if (existing) await API.patch(`/api/masters/packages/${existing.code}`, body);
-        else await API.post('/api/masters/packages', body);
-        UI.ok(existing ? 'Package saved.' : 'Package created.');
-        if (onDone) onDone();
+        try {
+          if (existing) await API.patch(`/api/masters/packages/${existing.code}`, body);
+          else await API.post('/api/masters/packages', body);
+          UI.ok(existing ? 'Package saved.' : 'Package created.');
+          if (onDone) await onDone();
+        } catch (err) {
+          UI.err(err.message);
+          return 'keep';
+        }
       },
     });
   }

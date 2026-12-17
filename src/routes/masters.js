@@ -1044,6 +1044,7 @@ const SEEDED_PACKAGES = new Set(
 );
 
 router.get('/packages', wrap((req, res) => {
+  const showPrices = seesPrices(req.user);
   const rows = db.prepare(
     `SELECT t.id, t.code, t.name, t.price, t.active, t.ref_text
        FROM lab_tests t WHERE t.bill_group = 'Health packages' ORDER BY t.price`).all();
@@ -1057,32 +1058,35 @@ router.get('/packages', wrap((req, res) => {
     const apart = Math.round(mine.reduce((t, m) => t + (m.price || 0), 0) * 100) / 100;
     return {
       ...p,
+      price: showPrices ? p.price : null,
       seeded: SEEDED_PACKAGES.has(p.code),
-      members: mine.map((m) => ({ code: m.test_code, name: m.name, price: m.price })),
+      members: mine.map((m) => ({ code: m.test_code, name: m.name, price: showPrices ? m.price : null })),
       /*
        * What the tests come to bought one at a time, beside what the package
        * sells for. A package priced above its own contents is one a patient
        * can beat by asking for the tests separately, and the clinic should
        * be able to see that without adding it up by hand.
        */
-      apart,
-      saving: Math.round((apart - p.price) * 100) / 100,
+      apart: showPrices ? apart : null,
+      saving: showPrices ? Math.round((apart - p.price) * 100) / 100 : null,
     };
   }));
 }));
 
 /** The tests a package can be built from: anything the clinic actually offers. */
 router.get('/packages/choices', wrap((req, res) => {
-  res.json(db.prepare(
+  const showPrices = seesPrices(req.user);
+  const rows = db.prepare(
     `SELECT code, name, price, bill_group FROM lab_tests
       WHERE active = 1 AND bill_group != 'Health packages' AND price > 0
-      ORDER BY bill_group, sort_order, name`).all());
+      ORDER BY bill_group, sort_order, name`).all();
+  res.json(showPrices ? rows : rows.map((r) => ({ ...r, price: null })));
 }));
 
-function writePackage(code, body, res) {
+function writePackage(code, body, res, userId = null) {
   const name = str(body.name);
   if (!name) throw badRequest('A package needs a name.');
-  const members = Array.isArray(body.members) ? body.members.map((m) => str(m)).filter(Boolean) : [];
+  const members = Array.isArray(body.members) ? [...new Set(body.members.map((m) => str(m)).filter(Boolean))] : [];
   if (!members.length) throw badRequest('A package with no tests in it is not a package.');
 
   const found = members.map((m) => db.prepare(
@@ -1095,15 +1099,26 @@ function writePackage(code, body, res) {
   const price = num(body.price, 0);
   if (price <= 0) throw badRequest('A package needs a price.');
   const strapline = str(body.strapline) || 'Booked as one package';
+  const refText = `${strapline}. Covers: ${found.map((f) => f.name).join(', ')}. Reported as one package.`;
 
   db.transaction(() => {
-    db.prepare(
-      `INSERT INTO lab_tests (code, name, category, bill_group, sample_type, price, tat_hours, ref_text, active)
-       VALUES (?, ?, 'lab', 'Health packages', 'As per the tests covered', ?, 12, ?, 1)
-       ON CONFLICT (code) DO UPDATE SET
-         name = excluded.name, price = excluded.price, ref_text = excluded.ref_text`
-    ).run(code, name, price,
-      `${strapline}. Covers: ${found.map((f) => f.name).join(', ')}. Reported as one package.`);
+    const existing = db.prepare('SELECT id FROM lab_tests WHERE code = ?').get(code);
+    if (existing) {
+      db.prepare(
+        `UPDATE lab_tests
+            SET name = ?, price = ?, ref_text = ?, result_kind = 'descriptive',
+                discipline = 'Clinical Biochemistry', active = 1,
+                rate_set_at = datetime('now'), rate_set_by = ?
+          WHERE id = ?`
+      ).run(name, price, refText, userId || null, existing.id);
+    } else {
+      db.prepare(
+        `INSERT INTO lab_tests (code, name, category, bill_group, sample_type, price, tat_hours, ref_text,
+                                result_kind, discipline, active, rate_set_at, rate_set_by)
+         VALUES (?, ?, 'lab', 'Health packages', 'As per the tests covered', ?, 12, ?,
+                 'descriptive', 'Clinical Biochemistry', 1, datetime('now'), ?)`
+      ).run(code, name, price, refText, userId || null);
+    }
 
     db.prepare('DELETE FROM lab_package_items WHERE package_code = ?').run(code);
     const add = db.prepare(
@@ -1129,7 +1144,7 @@ router.post('/packages', adminOnly, wrap((req, res) => {
     n += 1;
   }
   audit.log(req, 'package_add', 'package', null, { code, name: str(req.body.name) });
-  writePackage(code, req.body, res);
+  writePackage(code, req.body, res, req.user.id);
 }));
 
 router.patch('/packages/:code', adminOnly, wrap((req, res) => {
@@ -1148,7 +1163,7 @@ router.patch('/packages/:code', adminOnly, wrap((req, res) => {
       + 'Its price can be changed on the rate card, or build your own package beside it.');
   }
   audit.log(req, 'package_edit', 'package', existing.id, { code });
-  writePackage(code, { ...req.body, name: str(req.body.name) || existing.name }, res);
+  writePackage(code, { ...req.body, name: str(req.body.name) || existing.name }, res, req.user.id);
 }));
 
 router.delete('/packages/:code', adminOnly, wrap((req, res) => {
