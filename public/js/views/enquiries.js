@@ -2,6 +2,16 @@
 (function () {
   'use strict';
 
+  const SOURCE_LABELS = {
+    whatsapp: 'WhatsApp',
+    walk_in: 'Walk-in',
+    phone: 'Phone',
+    web: 'Website',
+    referral: 'Referral',
+    camp: 'Health Camp',
+  };
+  const sourceLabel = (s) => SOURCE_LABELS[s] || UI.titleise(s);
+
   APP.register('enquiries', {
     title: 'Enquiries',
     subtitle: 'Walk-in, phone, WhatsApp and web enquiries',
@@ -52,7 +62,7 @@
           <select id="f-source" class="dt-filter" title="Filter by Source" aria-label="Filter by Source">
             <option value="">All sources</option>
             ${['whatsapp', 'walk_in', 'phone', 'web', 'referral', 'camp'].map((s) =>
-              `<option value="${s}"${sourceVal === s ? ' selected' : ''}>${UI.titleise(s)}</option>`).join('')}
+              `<option value="${s}"${sourceVal === s ? ' selected' : ''}>${UI.esc(sourceLabel(s))}</option>`).join('')}
           </select>
         </div>`;
 
@@ -68,7 +78,7 @@
         }));
         host.innerHTML = UI.table([
           { label: 'Ref', render: (e) => `<code>${UI.esc(e.ref_no)}</code>` },
-          { label: 'Source', filterable: false, render: (e) => UI.badge(UI.titleise(e.source), e.source === 'whatsapp' ? 'wa' : 'info') },
+          { label: 'Source', filterable: false, render: (e) => UI.badge(sourceLabel(e.source), e.source === 'whatsapp' ? 'wa' : 'info') },
           { label: 'Name', render: (e) => `<b>${UI.esc(e.name)}</b>` +
             (e.uhid ? `<div class="muted small">${UI.esc(e.uhid)}</div>` : '') },
           { label: 'Patient', render: (e) => e.patient_stage === 'enquiry'
@@ -121,7 +131,7 @@
           ${UI.field({ name: 'source', label: 'Source', required: true,
             options: [{ value: 'walk_in', label: 'Walk-in' }, { value: 'phone', label: 'Phone' },
                       { value: 'whatsapp', label: 'WhatsApp' }, { value: 'web', label: 'Website' },
-                      { value: 'referral', label: 'Referral' }, { value: 'camp', label: 'Health camp' }] })}
+                      { value: 'referral', label: 'Referral' }, { value: 'camp', label: 'Health Camp' }] })}
           ${UI.field({ name: 'name', label: 'Caller / patient name', required: true })}
         </div>
         <div class="grid c2">
@@ -188,7 +198,7 @@
       title: `${e.ref_no} — ${e.name}`,
       body: `
         <dl class="kv mb">
-          <dt>Source</dt><dd>${UI.badge(UI.titleise(e.source), e.source === 'whatsapp' ? 'wa' : 'info')}</dd>
+          <dt>Source</dt><dd>${UI.badge(sourceLabel(e.source), e.source === 'whatsapp' ? 'wa' : 'info')}</dd>
           <dt>Phone</dt><dd>${UI.esc(e.phone || '—')}</dd>
           <dt>Service</dt><dd>${UI.esc(e.subject || '—')}</dd>
           <dt>Notes</dt><dd>${UI.esc(e.notes || '—')}</dd>

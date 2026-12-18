@@ -355,7 +355,8 @@ WHATSAPP_WABA_ID=123456789012345</pre>
           <div>
             <p><b>Book an appointment</b> — department → doctor → day → time → reason → confirm.
                A confirmed appointment, a token number and an enquiry record are all created.</p>
-            <p><b>My appointments</b> — lists upcoming bookings with reference numbers.</p>
+            <p><b>Book for Camp</b> — collects name, mobile number, service (General Medicine / Gynecology) and optional notes, then saves a Health Camp enquiry.</p>
+            <p><b>My appointments</b> — lists upcoming bookings with reference numbers (option 6).</p>
             <p><b>Cancel</b> — <code>CANCEL APT2509001</code> from any point in the conversation.</p>
             <p><b>Confirm</b> — <code>CONFIRM APT2509001</code>, usually in reply to the reminder.</p>
           </div>
