@@ -24,6 +24,19 @@ const branches = require('./branches');
 
 const MENU = [
   { key: '1', label: 'Book an appointment', taLabel: 'மருத்துவ முன்பதிவு' },
+  { key: '2', label: 'My appointments', taLabel: 'என் பதிவுகள்' },
+  { key: '3', label: 'Reschedule or cancel', taLabel: 'மாற்றம் / ரத்து' },
+  { key: '4', label: 'Diagnostic report status', taLabel: 'பரிசோதனை முடிவுகள்' },
+  { key: '5', label: 'Medicine refill', taLabel: 'மருந்து மறுஆர்டர்' },
+  { key: '6', label: 'Feedback or complaint', taLabel: 'கருத்து / புகார்' },
+  { key: '7', label: 'Timings, location & services', taLabel: 'நேரம், முகவரி & சேவைகள்' },
+  { key: '8', label: 'Talk to our team', taLabel: 'குழுவிடம் பேச' },
+  { key: '9', label: 'Book Homecare (home visit)', taLabel: 'ஹோம்கேர் முன்பதிவு (வீட்டு வருகை)' },
+  { key: '0', label: 'Change language (English / தமிழ்)', taLabel: 'மொழி மாற்றம் (English / தமிழ்)' },
+];
+
+const CAMP_MENU = [
+  { key: '1', label: 'Book an appointment', taLabel: 'மருத்துவ முன்பதிவு' },
   { key: '2', label: 'Book for Camp', taLabel: 'முகாம் முன்பதிவு (Book for Camp)' },
   { key: '3', label: 'Reschedule or cancel', taLabel: 'மாற்றம் / ரத்து' },
   { key: '4', label: 'Diagnostic report status', taLabel: 'பரிசோதனை முடிவுகள்' },
@@ -35,6 +48,20 @@ const MENU = [
   { key: '10', label: 'Feedback or complaint', taLabel: 'கருத்து / புகார்' },
   { key: '0', label: 'Change language (English / தமிழ்)', taLabel: 'மொழி மாற்றம் (English / தமிழ்)' },
 ];
+
+function isCampBookingEnabled() {
+  try {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'whatsapp.campBookingEnabled'").get();
+    if (row && row.value !== null && String(row.value).trim() !== '') {
+      return ['true', '1', 'yes', 'on'].includes(String(row.value).trim().toLowerCase());
+    }
+  } catch (_) {}
+  return Boolean(config.whatsapp.campBookingEnabled);
+}
+
+function activeMenu() {
+  return isCampBookingEnabled() ? CAMP_MENU : MENU;
+}
 
 const tr = (lang, en, ta) => (lang === 'ta' ? ta : en);
 
@@ -206,7 +233,7 @@ function menuText(patient, lang = 'en') {
   return `*${config.clinic.name}*\n_${tr(lang, 'Care • Compassion • Commitment', 'அக்கறை • இரக்கம் • அர்ப்பணிப்பு')}_\n\n` +
     `${partOfDay}${who}! 😊 ` +
     tr(lang, 'Hope you are doing well.\nHow can we help you today?\n\n', 'இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\n\n') +
-    MENU.map((m) => `*${m.key}*. ${lang === 'ta' ? m.taLabel : m.label}`).join('\n') +
+    activeMenu().map((m) => `*${m.key}*. ${lang === 'ta' ? m.taLabel : m.label}`).join('\n') +
     tr(
       lang,
       `\n\nPlease reply with a number. Type *MENU* any time to come back here.`,
@@ -216,14 +243,22 @@ function menuText(patient, lang = 'en') {
 
 function menuPayload(patient, lang = 'en') {
   const text = menuText(patient, lang);
+  const campEnabled = isCampBookingEnabled();
   const hour = scheduling.getClinicNow().getHours();
   const partOfDay = lang === 'ta'
     ? (hour < 12 ? 'காலை வணக்கம்' : hour < 17 ? 'மதிய வணக்கம்' : 'மாலை வணக்கம்')
     : (hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening');
   const who = patient ? ` ${patient.first_name}` : '';
-  const bodyText = lang === 'ta'
-    ? `${partOfDay}${who}! 😊 இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\nகீழே உள்ளதைத் தேர்வுசெய்யவும், அல்லது பதில் அனுப்பவும்:\n*6* · என் பதிவுகள்\n*7* · நேரம் & விவரம்\n*0* · 🌐 மொழி மாற்றம் (English)`
-    : `${partOfDay}${who}! 😊 How can we help you today?\nTap an option below, or reply:\n*6* · My Appointments\n*7* · Timings & Info\n*0* · 🌐 Change Language (தமிழ்)`;
+  const bodyText = campEnabled
+    ? (lang === 'ta'
+        ? `${partOfDay}${who}! 😊 இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\nகீழே உள்ளதைத் தேர்வுசெய்யவும், அல்லது பதில் அனுப்பவும்:\n*6* · என் பதிவுகள்\n*7* · நேரம் & விவரம்\n*0* · 🌐 மொழி மாற்றம் (English)`
+        : `${partOfDay}${who}! 😊 How can we help you today?\nTap an option below, or reply:\n*6* · My Appointments\n*7* · Timings & Info\n*0* · 🌐 Change Language (தமிழ்)`)
+    : (lang === 'ta'
+        ? `${partOfDay}${who}! 😊 இன்று நாங்கள் உங்களுக்கு எவ்வாறு உதவலாம்?\nகீழே உள்ளதைத் தேர்வுசெய்யவும், அல்லது பதில் அனுப்பவும்:\n*7* · நேரம் & விவரம்\n*0* · 🌐 மொழி மாற்றம் (English)`
+        : `${partOfDay}${who}! 😊 How can we help you today?\nTap an option below, or reply:\n*7* · Timings & Info\n*0* · 🌐 Change Language (தமிழ்)`);
+  const thirdButton = campEnabled
+    ? { type: 'reply', reply: { id: 'cmd_camp', title: tr(lang, '⛺ Book for Camp', '⛺ முகாம் பதிவு') } }
+    : { type: 'reply', reply: { id: 'cmd_my_appts', title: tr(lang, '📅 My Appointments', '📅 என் பதிவுகள்') } };
   const interactive = {
     type: 'button',
     header: { type: 'text', text: `🏥 ${config.clinic.name}` },
@@ -233,7 +268,7 @@ function menuPayload(patient, lang = 'en') {
       buttons: [
         { type: 'reply', reply: { id: 'cmd_book', title: tr(lang, '🏥 Book Appointment', '🏥 முன்பதிவு') } },
         { type: 'reply', reply: { id: 'cmd_homecare', title: tr(lang, '🏡 Book Homecare', '🏡 ஹோம்கேர் பதிவு') } },
-        { type: 'reply', reply: { id: 'cmd_camp', title: tr(lang, '⛺ Book for Camp', '⛺ முகாம் பதிவு') } },
+        thirdButton,
       ],
     },
   };
@@ -1140,8 +1175,9 @@ function cancelAppointment(waNumber, apptNo, lang = 'en') {
   ).get(apptNo, waNumber, `%${last10}`, waNumber, waNumber, `%${last10}`, `%${last10}`);
 
   if (!appt) {
-    return tr(lang, `We could not find appointment *${apptNo}* on this number.\nReply *6* to see your appointments.`,
-      `உங்கள் எண்ணில் *${apptNo}* என்ற முன்பதிவு கிடைக்கவில்லை.\nஉங்கள் பதிவுகளைப் பார்க்க *6* அனுப்பவும்.`);
+    const myApptsKey = isCampBookingEnabled() ? '6' : '2';
+    return tr(lang, `We could not find appointment *${apptNo}* on this number.\nReply *${myApptsKey}* to see your appointments.`,
+      `உங்கள் எண்ணில் *${apptNo}* என்ற முன்பதிவு கிடைக்கவில்லை.\nஉங்கள் பதிவுகளைப் பார்க்க *${myApptsKey}* அனுப்பவும்.`);
   }
   if (['completed', 'cancelled'].includes(appt.status)) {
     return tr(lang, `Appointment *${appt.appt_no}* is already ${appt.status}.`, `முன்பதிவு *${appt.appt_no}* ஏற்கனவே ${appt.status} நிலையில் உள்ளது.`);
@@ -1357,12 +1393,28 @@ function handleIncoming(waNumber, rawText, options = {}) {
     return respond(r.reply, r.state, r.context, { interactive: r.interactive });
   }
 
-  if (upper === 'CMD_CAMP' || cleanUpper === 'BOOK FOR CAMP' || cleanUpper === 'BOOK CAMP'
-      || cleanUpper === 'HEALTH CAMP' || text.includes('முகாம் பதிவு')
-      || (cleanUpper === 'CAMP' && session.state === 'idle')
-      || (cleanUpper === '2' && session.state === 'idle')) {
+  const campEnabled = isCampBookingEnabled();
+  if (campEnabled && (
+    upper === 'CMD_CAMP' || cleanUpper === 'BOOK FOR CAMP' || cleanUpper === 'BOOK CAMP'
+    || cleanUpper === 'HEALTH CAMP' || text.includes('முகாம் பதிவு')
+    || (cleanUpper === 'CAMP' && session.state === 'idle')
+    || (cleanUpper === '2' && session.state === 'idle')
+  )) {
     const r = startCampBooking(waNumber, lang);
     return respond(r.reply, r.state, r.context, { interactive: r.interactive });
+  }
+  if (!campEnabled && upper === 'CMD_CAMP') {
+    const m = menuPayload(patient, lang);
+    return respond(
+      tr(
+        lang,
+        `Health Camp booking is not active at the moment.\n\n${m.reply}`,
+        `தற்போது மருத்துவ முகாம் முன்பதிவு செயல்பாட்டில் இல்லை.\n\n${m.reply}`
+      ),
+      'idle',
+      {},
+      { interactive: m.interactive }
+    );
   }
 
   if (['FEEDBACK', 'COMPLAINT', 'CMD_FEEDBACK'].includes(cleanUpper)) {
@@ -1583,8 +1635,14 @@ function handleIncoming(waNumber, rawText, options = {}) {
           return respond(r.reply, r.state, r.context, { interactive: r.interactive });
         }
         case '2': {
-          const r = startCampBooking(waNumber, lang);
-          return respond(r.reply, r.state, r.context, { interactive: r.interactive });
+          if (campEnabled) {
+            const r = startCampBooking(waNumber, lang);
+            return respond(r.reply, r.state, r.context, { interactive: r.interactive });
+          }
+          const r = myAppointments(waNumber, patient, lang);
+          return typeof r === 'string'
+            ? respond(r)
+            : respond(r.reply, 'idle', {}, { interactive: r.interactive });
         }
         case '3': {
           const r = myAppointments(waNumber, patient, lang);
@@ -1603,17 +1661,30 @@ function handleIncoming(waNumber, rawText, options = {}) {
             '💊 உங்களுக்குத் தேவையான மருந்துகளின் பெயர்கள் மற்றும் அளவை ஒரே செய்தியில் அனுப்பவும்.'),
             'refill_text', {});
         case '6': {
-          const r = myAppointments(waNumber, patient, lang);
-          return typeof r === 'string'
-            ? respond(r)
-            : respond(r.reply, 'idle', {}, { interactive: r.interactive });
-        }
-        case '10':
+          if (campEnabled) {
+            const r = myAppointments(waNumber, patient, lang);
+            return typeof r === 'string'
+              ? respond(r)
+              : respond(r.reply, 'idle', {}, { interactive: r.interactive });
+          }
           return respond(tr(
             lang,
             `🗣️ *Feedback or complaint*\n\nWhich is it?\n\n*1*. Compliment or feedback\n*2*. Complaint about a service\n*3*. Suggestion`,
             `🗣️ *கருத்து அல்லது புகார்*\n\nஎதை அனுப்ப விரும்புகிறீர்கள்?\n\n*1*. பாராட்டு / கருத்து\n*2*. சேவை குறித்த புகார்\n*3*. ஆலோசனை`
           ), 'feedback_kind', {});
+        }
+        case '10': {
+          if (campEnabled) {
+            return respond(tr(
+              lang,
+              `🗣️ *Feedback or complaint*\n\nWhich is it?\n\n*1*. Compliment or feedback\n*2*. Complaint about a service\n*3*. Suggestion`,
+              `🗣️ *கருத்து அல்லது புகார்*\n\nஎதை அனுப்ப விரும்புகிறீர்கள்?\n\n*1*. பாராட்டு / கருத்து\n*2*. சேவை குறித்த புகார்\n*3*. ஆலோசனை`
+            ), 'feedback_kind', {});
+          }
+          const m = menuPayload(patient, lang);
+          return respond(`${tr(lang, 'Sorry, I did not follow that.', 'மன்னிக்கவும், உங்கள் செய்தி புரியவில்லை.')}\n\n${m.reply}`,
+            'idle', {}, { interactive: m.interactive });
+        }
         case '7': return respond(clinicInfo(lang));
         case '8': {
           const ref = logEnquiry({ waNumber, patient, subject: 'Asked to speak to the team',
@@ -2720,8 +2791,8 @@ function commitHomecareBooking(waNumber, ctx, lang = 'en') {
 }
 
 module.exports = {
-  handleIncoming, getSession, setState, findPatient, findPatients, menuText, MENU,
-  closeIdleConversations, releaseToBot,
+  handleIncoming, getSession, setState, findPatient, findPatients, menuText, MENU, CAMP_MENU,
+  isCampBookingEnabled, closeIdleConversations, releaseToBot,
 };
 
 // ------------------------------------------------------------- camp booking

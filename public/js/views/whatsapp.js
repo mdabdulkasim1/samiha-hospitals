@@ -10,6 +10,9 @@
 
     async render(el) {
       const provider = APP.whatsappProvider;
+      const isAdmin = APP.can(['admin']);
+      const waSettings = await API.get('/api/whatsapp/settings').catch(() => ({ campBookingEnabled: false }));
+      let campEnabled = Boolean(waSettings && waSettings.campBookingEnabled);
 
       el.innerHTML = `
         ${provider === 'mock' ? `<div class="alert info">
@@ -18,6 +21,23 @@
           phone-number ID in <code>.env</code> to go live.</div>`
           : '<div class="alert ok"><b>Live.</b> Connected to the Meta WhatsApp Cloud API.</div>'}
 
+        <div class="card mb" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <div>
+            <b>Health Camp Booking (WhatsApp)</b>
+            <span class="muted small" style="margin-left:8px" id="wa-camp-desc">
+              ${campEnabled
+                ? 'Enabled — main menu shows <b>Book for Camp</b> button and moves <b>My Appointments</b> to option <b>6</b>.'
+                : 'Disabled — using the standard main menu with <b>My Appointments</b> button.'}
+            </span>
+          </div>
+          ${isAdmin
+            ? `<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600">
+                 <input type="checkbox" id="wa-camp-toggle"${campEnabled ? ' checked' : ''}>
+                 <span id="wa-camp-state">${campEnabled ? 'Enabled' : 'Disabled'}</span>
+               </label>`
+            : UI.badge(campEnabled ? 'Enabled' : 'Disabled', campEnabled ? 'ok' : '')}
+        </div>
+
         <div class="tabs" id="wa-tabs">
           <button class="active" data-tab="chat">Conversations</button>
           <button data-tab="sessions">Live bookings in progress</button>
@@ -25,6 +45,28 @@
           <button data-tab="guide">Setup guide</button>
         </div>
         <div id="wa-body"></div>`;
+
+      const toggle = el.querySelector('#wa-camp-toggle');
+      if (toggle) {
+        toggle.addEventListener('change', async () => {
+          toggle.disabled = true;
+          try {
+            const res = await API.patch('/api/whatsapp/settings', { campBookingEnabled: toggle.checked });
+            campEnabled = Boolean(res.campBookingEnabled);
+            toggle.checked = campEnabled;
+            el.querySelector('#wa-camp-state').textContent = campEnabled ? 'Enabled' : 'Disabled';
+            el.querySelector('#wa-camp-desc').innerHTML = campEnabled
+              ? 'Enabled — main menu shows <b>Book for Camp</b> button and moves <b>My Appointments</b> to option <b>6</b>.'
+              : 'Disabled — using the standard main menu with <b>My Appointments</b> button.';
+            UI.ok(`WhatsApp Health Camp booking ${campEnabled ? 'enabled' : 'disabled'}.`);
+          } catch (err) {
+            toggle.checked = campEnabled;
+            UI.err(err.message);
+          } finally {
+            toggle.disabled = false;
+          }
+        });
+      }
 
       const body = el.querySelector('#wa-body');
       const tabs = { chat: chatTab, sessions: sessionsTab, outbox: outboxTab, guide: guideTab };

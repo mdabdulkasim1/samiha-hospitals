@@ -133,6 +133,7 @@ module.exports = {
     appId: env.WHATSAPP_APP_ID || '',
     apiVersion: env.WHATSAPP_API_VERSION || 'v21.0',
     sessionTtlMinutes: Number(env.WHATSAPP_SESSION_TTL_MINUTES || 30),
+    campBookingEnabled: String(env.WHATSAPP_CAMP_BOOKING_ENABLED || 'false').toLowerCase() === 'true',
     // The WhatsApp Business Account the number belongs to. Only needed to
     // read back which message templates Meta has approved.
     wabaId: env.WHATSAPP_WABA_ID || '',

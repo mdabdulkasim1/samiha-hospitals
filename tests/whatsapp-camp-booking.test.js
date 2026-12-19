@@ -1,7 +1,13 @@
 'use strict';
 /**
- * Tests for the updated WhatsApp main menu (My Appointments moved to option 6,
- * Book for Camp added in button slot 3) and the end-to-end Book for Camp flow.
+ * Tests for the WhatsApp Camp Booking feature flag (`whatsapp.campBookingEnabled`
+ * / `WHATSAPP_CAMP_BOOKING_ENABLED`):
+ * - When disabled (default): existing main menu & flow (`cmd_my_appts` button,
+ *   option 2 = My appointments, option 6 = Feedback/complaint).
+ * - When enabled: `6 · My Appointments` moves above `7 · Timings & Info`,
+ *   button 3 becomes `Book for Camp`, and the Book for Camp flow captures
+ *   name, mobile, service (General Medicine / Gynecology), optional notes,
+ *   saves into `enquiries` with `source = 'camp'`, and sends confirmation.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -17,19 +23,21 @@ process.env.WHATSAPP_PROVIDER = 'mock';
 
 require('../src/db/seed');
 const { db } = require('../src/db');
+const config = require('../src/config');
 const app = require('../src/server');
 const bot = require('../src/services/whatsappBot');
 
 let server;
 let base;
+let adminToken;
 let receptionToken;
 
-async function api(method, p, body) {
+async function api(method, p, body, token = receptionToken) {
   const res = await fetch(`${base}${p}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
-      ...(receptionToken ? { Authorization: `Bearer ${receptionToken}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -43,12 +51,19 @@ test.before(async () => {
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://127.0.0.1:${server.address().port}`;
-  const login = await api('POST', '/api/auth/login', {
+  const adminLogin = await api('POST', '/api/auth/login', {
+    username: 'admin@samiha.local',
+    password: 'samiha@123',
+  }, null);
+  assert.strictEqual(adminLogin.status, 200);
+  adminToken = adminLogin.body.token;
+
+  const recLogin = await api('POST', '/api/auth/login', {
     username: 'reception@samiha.local',
     password: 'samiha@123',
-  });
-  assert.strictEqual(login.status, 200);
-  receptionToken = login.body.token;
+  }, null);
+  assert.strictEqual(recLogin.status, 200);
+  receptionToken = recLogin.body.token;
 });
 
 test.after(() => {
@@ -56,7 +71,54 @@ test.after(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('Main menu places 6 · My Appointments above 7 · Timings & Info and replaces button 3 with Book for Camp', async () => {
+test('When camp booking setting is disabled (default), existing flow is preserved', async () => {
+  assert.strictEqual(bot.isCampBookingEnabled(), false);
+
+  const getSet = await api('GET', '/api/whatsapp/settings');
+  assert.strictEqual(getSet.status, 200);
+  assert.strictEqual(getSet.body.campBookingEnabled, false);
+
+  // Reception cannot toggle the setting; only admin can
+  const denied = await api('PATCH', '/api/whatsapp/settings', { campBookingEnabled: true }, receptionToken);
+  assert.strictEqual(denied.status, 403);
+
+  const waNumber = '919800112200';
+  bot.handleIncoming(waNumber, 'HI');
+  bot.handleIncoming(waNumber, 'English', { interactiveId: 'lang_en', interactiveTitle: 'English' });
+
+  await new Promise((r) => setTimeout(r, 80));
+  const out = db.prepare(
+    "SELECT * FROM whatsapp_messages WHERE wa_number = ? AND direction = 'out' ORDER BY id DESC LIMIT 1"
+  ).get(waNumber);
+  const payload = JSON.parse(out.payload);
+
+  assert.ok(!payload.body.text.includes('*6* · My Appointments'), '6 · My Appointments must not appear when disabled');
+  assert.ok(payload.body.text.includes('*7* · Timings & Info'));
+  assert.deepStrictEqual(
+    payload.action.buttons.map((b) => b.reply.id),
+    ['cmd_book', 'cmd_homecare', 'cmd_my_appts']
+  );
+
+  // Option 2 opens My Appointments, Option 6 opens Feedback
+  const opt2 = bot.handleIncoming(waNumber, '2');
+  assert.match(opt2, /upcoming appointments/i);
+
+  const opt6 = bot.handleIncoming(waNumber, '6');
+  assert.match(opt6, /Feedback or complaint/i);
+
+  // Reset idle and verify cmd_camp does not enter camp flow when disabled
+  bot.setState(waNumber, 'idle', {});
+  const oldCampBtn = bot.handleIncoming(waNumber, 'Book for Camp', { interactiveId: 'cmd_camp' });
+  assert.match(oldCampBtn, /not active/i);
+  assert.strictEqual(bot.getSession(waNumber).state, 'idle');
+});
+
+test('Admin can enable camp booking via settings API, switching main menu to Book for Camp flow', async () => {
+  const enableRes = await api('PATCH', '/api/whatsapp/settings', { campBookingEnabled: true }, adminToken);
+  assert.strictEqual(enableRes.status, 200);
+  assert.strictEqual(enableRes.body.campBookingEnabled, true);
+  assert.strictEqual(bot.isCampBookingEnabled(), true);
+
   const waNumber = '919800112201';
   bot.handleIncoming(waNumber, 'HI');
   const menuReply = bot.handleIncoming(waNumber, 'English', { interactiveId: 'lang_en', interactiveTitle: 'English' });
@@ -209,7 +271,7 @@ test('Book for Camp supports Gynecology and skipping optional notes, plus Use Th
   assert.strictEqual(saved.status, 'new');
 });
 
-test('Book for Camp works in Tamil mode too', async () => {
+test('Book for Camp works in Tamil mode and reverts immediately when disabled', async () => {
   const waNumber = '919800112204';
   bot.handleIncoming(waNumber, 'HI');
   const taMenu = bot.handleIncoming(waNumber, 'Tamil', { interactiveId: 'lang_ta', interactiveTitle: 'தமிழ்' });
@@ -234,4 +296,17 @@ test('Book for Camp works in Tamil mode too', async () => {
   const saved = db.prepare('SELECT * FROM enquiries WHERE ref_no = ?').get(refNo);
   assert.strictEqual(saved.source, 'camp');
   assert.strictEqual(saved.subject, 'General Medicine');
+
+  // Toggle back off via admin API and verify fallback to config.whatsapp.campBookingEnabled
+  const disableRes = await api('PATCH', '/api/whatsapp/settings', { campBookingEnabled: false }, adminToken);
+  assert.strictEqual(disableRes.status, 200);
+  assert.strictEqual(disableRes.body.campBookingEnabled, false);
+  assert.strictEqual(bot.isCampBookingEnabled(), false);
+
+  // Also test env/config fallback when DB setting is removed
+  db.prepare("DELETE FROM settings WHERE key = 'whatsapp.campBookingEnabled'").run();
+  config.whatsapp.campBookingEnabled = true;
+  assert.strictEqual(bot.isCampBookingEnabled(), true);
+  config.whatsapp.campBookingEnabled = false;
+  assert.strictEqual(bot.isCampBookingEnabled(), false);
 });

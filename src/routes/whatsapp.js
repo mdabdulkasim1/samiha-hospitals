@@ -236,4 +236,27 @@ router.get('/templates', requireRole('admin'), wrap(async (_req, res) => {
   });
 }));
 
+// ------------------------------------------------------------------ settings
+router.get('/settings', requireAuth, wrap((_req, res) => {
+  res.json({
+    campBookingEnabled: bot.isCampBookingEnabled(),
+  });
+}));
+
+router.patch('/settings', requireRole('admin'), wrap((req, res) => {
+  const raw = req.body?.campBookingEnabled;
+  if (typeof raw !== 'boolean') {
+    throw badRequest('campBookingEnabled must be a boolean (true or false).');
+  }
+  db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)')
+    .run('whatsapp.campBookingEnabled', raw ? 'true' : 'false');
+  audit.log(req, 'update', 'settings', null, {
+    keys: ['whatsapp.campBookingEnabled'],
+    campBookingEnabled: raw,
+  });
+  res.json({
+    campBookingEnabled: bot.isCampBookingEnabled(),
+  });
+}));
+
 module.exports = router;
