@@ -1,7 +1,7 @@
 'use strict';
 const express = require('express');
 const { db } = require('../db');
-const { wrap, notFound, badRequest, conflict } = require('../lib/http');
+const { wrap, notFound, badRequest, conflict, requestBaseUrl } = require('../lib/http');
 const { requireRole, seesPrices } = require('../lib/auth');
 const { required, str, int, num } = require('../lib/validate');
 const { generate } = require('../lib/ids');
@@ -568,15 +568,6 @@ router.get('/orders/:id/pdf', viewRoles, wrap((req, res) => {
   res.setHeader('Content-Disposition', `inline; filename="${doc.filename}"`);
   res.end(doc.content);
 }));
-
-function requestBaseUrl(req) {
-  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');
-  const host = req.get('host');
-  if (host && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
-    return `${req.protocol}://${host}`;
-  }
-  return null;
-}
 
 /** Send the letterhead diagnostic report PDF to a WhatsApp number. */
 router.post('/orders/:id/whatsapp', shareRoles, wrap(async (req, res) => {

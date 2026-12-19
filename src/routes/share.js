@@ -61,7 +61,7 @@ router.get('/:token', (req, res) => {
     return billShare.expired(token)
       ? notice(res, 410, 'This link has expired',
         'For safety, a document we send stays available for a few months and then stops.')
-      : notice(res, 404, 'We could not find that document',
+      : notice(res, 404, 'We could not find that bill or report',
         'The link may have been copied incompletely.');
   }
   const content = Buffer.isBuffer(row.content) ? row.content : Buffer.from(row.content);

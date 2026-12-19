@@ -17,4 +17,14 @@ const conflict = (msg, details) => new ApiError(409, msg, details);
 /** Wrap an async route handler so rejections reach the error middleware. */
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-module.exports = { ApiError, badRequest, unauthorized, forbidden, notFound, conflict, wrap };
+/** Public base URL from APP_URL or non-localhost request host header. */
+function requestBaseUrl(req) {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, '');
+  const host = req && req.get ? req.get('host') : null;
+  if (host && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
+    return `${req.protocol}://${host}`;
+  }
+  return null;
+}
+
+module.exports = { ApiError, badRequest, unauthorized, forbidden, notFound, conflict, wrap, requestBaseUrl };

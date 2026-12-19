@@ -98,11 +98,12 @@
    * carry to them. Either way the bill exists and the link works, so what
    * the cashier can do right now comes first.
    */
-  function refusedNote(res, noun = 'bill') {
+  function refusedNote(res, noun = 'bill', defaultTpl = 'samiha_bill') {
     const errText = String(res.error || '');
     const missingTemplate = /132001|does not exist in the translation/i.test(errText);
+    const tplName = res.templateName || defaultTpl;
     const why = missingTemplate
-      ? 'The template <code>samiha_lab_report</code> has not been created or approved in Meta Business Manager yet (tried <code>en</code>, <code>en_US</code>, <code>en_GB</code>, <code>en_IN</code>). Create &amp; approve it under <b>Meta WhatsApp Manager → Message templates</b> with category <b>Utility</b> and a <b>Document</b> header, or copy/open the link below.'
+      ? `The template <code>${UI.esc(tplName)}</code> has not been created or approved in Meta Business Manager yet (tried <code>en</code>, <code>en_US</code>, <code>en_GB</code>, <code>en_IN</code>). Create &amp; approve it under <b>Meta WhatsApp Manager → Message templates</b> with category <b>Utility</b> and a <b>Document</b> header, or copy/open the link below.`
       : res.windowClosed
         ? (res.templateReady
           ? 'The patient has not written to the clinic in the last 24 hours, and the approved '
@@ -118,6 +119,13 @@
     </div>`;
   }
 
+  function openPdf(kind, id) {
+    const base = ENDPOINT[kind];
+    if (!base) return UI.err('That PDF cannot be opened.');
+    const w = window.open(`${base(id)}/pdf`, '_blank');
+    if (!w) UI.err('Allow pop-ups to open the PDF.');
+  }
+
   /**
    * Ask how the document should go out.
    *
@@ -131,6 +139,7 @@
     if (!base) return UI.err('That document cannot be sent.');
 
     const labels = DOC_LABEL[kind] || DOC_LABEL.invoice;
+    const defaultTpl = kind === 'lab_report' ? 'samiha_lab_report' : 'samiha_bill';
     const number = suggested ? String(suggested).replace(/\D/g, '') : '';
     const allowed = maySend(kind);
     let sending = false;
@@ -143,7 +152,7 @@
           ${patientName ? `For <b>${UI.esc(patientName)}</b>. ` : ''}${allowed
     ? (kind === 'lab_report'
       ? 'Print the PDF with clinic letterhead, or send it to a WhatsApp number — the patient keeps the report on their phone.'
-      : 'Print it, or send it to a WhatsApp number as a PDF — the patient keeps the bill and the clinic keeps the paper.')
+      : 'Print the PDF with clinic letterhead, or send it to a WhatsApp number — the patient keeps the bill and the clinic keeps the paper.')
     : `Print it. Sending a ${labels.noun} to a patient is not enabled for this role.`}
         </p>
         <div class="mt"${allowed ? '' : ' hidden'}>
@@ -157,10 +166,16 @@
           })}
         </div>
         <div id="bd-result"></div>`,
-      footer: `<button class="btn ghost" data-act="print">${UI.esc(labels.printLabel)}</button>
+      footer: `${kind === 'lab_report'
+        ? '<button class="btn ghost" data-act="pdf">Print PDF</button>'
+        : `${print ? `<button class="btn ghost" data-act="print">${UI.esc(labels.printLabel)}</button>` : ''}<button class="btn ghost" data-act="pdf">Print PDF</button>`}
                ${allowed ? '<button class="btn teal" data-act="send">Send on WhatsApp</button>' : ''}
                <button class="btn ghost" data-act="__close">Close</button>`,
       onAction: async (act, modal, btn) => {
+        if (act === 'pdf') {
+          openPdf(kind, id);
+          return 'keep';
+        }
         if (act === 'print') {
           // Claimed on the click, before anything is fetched.
           if (print) print(kind === 'lab_report' ? null : UI.openPrintWindow());
@@ -188,7 +203,7 @@
         result.innerHTML = `<div class="alert info mt">Sending the ${UI.esc(labels.noun)} to ${UI.esc(pretty(to))}…</div>`;
         try {
           const res = await API.post(`${base(id)}/whatsapp`, { to });
-          result.innerHTML = res.sent ? sentNote(res, labels.noun) : refusedNote(res, labels.noun);
+          result.innerHTML = res.sent ? sentNote(res, labels.noun) : refusedNote(res, labels.noun, defaultTpl);
           if (res.sent) UI.ok(`${labels.title} sent to ${pretty(res.to)}.`);
         } catch (err) {
           result.innerHTML = `<div class="alert danger mt">${UI.esc(err.message)}</div>`;
@@ -200,5 +215,5 @@
     });
   }
 
-  window.BillDelivery = { open, dial, pretty, supports: (kind) => Boolean(ENDPOINT[kind]) };
+  window.BillDelivery = { open, openPdf, dial, pretty, supports: (kind) => Boolean(ENDPOINT[kind]) };
 })();

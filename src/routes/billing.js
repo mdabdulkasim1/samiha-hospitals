@@ -1,7 +1,7 @@
 'use strict';
 const express = require('express');
 const { db } = require('../db');
-const { wrap, notFound, badRequest, conflict } = require('../lib/http');
+const { wrap, notFound, badRequest, conflict, requestBaseUrl } = require('../lib/http');
 const { requireRole } = require('../lib/auth');
 const { required, str, int, num, money, paging } = require('../lib/validate');
 const { generate } = require('../lib/ids');
@@ -65,7 +65,7 @@ router.get('/invoices', viewRoles, wrap((req, res) => {
   const to = str(req.query.to) || date;
   const { limit, offset, page } = paging(req.query, 50);
   const rows = db.prepare(
-    `SELECT i.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.phone,
+    `SELECT i.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.phone, p.whatsapp,
             v.visit_no, a.ip_no
        FROM invoices i JOIN patients p ON p.id = i.patient_id
        LEFT JOIN visits v ON v.id = i.visit_id LEFT JOIN admissions a ON a.id = i.admission_id
@@ -469,7 +469,7 @@ router.get('/invoices/:id/pdf', billReadRoles, wrap((req, res) => {
 router.post('/invoices/:id/whatsapp', deskRoles, wrap(async (req, res) => {
   const id = int(req.params.id);
   const out = await billShare.sendToWhatsApp({
-    kind: 'invoice', refId: id, to: str(req.body.to), userId: req.user.id,
+    kind: 'invoice', refId: id, to: str(req.body.to), userId: req.user.id, baseUrl: requestBaseUrl(req),
   });
   audit.log(req, 'share', 'invoice', id, {
     channel: 'whatsapp', to: out.to, sent: out.sent, docNo: out.docNo, error: out.error,
@@ -480,7 +480,7 @@ router.post('/invoices/:id/whatsapp', deskRoles, wrap(async (req, res) => {
 /** A link to the bill with nothing sent — shown on screen or copied. */
 router.post('/invoices/:id/share-link', deskRoles, wrap((req, res) => {
   const id = int(req.params.id);
-  const out = billShare.linkOnly({ kind: 'invoice', refId: id, userId: req.user.id });
+  const out = billShare.linkOnly({ kind: 'invoice', refId: id, userId: req.user.id, baseUrl: requestBaseUrl(req) });
   audit.log(req, 'share', 'invoice', id, { channel: 'link', docNo: out.docNo });
   res.json(out);
 }));

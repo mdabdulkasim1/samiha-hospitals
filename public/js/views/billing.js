@@ -253,12 +253,34 @@
               { label: 'Balance', num: true, render: (i) => i.balance > 0
                 ? `<b style="color:var(--danger)">${UI.money(i.balance)}</b>` : UI.money(0) },
               { label: 'Status', filterable: false, render: (i) => UI.statusBadge(i.status) },
+              { label: '', render: (i) => `<div class="btn-row nowrap">
+                  <button class="btn ghost sm" data-pdf-inv="${i.id}">Print PDF</button>
+                  <button class="btn teal sm" data-wa-inv="${i.id}">WhatsApp</button>
+                </div>` },
             ], listData.rows, {
               emptyText: 'No invoices yet.',
               prependFilters: renderFilters(),
               keepBar: true,
               footerSummary: invoiceFooterSummary,
             });
+            host._invRows = listData.rows;
+            if (!host._invActBound) {
+              host._invActBound = true;
+              host.addEventListener('click', (e) => {
+                const pdfBtn = e.target.closest('[data-pdf-inv]');
+                if (pdfBtn) {
+                  e.stopPropagation();
+                  openInvoicePdf(Number(pdfBtn.dataset.pdfInv));
+                  return;
+                }
+                const waBtn = e.target.closest('[data-wa-inv]');
+                if (waBtn) {
+                  e.stopPropagation();
+                  const row = (host._invRows || []).find((r) => r.id === Number(waBtn.dataset.waInv));
+                  if (row) deliverInvoice(row);
+                }
+              });
+            }
             UI.bindRows(host, listData.rows, (i) => APP.navigate('billing', { invoiceId: i.id }));
           };
 
@@ -332,7 +354,9 @@
               <div class="card-head"><h3>Bill</h3>
                 <button class="btn ghost sm" id="prepare">${invoice ? 'Re-check charges' : 'Assemble bill'}</button>
                 ${invoice ? '<button class="btn ghost sm" id="discount">Give a discount</button>' : ''}
-                ${invoice ? '<button class="btn ghost sm" id="print-inv">Print or send</button>' : ''}
+                ${invoice ? '<button class="btn ghost sm" id="print-inv">Print</button>' : ''}
+                ${invoice ? '<button class="btn ghost sm" id="pdf-inv">Print PDF</button>' : ''}
+                ${invoice ? '<button class="btn teal sm" id="wa-inv">Send to WhatsApp</button>' : ''}
               </div>
               <div class="card-body" id="inv-body">
                 ${invoice ? '' : `<div class="alert info">Press <b>Assemble bill</b> to pull the
@@ -397,7 +421,11 @@
       });
 
       const printBtn = el.querySelector('#print-inv');
-      if (printBtn) printBtn.addEventListener('click', () => deliverInvoice(invoice));
+      if (printBtn) printBtn.addEventListener('click', () => printInvoice(invoice));
+      const pdfBtn = el.querySelector('#pdf-inv');
+      if (pdfBtn) pdfBtn.addEventListener('click', () => openInvoicePdf(invoice.id));
+      const waBtn = el.querySelector('#wa-inv');
+      if (waBtn) waBtn.addEventListener('click', () => deliverInvoice(invoice));
 
       const disc = el.querySelector('#discount');
       if (disc) disc.addEventListener('click', () => openBillDiscount(invoice, () => draw()));
@@ -798,13 +826,17 @@
           <div class="alert ok mt"><b>${UI.esc(full.invoice_no)}</b> — ${UI.money(full.net)}
             ${receipt ? `collected, receipt ${UI.esc(receipt)}.` : `raised, ${UI.money(full.balance)} to collect.`}
             <div class="mt">
-              <button class="btn sm" id="cd-print">Print the invoice</button>
+              <button class="btn sm" id="cd-print">Print</button>
+              <button class="btn ghost sm" id="cd-pdf">Print PDF</button>
+              <button class="btn teal sm" id="cd-wa">Send to WhatsApp</button>
               <button class="btn ghost sm" id="cd-open">Open the bill</button>
               <button class="btn ghost sm" id="cd-next">Next patient</button>
             </div></div>`;
         // The window is claimed on the click itself: a browser only allows a
         // popup while it can still see the gesture, and the QR is fetched after.
-        body.querySelector('#cd-print').addEventListener('click', () => deliverInvoice(full));
+        body.querySelector('#cd-print').addEventListener('click', () => printInvoice(full));
+        body.querySelector('#cd-pdf').addEventListener('click', () => openInvoicePdf(full.id));
+        body.querySelector('#cd-wa').addEventListener('click', () => deliverInvoice(full));
         body.querySelector('#cd-open').addEventListener('click', () =>
           APP.navigate('billing', { invoiceId: full.id }));
         body.querySelector('#cd-next').addEventListener('click', () => {
@@ -980,7 +1012,9 @@
     APP.setSubtitle(`${inv.invoice_no} · ${who} · ${inv.uhid}`);
     APP.actions([
       { id: 'back', label: '← Billing', onClick: () => APP.navigate('billing') },
-      { id: 'print', label: 'Print or send', onClick: () => deliverInvoice(inv) },
+      { id: 'print', label: 'Print', onClick: () => printInvoice(inv) },
+      { id: 'pdf', label: 'Print PDF', onClick: () => openInvoicePdf(inv.id) },
+      { id: 'wa', label: 'Send to WhatsApp', onClick: () => deliverInvoice(inv) },
     ]);
 
     const draw = async () => {
@@ -995,7 +1029,9 @@
             <div class="card">
               <div class="card-head"><h3>Bill</h3>
                 ${open ? '<button class="btn ghost sm" id="b-discount">Give a discount</button>' : ''}
-                <button class="btn ghost sm" id="b-print">Print or send</button>
+                <button class="btn ghost sm" id="b-print">Print</button>
+                <button class="btn ghost sm" id="b-pdf">Print PDF</button>
+                <button class="btn teal sm" id="b-wa">Send to WhatsApp</button>
               </div>
               <div class="card-body" id="b-inv">${invoiceBody(inv, { removable: open })}</div>
             </div>
@@ -1018,7 +1054,9 @@
                 ${inv.balance > 0.009
                   ? `<button class="btn block mt" id="b-pay">Accept payment</button>`
                   : '<div class="alert ok mt">Settled in full. Print the invoice for the patient.</div>'}
-                <button class="btn ghost block mt" id="b-print2">Print or send the bill</button>
+                <button class="btn ghost block mt" id="b-print2">Print bill</button>
+                <button class="btn ghost block mt" id="b-pdf2">Print PDF</button>
+                <button class="btn teal block mt" id="b-wa2">Send to WhatsApp</button>
               </div></div>
 
             <div class="card"><div class="card-head"><h3>Patient</h3></div>
@@ -1060,6 +1098,10 @@
       const disc = el.querySelector('#b-discount');
       if (disc) disc.addEventListener('click', () => BillingTools.discount(inv, draw));
       el.querySelectorAll('#b-print, #b-print2').forEach((b) =>
+        b.addEventListener('click', () => printInvoice(inv)));
+      el.querySelectorAll('#b-pdf, #b-pdf2').forEach((b) =>
+        b.addEventListener('click', () => openInvoicePdf(inv.id)));
+      el.querySelectorAll('#b-wa, #b-wa2').forEach((b) =>
         b.addEventListener('click', () => deliverInvoice(inv)));
       const pay = el.querySelector('#b-pay');
       if (pay) pay.addEventListener('click', () => openPayment(inv, draw));
@@ -1456,10 +1498,16 @@
       title: `${inv.invoice_no} — ${inv.first_name} ${inv.last_name || ''}`,
       size: 'wide',
       body: invoiceBody(inv),
-      footer: `<button class="btn ghost" data-act="print">Print or send</button>
-               <button class="btn ghost" data-act="__close">Close</button>`,
+      footer: `<button class="btn ghost" data-act="__close">Close</button>
+               <button class="btn ghost" data-act="print">Print</button>
+               <button class="btn ghost" data-act="print-pdf">Print PDF</button>
+               <button class="btn teal" data-act="whatsapp">Send to WhatsApp</button>`,
       onMount() { wireInvoiceActions(inv, () => { UI.closeAllModals(); openInvoice(id); }); },
-      onAction(act) { if (act === 'print') { deliverInvoice(inv); return 'keep'; } },
+      onAction(act) {
+        if (act === 'print') { printInvoice(inv); return 'keep'; }
+        if (act === 'print-pdf') { openInvoicePdf(inv.id); return 'keep'; }
+        if (act === 'whatsapp') { deliverInvoice(inv); return 'keep'; }
+      },
     });
   }
   APP.openInvoice = openInvoice;
@@ -1497,16 +1545,39 @@
    * Printing is handed down as a callback rather than done here, because the
    * print window has to be claimed inside the click that asks for it.
    */
-  function deliverInvoice(inv) {
-    if (!inv || !inv.id) return;
-    BillDelivery.open({
-      kind: 'invoice',
-      id: inv.id,
-      docNo: inv.invoice_no,
-      patientName: `${inv.first_name || ''} ${inv.last_name || ''}`.trim(),
-      suggested: inv.whatsapp || inv.phone,
-      print: (win) => printInvoice(inv, win),
+  function openInvoicePdf(invoiceId) {
+    const w = window.open(`/api/billing/invoices/${invoiceId}/pdf`, '_blank');
+    if (!w) UI.err('Allow pop-ups to open the bill PDF.');
+  }
+
+  async function ensureBillDelivery() {
+    if (window.BillDelivery && window.BillDelivery.supports && window.BillDelivery.supports('invoice')) {
+      return window.BillDelivery;
+    }
+    await new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = `/js/bill-delivery.js?v=${Date.now()}`;
+      sc.onload = resolve;
+      sc.onerror = () => reject(new Error('Could not load WhatsApp delivery module.'));
+      document.head.appendChild(sc);
     });
+    if (!window.BillDelivery) throw new Error('WhatsApp delivery module failed to initialise.');
+    return window.BillDelivery;
+  }
+
+  async function deliverInvoice(inv) {
+    if (!inv || !inv.id) return;
+    try {
+      const bd = await ensureBillDelivery();
+      bd.open({
+        kind: 'invoice',
+        id: inv.id,
+        docNo: inv.invoice_no,
+        patientName: inv.patient_name || `${inv.first_name || ''} ${inv.last_name || ''}`.trim(),
+        suggested: inv.whatsapp || inv.phone,
+        print: (win) => printInvoice(inv, win),
+      });
+    } catch (err) { UI.err(err.message); }
   }
   APP.deliverInvoice = deliverInvoice;
   APP.printInvoice = printInvoice;

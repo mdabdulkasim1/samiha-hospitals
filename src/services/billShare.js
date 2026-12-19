@@ -426,6 +426,7 @@ async function sendToWhatsApp({ kind, refId, to, userId, baseUrl = null }) {
     isLocalUrl: localOnly,
     clinicNumber: config.clinic.whatsappNumber || config.clinic.phone || '',
     templateReady: canTemplate,
+    templateName: canTemplate && tpl ? tpl.name.trim() : '',
   };
 }
 

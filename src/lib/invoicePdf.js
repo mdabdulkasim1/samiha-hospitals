@@ -17,6 +17,12 @@
  * embedding have no rupee sign. See src/lib/pdf.js.
  */
 const { Document } = require('./pdf');
+const {
+  LETTERHEAD_MARGINS,
+  registerLetterheadImages,
+  drawLetterheadPage,
+  stampPageNumbers,
+} = require('./letterhead');
 
 const INK = '#16232B';
 const QUIET = '#5A6B74';
@@ -59,36 +65,34 @@ const aadhaar = (value) => {
 };
 
 /**
- * The letterhead, repeated on every page.
- *
- * A bill that runs to two pages must say whose it is on both: the second
- * sheet is the one that ends up in an insurer's file on its own.
+ * Document title banner directly below the letterhead header.
  */
-function letterhead(doc, { name, address, phone, title, subtitle }) {
-  doc.y = doc.margin;
-  doc.text(name, doc.width / 2, doc.y + 11, {
-    font: 'bold', size: 13.5, color: BRAND, align: 'center', width: 0,
+function docTitleBanner(doc, title, subtitle = '') {
+  doc.text(title, doc.margin, doc.y + 11, {
+    font: 'bold', size: 12, color: TEAL, align: 'center', width: doc.inner, letterSpacing: 1.6,
   });
   doc.y += 15;
   if (subtitle) {
-    doc.text(subtitle, doc.width / 2, doc.y + 6, {
-      size: 6.4, color: TEAL, align: 'center', letterSpacing: 1.6,
+    doc.text(subtitle, doc.margin, doc.y + 6, {
+      font: 'regular', size: 7.4, color: QUIET, align: 'center', width: doc.inner,
     });
-    doc.y += 9;
-  }
-  const line = [address, phone].filter(Boolean).join(' · ');
-  if (line) {
-    doc.text(line, doc.width / 2, doc.y + 6, { size: 7.6, color: QUIET, align: 'center' });
     doc.y += 10;
   }
-  if (title) {
-    doc.text(title, doc.width / 2, doc.y + 7, {
-      font: 'bold', size: 8.4, color: TEAL, align: 'center', letterSpacing: 2.4,
-    });
-    doc.y += 11;
+  doc.line(doc.margin, doc.y, doc.right, doc.y, { color: TEAL, width: 1.4 });
+  doc.y += 9;
+}
+
+/** Break text preserving explicit newlines, then wrapping each line to width. */
+function wrapMultiline(doc, text, w, font, size) {
+  const s = text === null || text === undefined ? '' : String(text);
+  if (!s) return [];
+  const out = [];
+  for (const part of s.split(/\r?\n/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    for (const ln of doc.wrap(trimmed, w, font, size)) out.push(ln);
   }
-  doc.line(doc.margin, doc.y, doc.right, doc.y, { color: BRAND, width: 1.3 });
-  doc.y += 10;
+  return out;
 }
 
 /** A label above its value, which is how every field on these bills is set. */
@@ -131,25 +135,25 @@ function whoBlock(doc, fields) {
  * of each page, because a column of figures with no heading above it on the
  * second sheet is a column of unexplained numbers.
  */
-function table(doc, columns, rows, { reserve = 0, rowGap = 5.5, size = 8.4 } = {}) {
+function table(doc, columns, rows, { reserve = 0, rowGap = 6, size = 8.6 } = {}) {
   const header = () => {
     let x = doc.margin;
     for (const c of columns) {
       doc.text(String(c.title).toUpperCase(), c.align === 'right' ? x + c.width : x, doc.y + 6,
-        { size: 6.2, color: LABEL, font: 'bold', letterSpacing: .7, align: c.align === 'right' ? 'right' : 'left' });
+        { size: 6.8, color: LABEL, font: 'bold', letterSpacing: .7, align: c.align === 'right' ? 'right' : 'left' });
       x += c.width;
     }
-    doc.y += 9;
-    doc.line(doc.margin, doc.y, doc.right, doc.y, { color: INK, width: .7 });
-    doc.y += 2;
+    doc.y += 10;
+    doc.line(doc.margin, doc.y, doc.right, doc.y, { color: INK, width: .8 });
+    doc.y += 3;
   };
   header();
 
   for (const row of rows) {
-    // How tall is this row? The description is the only thing that wraps.
     const heights = columns.map((c, i) => {
       const text = row[i] === null || row[i] === undefined ? '' : String(row[i]);
-      return doc.wrap(text, c.width - 6, c.font || 'regular', size).length * (size * 1.25);
+      const lines = wrapMultiline(doc, text, c.width - 6, c.font || 'regular', size);
+      return Math.max(lines.length, 1) * (size * 1.25);
     });
     const h = Math.max(...heights, size * 1.25) + rowGap;
     if (doc.y + h > doc.bottom - reserve) { doc.newPage(); header(); }
@@ -157,10 +161,13 @@ function table(doc, columns, rows, { reserve = 0, rowGap = 5.5, size = 8.4 } = {
     let x = doc.margin;
     columns.forEach((c, i) => {
       const text = row[i] === null || row[i] === undefined ? '' : String(row[i]);
-      const lines = doc.wrap(text, c.width - 6, c.font || 'regular', size);
+      const lines = wrapMultiline(doc, text, c.width - 6, c.font || 'regular', size);
       lines.forEach((ln, k) => {
+        const isSub = c.multilineSub && k > 0;
         doc.text(ln, c.align === 'right' ? x + c.width : x, doc.y + size * 0.95 + k * (size * 1.25), {
-          size, color: c.color || INK, font: c.font || 'regular',
+          size: isSub ? 7.2 : size,
+          color: isSub ? QUIET : (c.color || INK),
+          font: isSub ? 'regular' : (c.font || 'regular'),
           align: c.align === 'right' ? 'right' : 'left',
         });
       });
@@ -169,7 +176,7 @@ function table(doc, columns, rows, { reserve = 0, rowGap = 5.5, size = 8.4 } = {
     doc.y += h;
     doc.line(doc.margin, doc.y - rowGap / 2, doc.right, doc.y - rowGap / 2, { color: HAIR, width: .5 });
   }
-  doc.y += 2;
+  doc.y += 3;
 }
 
 /** The totals block, right-aligned under the table. */
@@ -198,17 +205,15 @@ function totals(doc, lines, { width = 170 } = {}) {
  * to their insurer.
  */
 function clinicInvoice(inv, { clinic = {}, pay = null } = {}) {
-  const doc = new Document({ size: 'A5', margin: 26 });
-  doc.onPage = (d) => letterhead(d, {
-    name: clinic.name || 'SAMIHA POLYCLINIC & DIAGNOSTICS',
-    subtitle: 'CARE • COMPASSION • COMMITMENT',
-    address: clinic.address, phone: clinic.phone, title: 'TAX INVOICE',
-  });
-  letterhead(doc, {
-    name: clinic.name || 'SAMIHA POLYCLINIC & DIAGNOSTICS',
-    subtitle: 'CARE • COMPASSION • COMMITMENT',
-    address: clinic.address, phone: clinic.phone, title: 'TAX INVOICE',
-  });
+  const doc = new Document(LETTERHEAD_MARGINS);
+  const imgs = registerLetterheadImages(doc);
+  const sub = clinic.gstin ? `GSTIN: ${clinic.gstin}` : '';
+  const paintPage = (d) => {
+    drawLetterheadPage(d, imgs);
+    docTitleBanner(d, 'TAX INVOICE', sub);
+  };
+  paintPage(doc);
+  doc.onPage = paintPage;
 
   const who = [
     ['Patient', `${inv.first_name || ''} ${inv.last_name || ''}`.trim() || '—', 2],
@@ -309,6 +314,8 @@ function clinicInvoice(inv, { clinic = {}, pay = null } = {}) {
     clinic.gstin ? `GSTIN ${clinic.gstin}.` : '',
   ].filter(Boolean).join(' '));
 
+  stampPageNumbers(doc, inv.invoice_no);
+
   return doc.end();
 }
 
@@ -355,8 +362,9 @@ function monthYearPdf(dateStr) {
 }
 
 function pharmacyInvoice(data) {
-  const { supplier = {}, clinic = {}, sale = {}, items = [], summary = {}, pay = null } = data;
-  const doc = new Document({ size: 'A5', margin: 26 });
+  const { supplier = {}, clinic = {}, sale = {}, items = [], summary = {}, hsnSummary = [], pay = null } = data;
+  const doc = new Document(LETTERHEAD_MARGINS);
+  const imgs = registerLetterheadImages(doc);
   const clinicProfile = clinic.name ? clinic : {
     name: 'SAMIHA POLYCLINIC & DIAGNOSTICS',
     address: supplier.address || 'Nethaji Road, Melapalayam — 627 005',
@@ -364,16 +372,20 @@ function pharmacyInvoice(data) {
     gstin: supplier.gstin,
     dl_no: supplier.dlNumbers,
   };
+  const gstin = supplier.gstin || clinicProfile.gstin || '';
+  const dlNo = supplier.dlNumbers || clinicProfile.dl_no || '';
+  const subParts = [
+    supplier.name || '',
+    gstin ? `GSTIN: ${gstin}` : '',
+    dlNo ? `DL: ${dlNo}` : '',
+  ].filter(Boolean);
 
-  const head = (d) => letterhead(d, {
-    name: clinicProfile.name || 'SAMIHA POLYCLINIC & DIAGNOSTICS',
-    subtitle: 'CARE • COMPASSION • COMMITMENT',
-    address: clinicProfile.address,
-    phone: clinicProfile.phone,
-    title: 'TAX INVOICE',
-  });
-  doc.onPage = head;
+  const head = (d) => {
+    drawLetterheadPage(d, imgs);
+    docTitleBanner(d, 'GST TAX INVOICE', subParts.join(' · '));
+  };
   head(doc);
+  doc.onPage = head;
 
   const age = sale.age_years ? `${sale.age_years} yrs`
     : (sale.dob ? `${Math.floor((Date.now() - new Date(sale.dob).getTime()) / (365.25 * 24 * 3600 * 1000))} yrs` : '—');
@@ -396,15 +408,15 @@ function pharmacyInvoice(data) {
 
   const w = doc.inner;
   table(doc, [
-    { title: '#', width: 16 },
-    { title: 'Particulars', width: w - 16 - 36 - 62 - 66 },
-    { title: 'Qty', width: 36, align: 'right' },
-    { title: 'Rate', width: 62, align: 'right' },
-    { title: 'Amount', width: 66, align: 'right' },
+    { title: '#', width: 20 },
+    { title: 'Particulars', width: w - 20 - 48 - 68 - 74, multilineSub: true },
+    { title: 'Qty', width: 48, align: 'right' },
+    { title: 'Rate', width: 68, align: 'right' },
+    { title: 'Amount', width: 74, align: 'right' },
   ], items.map((i, k) => {
     const drugName = `${i.drug_name || ''}${i.strength ? ' ' + i.strength : ''}`.trim();
     const details = [
-      i.batch_no ? `Batch: ${i.batch_no}` : '',
+      i.batch_no ? `B.No ${i.batch_no}` : '',
       i.expiry_date ? `Exp: ${monthYearPdf(i.expiry_date)}` : '',
       i.hsn_code ? `HSN: ${i.hsn_code}` : '',
       i.mfr ? `MFR: ${i.mfr}` : '',
@@ -491,12 +503,25 @@ function pharmacyInvoice(data) {
     doc.y += 4;
   }
 
+  if (hsnSummary && hsnSummary.length) {
+    const taxLine = hsnSummary.map((h) =>
+      `HSN ${h.hsn} (${h.rate}%): Taxable ${money(h.taxable)}, CGST ${money(h.cgst)}, SGST ${money(h.sgst)}`
+    ).join('  |  ');
+    doc.ensure(24);
+    doc.text('GST SUMMARY', doc.margin, doc.y + 6, { size: 6.4, color: LABEL, font: 'bold', letterSpacing: .7 });
+    doc.y += 10;
+    const h = doc.paragraph(taxLine, doc.margin, doc.y, doc.inner, { size: 7.4, color: QUIET });
+    doc.y += h + 6;
+  }
+
   footer(doc, [
     'Computer-generated invoice — valid without a signature.',
-    'Please keep it for your records and for any insurance reimbursement.',
-    clinicProfile.gstin ? `GSTIN ${clinicProfile.gstin}.` : '',
-    clinicProfile.dl_no ? `DL. No. ${clinicProfile.dl_no}.` : '',
+    'Prices are MRP inclusive of GST. Please keep it for your records.',
+    gstin ? `GSTIN ${gstin}.` : '',
+    dlNo ? `DL. No. ${dlNo}.` : '',
   ].filter(Boolean).join(' '));
+
+  stampPageNumbers(doc, sale.bill_no);
 
   return doc.end();
 }

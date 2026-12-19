@@ -609,9 +609,15 @@
               body.querySelector('#cs-out').innerHTML = `<div class="alert ok mt">
                 <b>Bill ${UI.esc(res.sale.bill_no)}</b> — ${UI.money(res.sale.net)}
                 ${res.balance > 0 ? `· <b style="color:var(--danger)">${UI.money(res.balance)} still due</b>` : '· paid in full'}
-                <div class="mt"><button class="btn sm" id="cs-print">Print or send the bill</button></div></div>`;
+                <div class="mt btn-row">
+                  <button class="btn ghost sm" id="cs-print">Print</button>
+                  <button class="btn ghost sm" id="cs-pdf">Print PDF</button>
+                  <button class="btn teal sm" id="cs-wa">Send to WhatsApp</button>
+                </div></div>`;
               UI.ok('Sale completed.');
-              body.querySelector('#cs-print').addEventListener('click', () => deliverGstBill(res.sale.id, {
+              body.querySelector('#cs-print').addEventListener('click', () => printGstBill(res.sale.id, UI.openPrintWindow()));
+              body.querySelector('#cs-pdf').addEventListener('click', () => openPharmacyPdf(res.sale.id));
+              body.querySelector('#cs-wa').addEventListener('click', () => deliverGstBill(res.sale.id, {
                 billNo: res.sale.bill_no,
                 name: payload.customerName || '',
                 number: payload.customerPhone || '',
@@ -836,7 +842,8 @@
               { label: 'When', render: (r) => UI.esc(UI.dateTime(r.created_at)) },
               { label: '', render: (r) => `<div class="btn-row nowrap">
                   <button class="btn ghost sm" data-view-bill="${r.id}">View</button>
-                  <button class="btn ghost sm" data-bill="${r.id}">Print / send</button>
+                  <button class="btn ghost sm" data-pdf-bill="${r.id}">Print PDF</button>
+                  <button class="btn teal sm" data-bill="${r.id}">WhatsApp</button>
                 </div>` },
             ], rows, {
               emptyText: 'No pharmacy bills match this date range.',
@@ -845,6 +852,7 @@
               keepBar: true,
               footerSummary: UI.paymentFooterSummary,
             });
+            listHost._phBillRows = rows;
             UI.bindRows(listHost, rows, (r) => viewGstBill(r.id));
           };
 
@@ -862,8 +870,19 @@
             body.addEventListener('click', (e) => {
               const v = e.target.closest('[data-view-bill]');
               if (v) { e.stopPropagation(); viewGstBill(Number(v.dataset.viewBill)); return; }
+              const p = e.target.closest('[data-pdf-bill]');
+              if (p) { e.stopPropagation(); openPharmacyPdf(Number(p.dataset.pdfBill)); return; }
               const b = e.target.closest('[data-bill]');
-              if (b) { e.stopPropagation(); deliverGstBill(Number(b.dataset.bill)); }
+              if (b) {
+                e.stopPropagation();
+                const id = Number(b.dataset.bill);
+                const row = (listHost._phBillRows || []).find((r) => r.id === id);
+                deliverGstBill(id, row ? {
+                  billNo: row.bill_no,
+                  name: row.patient_name || row.customer_name || '',
+                  number: row.patient_whatsapp || row.patient_phone || row.customer_phone || '',
+                } : {});
+              }
             });
           }
         },
@@ -1250,10 +1269,15 @@
             : `added to the hospital bill ${UI.esc(res.invoice.invoice_no)}, settled at discharge.`}
           ${res.invoice.balance > 0.009
             ? `<div class="mt"><b style="color:var(--danger)">${UI.money(res.invoice.balance)} still to collect.</b></div>` : ''}
-          <div class="mt"><button class="btn sm" id="disp-print">Print or send the tax invoice</button>
+          <div class="mt btn-row">
+            <button class="btn ghost sm" id="disp-print">Print</button>
+            <button class="btn ghost sm" id="disp-pdf">Print PDF</button>
+            <button class="btn teal sm" id="disp-wa">Send to WhatsApp</button>
             <button class="btn ghost sm" id="disp-back">Back to the queue</button></div></div>`;
         UI.ok(res.receiptNo ? 'Medicines dispensed and paid for.' : 'Medicines dispensed and billed.');
-        el.querySelector('#disp-print').addEventListener('click', () => deliverGstBill(res.sale.id, {
+        el.querySelector('#disp-print').addEventListener('click', () => printGstBill(res.sale.id, UI.openPrintWindow()));
+        el.querySelector('#disp-pdf').addEventListener('click', () => openPharmacyPdf(res.sale.id));
+        el.querySelector('#disp-wa').addEventListener('click', () => deliverGstBill(res.sale.id, {
           billNo: res.sale.bill_no,
         }));
         el.querySelector('#disp-back').addEventListener('click', () => APP.navigate('pharmacy'));
@@ -1384,13 +1408,23 @@
       footer: `
         <button class="btn ghost" data-act="__close">Close</button>
         <button class="btn ghost" data-act="thermal">80mm Thermal Slip</button>
-        <button class="btn teal" data-act="print">Print / Send Tax Invoice</button>`,
+        <button class="btn ghost" data-act="print">Print</button>
+        <button class="btn ghost" data-act="print-pdf">Print PDF</button>
+        <button class="btn teal" data-act="whatsapp">Send to WhatsApp</button>`,
       onAction(act) {
         if (act === 'thermal') {
           printThermalBill(saleId, UI.openPrintWindow());
           return 'keep';
         }
         if (act === 'print') {
+          printGstBill(saleId, UI.openPrintWindow());
+          return 'keep';
+        }
+        if (act === 'print-pdf') {
+          openPharmacyPdf(saleId);
+          return 'keep';
+        }
+        if (act === 'whatsapp') {
           deliverGstBill(saleId, {
             billNo: sale.bill_no,
             name: patientName,
@@ -1401,6 +1435,26 @@
         return undefined;
       },
     });
+  }
+
+  function openPharmacyPdf(saleId) {
+    const w = window.open(`/api/pharmacy/sales/${saleId}/pdf`, '_blank');
+    if (!w) UI.err('Allow pop-ups to open the pharmacy bill PDF.');
+  }
+
+  async function ensureBillDelivery() {
+    if (window.BillDelivery && window.BillDelivery.supports && window.BillDelivery.supports('pharmacy_sale')) {
+      return window.BillDelivery;
+    }
+    await new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = `/js/bill-delivery.js?v=${Date.now()}`;
+      sc.onload = resolve;
+      sc.onerror = () => reject(new Error('Could not load WhatsApp delivery module.'));
+      document.head.appendChild(sc);
+    });
+    if (!window.BillDelivery) throw new Error('WhatsApp delivery module failed to initialise.');
+    return window.BillDelivery;
   }
 
   async function deliverGstBill(saleId, hint = {}) {
@@ -1416,14 +1470,17 @@
         };
       } catch { info = {}; }
     }
-    BillDelivery.open({
-      kind: 'pharmacy_sale',
-      id: saleId,
-      docNo: info.billNo,
-      patientName: info.name,
-      suggested: info.number,
-      print: (win) => printGstBill(saleId, win),
-    });
+    try {
+      const bd = await ensureBillDelivery();
+      bd.open({
+        kind: 'pharmacy_sale',
+        id: saleId,
+        docNo: info.billNo,
+        patientName: info.name,
+        suggested: info.number,
+        print: (win) => printGstBill(saleId, win),
+      });
+    } catch (err) { UI.err(err.message); }
   }
 
   /**

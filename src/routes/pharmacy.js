@@ -1,7 +1,7 @@
 'use strict';
 const express = require('express');
 const { db } = require('../db');
-const { wrap, notFound, badRequest, conflict } = require('../lib/http');
+const { wrap, notFound, badRequest, conflict, requestBaseUrl } = require('../lib/http');
 const { requireRole, seesPrices } = require('../lib/auth');
 const { required, str, int, num, money, phone, paging } = require('../lib/validate');
 const { generate } = require('../lib/ids');
@@ -967,7 +967,8 @@ router.get('/sales', rxRoles, wrap((req, res) => {
   const from = str(req.query.from) || date;
   const to = str(req.query.to) || date;
   const rows = db.prepare(
-    `SELECT s.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, u.name AS by_name,
+    `SELECT s.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
+            p.phone AS patient_phone, p.whatsapp AS patient_whatsapp, u.name AS by_name,
             inv.status AS invoice_status, inv.net AS invoice_net, inv.paid AS invoice_paid, inv.balance AS invoice_balance,
             (SELECT COUNT(*) FROM pharmacy_sale_items i WHERE i.sale_id = s.id) AS item_count
        FROM pharmacy_sales s
@@ -1213,7 +1214,7 @@ router.get('/sales/:id/pdf', rxRoles, wrap((req, res) => {
 router.post('/sales/:id/whatsapp', billRoles, wrap(async (req, res) => {
   const id = int(req.params.id);
   const out = await billShare.sendToWhatsApp({
-    kind: 'pharmacy_sale', refId: id, to: str(req.body.to), userId: req.user.id,
+    kind: 'pharmacy_sale', refId: id, to: str(req.body.to), userId: req.user.id, baseUrl: requestBaseUrl(req),
   });
   audit.log(req, 'share', 'pharmacy_sale', id, {
     channel: 'whatsapp', to: out.to, sent: out.sent, docNo: out.docNo, error: out.error,
@@ -1223,7 +1224,7 @@ router.post('/sales/:id/whatsapp', billRoles, wrap(async (req, res) => {
 
 router.post('/sales/:id/share-link', billRoles, wrap((req, res) => {
   const id = int(req.params.id);
-  const out = billShare.linkOnly({ kind: 'pharmacy_sale', refId: id, userId: req.user.id });
+  const out = billShare.linkOnly({ kind: 'pharmacy_sale', refId: id, userId: req.user.id, baseUrl: requestBaseUrl(req) });
   audit.log(req, 'share', 'pharmacy_sale', id, { channel: 'link', docNo: out.docNo });
   res.json(out);
 }));
