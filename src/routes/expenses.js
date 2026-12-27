@@ -33,7 +33,7 @@ const router = express.Router();
 /** Who writes the book down. */
 const entryRoles = requireRole('cashier', 'counselor');
 /** Who reads it whole, and who changes its headings: the owner and the admin. */
-const management = requireRole();
+const management = requireRole('cashier');
 
 /*
  * The invoice itself is a photograph, so it arrives far larger than any

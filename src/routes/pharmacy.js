@@ -49,6 +49,7 @@ function allocateSaleLines(items) {
     const packQtyNeeded = wholePack ? rawQty : (upp > 1 ? pharmacy.round6(rawQty / upp) : rawQty);
     const dispensedUnits = wholePack ? pharmacy.round2(rawQty * upp) : rawQty;
 
+    const itemLines = [];
     for (const pick of pharmacy.allocate(drugId, packQtyNeeded)) {
       const stripPrice = pick.batch.mrp || drug.mrp;
       if (!(stripPrice > 0)) {
@@ -65,7 +66,7 @@ function allocateSaleLines(items) {
         ? meta.pack_label
         : (meta.is_ml ? 'ml' : meta.unit_label);
 
-      lines.push({
+      itemLines.push({
         drugId,
         drug,
         meta,
@@ -79,8 +80,23 @@ function allocateSaleLines(items) {
         dispensedUnits,
         prescriptionId: int(it.prescriptionId) || null,
         listTotal: pharmacy.round2(billMrp * billQty),
+        rowDiscount: 0,
       });
     }
+
+    const rowDisc = money(it.discount, 0);
+    if (rowDisc < 0) throw badRequest(`A discount for ${drug.name} cannot be negative.`);
+    if (rowDisc > 0) {
+      const itemTotal = pharmacy.round2(itemLines.reduce((a, l) => a + l.listTotal, 0));
+      if (rowDisc > itemTotal + 0.009) {
+        throw badRequest(`Discount for ${drug.name} (${rowDisc.toFixed(2)}) is more than the line amount (${itemTotal.toFixed(2)}).`);
+      }
+      const capped = Math.min(rowDisc, itemTotal);
+      const rowShares = pharmacy.apportion(itemLines.map((l) => l.listTotal), capped);
+      itemLines.forEach((l, i) => { l.rowDiscount = rowShares[i]; });
+    }
+
+    lines.push(...itemLines);
   }
   return lines;
 }
@@ -174,24 +190,52 @@ router.get('/drugs', rxRoles, wrap((req, res) => {
   res.json(rows);
 }));
 
+let rxColReady = false;
+function ensureDrugRxColumn() {
+  if (rxColReady) return;
+  try {
+    if (config.dbEngine === 'mysql') {
+      const exists = db.prepare(
+        `SELECT 1 AS ok FROM INFORMATION_SCHEMA.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'drugs' AND COLUMN_NAME = 'rx_required' LIMIT 1`
+      ).get();
+      if (!exists) {
+        db.exec('ALTER TABLE drugs ADD COLUMN rx_required TINYINT(1) NOT NULL DEFAULT 0');
+      }
+    } else {
+      const cols = db.prepare('PRAGMA table_info(drugs)').all();
+      if (!cols.some((c) => c.name === 'rx_required')) {
+        db.exec('ALTER TABLE drugs ADD COLUMN rx_required INTEGER NOT NULL DEFAULT 0');
+      }
+    }
+    rxColReady = true;
+  } catch (e) {
+    // Column may already exist (race condition) or DB user may lack ALTER privilege.
+    if (/duplicate column|already exists/i.test(String(e && e.message))) rxColReady = true;
+  }
+}
+
 router.post('/drugs', requireRole('pharmacy'), wrap((req, res) => {
+  ensureDrugRxColumn();
   required(req.body, ['code', 'name']);
   const upp = int(req.body.unitsPerPack) || pharmacy.parseUnitsPerPack(req.body.form, req.body.packSize, req.body.strength);
   const combo = str(req.body.combo, '');
   const genericName = str(req.body.genericName, '') || combo;
+  const rxRequired = (req.body.rxRequired === true || req.body.rxRequired === 1 || req.body.rxRequired === '1' || req.body.rxRequired === 'true' || req.body.rxRequired === 'on') ? 1 : 0;
   const info = db.prepare(
     `INSERT INTO drugs (code, name, generic_name, combo, form, strength, mfr, manufacturer, hsn, tax_pct, mrp,
-                        purchase_price, reorder_level, schedule_type, pack_size, units_per_pack)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                        purchase_price, reorder_level, schedule_type, pack_size, units_per_pack, rx_required)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(str(req.body.code).toUpperCase(), str(req.body.name), genericName, combo, str(req.body.form),
         str(req.body.strength), str(req.body.mfr), str(req.body.manufacturer), str(req.body.hsn), num(req.body.taxPct, 12),
         num(req.body.mrp, 0), num(req.body.purchasePrice, 0), num(req.body.reorderLevel, 10), str(req.body.scheduleType),
-        str(req.body.packSize), Math.max(1, upp));
+        str(req.body.packSize), Math.max(1, upp), rxRequired);
   audit.log(req, 'create', 'drug', info.lastInsertRowid);
   res.status(201).json(db.prepare('SELECT * FROM drugs WHERE id = ?').get(info.lastInsertRowid));
 }));
 
 router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
+  ensureDrugRxColumn();
   const id = int(req.params.id);
   const drug = db.prepare('SELECT * FROM drugs WHERE id = ?').get(id);
   if (!drug) throw notFound('Drug not found');
@@ -223,18 +267,21 @@ router.put('/drugs/:id', requireRole('pharmacy'), wrap((req, res) => {
     units_per_pack: Math.max(1, upp),
     category: str(req.body.category, drug.category),
     barcode: str(req.body.barcode, drug.barcode),
+    rx_required: req.body.rxRequired !== undefined
+      ? ((req.body.rxRequired === true || req.body.rxRequired === 1 || req.body.rxRequired === '1' || req.body.rxRequired === 'true' || req.body.rxRequired === 'on') ? 1 : 0)
+      : (drug.rx_required ? 1 : 0),
   };
 
   db.prepare(
     `UPDATE drugs SET code = ?, name = ?, generic_name = ?, combo = ?, form = ?, strength = ?,
             mfr = ?, manufacturer = ?, hsn = ?, tax_pct = ?, mrp = ?,
             purchase_price = ?, reorder_level = ?, schedule_type = ?,
-            pack_size = ?, units_per_pack = ?, category = ?, barcode = ?
+            pack_size = ?, units_per_pack = ?, category = ?, barcode = ?, rx_required = ?
       WHERE id = ?`
   ).run(fields.code, fields.name, fields.generic_name, fields.combo, fields.form, fields.strength,
         fields.mfr, fields.manufacturer, fields.hsn, fields.tax_pct, fields.mrp,
         fields.purchase_price, fields.reorder_level, fields.schedule_type,
-        fields.pack_size, fields.units_per_pack, fields.category, fields.barcode, id);
+        fields.pack_size, fields.units_per_pack, fields.category, fields.barcode, fields.rx_required, id);
 
   // When updating prices or details on the drug master, keep active batches aligned
   try {
@@ -322,7 +369,7 @@ router.get('/queue', rxRoles, wrap((req, res) => {
   const rows = db.prepare(
     `SELECT s.id AS sheet_id, s.rx_no, s.created_at,
             v.id AS visit_id, v.visit_no, v.status AS visit_status, v.token_no,
-            p.id AS patient_id, p.uhid, p.phone,
+            p.id AS patient_id, p.uhid, p.age_years, p.gender, p.phone,
             (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.allergies,
             p.pharmacy_name, u.name AS doctor_name, dp.doctor_code,
             COUNT(rx.id) AS pending_items,
@@ -788,6 +835,8 @@ router.post('/counter-sale/holds', requireRole('pharmacy', 'pharmacy_sales'), wr
       drugName: drug.name,
       qty,
       unit: str(it.unit) || null,
+      discMode: str(it.discMode) === 'pct' ? 'pct' : 'amount',
+      discValue: Math.max(num(it.discValue, 0), 0),
     });
   }
 
@@ -894,11 +943,12 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
 
     const asked = money(req.body.discount, 0);
     if (asked < 0) throw badRequest('A discount cannot be negative.');
-    const mrpTotal = pharmacy.round2(lines.reduce((a, l) => a + l.listTotal, 0));
-    if (asked > mrpTotal) {
-      throw badRequest(`That is more than the bill. At most ${mrpTotal.toFixed(2)} can be taken off.`);
+    const afterRow = lines.map((l) => pharmacy.round2(Math.max(l.listTotal - (l.rowDiscount || 0), 0)));
+    const remainingTotal = pharmacy.round2(afterRow.reduce((a, n) => a + n, 0));
+    if (asked > remainingTotal + 0.009) {
+      throw badRequest(`That is more than the remaining bill. At most ${remainingTotal.toFixed(2)} can be taken off.`);
     }
-    const shares = pharmacy.apportion(lines.map((l) => l.listTotal), asked);
+    const billShares = pharmacy.apportion(afterRow, Math.min(asked, remainingTotal));
 
     let gross = 0;
     let tax = 0;
@@ -906,8 +956,9 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
     lines.forEach((l, idx) => {
       // MRP already contains the GST, so it is extracted, never added on top —
       // and it is extracted from what the customer actually pays for the line.
+      const lineDiscount = pharmacy.round2((l.rowDiscount || 0) + billShares[idx]);
       const g = pharmacy.gstOnLine({
-        mrp: l.unitPrice, qty: l.billQty, taxPct: l.drug.tax_pct, discount: shares[idx],
+        mrp: l.unitPrice, qty: l.billQty, taxPct: l.drug.tax_pct, discount: lineDiscount,
       });
       gross += g.taxable;
       tax += g.tax;
@@ -958,6 +1009,297 @@ router.post('/counter-sale', requireRole('pharmacy', 'pharmacy_sales'), wrap((re
     balance: pharmacy.round2(out.net - out.paid),
     scheduledMedicines: scheduled,
   });
+}));
+
+// ----------------------------------------------------- counter sale returns
+let returnTablesReady = false;
+function ensureReturnTables() {
+  if (returnTablesReady) return;
+  if (config.dbEngine === 'mysql') {
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_returns (
+      id              INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      return_no       VARCHAR(100) NOT NULL UNIQUE,
+      sale_id         INT NOT NULL,
+      bill_no         VARCHAR(100) NOT NULL,
+      customer_name   VARCHAR(255) DEFAULT NULL,
+      customer_phone  VARCHAR(100) DEFAULT NULL,
+      refund_amount   DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      refund_mode     VARCHAR(40) NOT NULL DEFAULT 'cash',
+      reason          TEXT DEFAULT NULL,
+      branch_id       INT DEFAULT NULL,
+      created_by      INT DEFAULT NULL,
+      created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_ph_ret_sale (sale_id),
+      KEY idx_ph_ret_bill (bill_no)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_return_items (
+      id              INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      return_id       INT NOT NULL,
+      sale_item_id    INT NOT NULL,
+      drug_id         INT NOT NULL,
+      batch_id        INT NOT NULL,
+      drug_name       VARCHAR(255) NOT NULL,
+      batch_no        VARCHAR(100) DEFAULT NULL,
+      expiry_date     VARCHAR(40) DEFAULT NULL,
+      qty             DECIMAL(12,4) NOT NULL DEFAULT 0,
+      pack_qty        DECIMAL(12,6) NOT NULL DEFAULT 0,
+      unit            VARCHAR(40) DEFAULT NULL,
+      unit_mrp        DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      refund_amount   DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      KEY idx_ph_ret_it_ret (return_id),
+      KEY idx_ph_ret_it_si (sale_item_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  } else {
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_returns (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      return_no       TEXT NOT NULL UNIQUE,
+      sale_id         INTEGER NOT NULL REFERENCES pharmacy_sales(id),
+      bill_no         TEXT NOT NULL,
+      customer_name   TEXT,
+      customer_phone  TEXT,
+      refund_amount   REAL NOT NULL DEFAULT 0,
+      refund_mode     TEXT NOT NULL DEFAULT 'cash',
+      reason          TEXT,
+      branch_id       INTEGER REFERENCES branches(id),
+      created_by      INTEGER REFERENCES users(id),
+      created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ph_ret_sale ON pharmacy_returns(sale_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ph_ret_bill ON pharmacy_returns(bill_no)');
+    db.exec(`CREATE TABLE IF NOT EXISTS pharmacy_return_items (
+      id              INTEGER PRIMARY KEY AUTOINCREMENT,
+      return_id       INTEGER NOT NULL REFERENCES pharmacy_returns(id),
+      sale_item_id    INTEGER NOT NULL,
+      drug_id         INTEGER NOT NULL,
+      batch_id        INTEGER NOT NULL,
+      drug_name       TEXT NOT NULL,
+      batch_no        TEXT,
+      expiry_date     TEXT,
+      qty             REAL NOT NULL DEFAULT 0,
+      pack_qty        REAL NOT NULL DEFAULT 0,
+      unit            TEXT,
+      unit_mrp        REAL NOT NULL DEFAULT 0,
+      refund_amount   REAL NOT NULL DEFAULT 0
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ph_ret_it_ret ON pharmacy_return_items(return_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_ph_ret_it_si ON pharmacy_return_items(sale_item_id)');
+  }
+  returnTablesReady = true;
+}
+
+router.get('/counter-sale/returns', rxRoles, wrap((req, res) => {
+  ensureReturnTables();
+  const q = str(req.query.q, '');
+  const like = `%${q}%`;
+  const rows = db.prepare(
+    `SELECT r.*, u.name AS by_name,
+            (SELECT COUNT(*) FROM pharmacy_return_items i WHERE i.return_id = r.id) AS item_count
+       FROM pharmacy_returns r
+       LEFT JOIN users u ON u.id = r.created_by
+      WHERE (? = '' OR r.return_no LIKE ? OR r.bill_no LIKE ?
+             OR COALESCE(r.customer_name,'') LIKE ? OR COALESCE(r.customer_phone,'') LIKE ?)
+      ORDER BY r.id DESC LIMIT 200`
+  ).all(q, like, like, like, like);
+  const itemsOf = db.prepare('SELECT * FROM pharmacy_return_items WHERE return_id = ? ORDER BY id');
+  for (const r of rows) r.items = itemsOf.all(r.id);
+  res.json(rows);
+}));
+
+router.get('/counter-sale/return-lookup', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureReturnTables();
+  const billNo = str(req.query.billNo, '').trim();
+  if (!billNo) throw badRequest('Enter the invoice / bill number.');
+  const sale = db.prepare(
+    `SELECT s.*, u.name AS by_name
+       FROM pharmacy_sales s
+       LEFT JOIN users u ON u.id = s.created_by
+      WHERE LOWER(s.bill_no) = LOWER(?) AND s.sale_type = 'counter'
+      ORDER BY s.id DESC LIMIT 1`
+  ).get(billNo);
+  if (!sale) throw notFound(`No counter sale invoice found for "${billNo}".`);
+
+  const rawItems = db.prepare(
+    `SELECT i.*, dr.form, dr.strength, dr.pack_size, dr.units_per_pack
+       FROM pharmacy_sale_items i
+       LEFT JOIN drugs dr ON dr.id = i.drug_id
+      WHERE i.sale_id = ?
+      ORDER BY i.id`
+  ).all(sale.id);
+
+  const returnedMap = new Map();
+  for (const rr of db.prepare(
+    `SELECT ri.sale_item_id, COALESCE(SUM(ri.qty), 0) AS qty
+       FROM pharmacy_return_items ri
+       JOIN pharmacy_returns r ON r.id = ri.return_id
+      WHERE r.sale_id = ?
+      GROUP BY ri.sale_item_id`
+  ).all(sale.id)) {
+    returnedMap.set(Number(rr.sale_item_id), Number(rr.qty || 0));
+  }
+
+  const items = rawItems.map((it) => {
+    const soldQty = Number(it.qty || 0);
+    const returnedQty = pharmacy.round2(returnedMap.get(Number(it.id)) || 0);
+    const returnableQty = pharmacy.round2(Math.max(0, soldQty - returnedQty));
+    const unitRefund = soldQty > 0 ? pharmacy.round2(Number(it.amount || 0) / soldQty) : 0;
+    return {
+      ...it,
+      sold_qty: soldQty,
+      returned_qty: returnedQty,
+      returnable_qty: returnableQty,
+      unit_refund: unitRefund,
+    };
+  });
+
+  const previousReturns = db.prepare(
+    `SELECT r.*, u.name AS by_name
+       FROM pharmacy_returns r LEFT JOIN users u ON u.id = r.created_by
+      WHERE r.sale_id = ? ORDER BY r.id DESC`
+  ).all(sale.id);
+
+  res.json({ sale, items, previousReturns });
+}));
+
+router.post('/counter-sale/returns', requireRole('pharmacy', 'pharmacy_sales'), wrap((req, res) => {
+  ensureReturnTables();
+  const billNo = str(req.body.billNo, '').trim();
+  const saleId = req.body.saleId ? int(req.body.saleId) : null;
+  const sale = saleId
+    ? db.prepare("SELECT * FROM pharmacy_sales WHERE id = ? AND sale_type = 'counter'").get(saleId)
+    : db.prepare("SELECT * FROM pharmacy_sales WHERE LOWER(bill_no) = LOWER(?) AND sale_type = 'counter' ORDER BY id DESC LIMIT 1").get(billNo);
+  if (!sale) throw notFound('Counter sale invoice not found.');
+  if (sale.status === 'cancelled') throw conflict('Cancelled invoices cannot be returned.');
+
+  const requested = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!requested.length) throw badRequest('Select at least one medicine quantity to return.');
+
+  const reason = str(req.body.reason) || null;
+  const refundMode = str(req.body.refundMode, 'cash') || 'cash';
+  const returnNo = generate('pharmacyReturn');
+
+  const out = db.transaction(() => {
+    const returnedMap = new Map();
+    for (const rr of db.prepare(
+      `SELECT ri.sale_item_id, COALESCE(SUM(ri.qty), 0) AS qty
+         FROM pharmacy_return_items ri
+         JOIN pharmacy_returns r ON r.id = ri.return_id
+        WHERE r.sale_id = ?
+        GROUP BY ri.sale_item_id`
+    ).all(sale.id)) {
+      returnedMap.set(Number(rr.sale_item_id), Number(rr.qty || 0));
+    }
+
+    const prepared = [];
+    let totalRefund = 0;
+
+    for (const reqIt of requested) {
+      const saleItemId = int(reqIt.saleItemId);
+      const qty = num(reqIt.qty, 0);
+      if (!(qty > 0)) continue;
+
+      const si = db.prepare(
+        `SELECT i.*, dr.form, dr.strength, dr.pack_size, dr.units_per_pack
+           FROM pharmacy_sale_items i
+           LEFT JOIN drugs dr ON dr.id = i.drug_id
+          WHERE i.id = ? AND i.sale_id = ?`
+      ).get(saleItemId, sale.id);
+      if (!si) throw notFound(`Invoice line #${saleItemId} not found.`);
+
+      const soldQty = Number(si.qty || 0);
+      const already = Number(returnedMap.get(Number(si.id)) || 0);
+      const maxRet = pharmacy.round2(Math.max(0, soldQty - already));
+      if (qty > maxRet + 0.0001) {
+        throw badRequest(`Cannot return ${qty} of ${si.drug_name}; only ${maxRet} remaining on ${sale.bill_no}.`);
+      }
+
+      const meta = pharmacy.drugUnitMeta(si);
+      const upp = meta.units_per_pack;
+      const wholePack = upp > 1 && isWholePackUnit(si.unit);
+      const packQty = wholePack ? pharmacy.round6(qty) : (upp > 1 ? pharmacy.round6(qty / upp) : pharmacy.round6(qty));
+      const lineRefund = soldQty > 0 ? pharmacy.round2((Number(si.amount || 0) * qty) / soldQty) : 0;
+      totalRefund = pharmacy.round2(totalRefund + lineRefund);
+
+      prepared.push({ si, qty: pharmacy.round2(qty), packQty, lineRefund, meta, wholePack });
+    }
+
+    if (!prepared.length) throw badRequest('Enter a return quantity greater than 0.');
+
+    const retInfo = db.prepare(
+      `INSERT INTO pharmacy_returns
+         (return_no, sale_id, bill_no, customer_name, customer_phone, refund_amount,
+          refund_mode, reason, branch_id, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      returnNo, sale.id, sale.bill_no, sale.customer_name || null, sale.customer_phone || null,
+      totalRefund, refundMode, reason, req.branchId ?? null, req.user.id
+    );
+    const returnId = retInfo.lastInsertRowid;
+
+    for (const p of prepared) {
+      db.prepare(
+        `INSERT INTO pharmacy_return_items
+           (return_id, sale_item_id, drug_id, batch_id, drug_name, batch_no, expiry_date,
+            qty, pack_qty, unit, unit_mrp, refund_amount)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        returnId, p.si.id, p.si.drug_id, p.si.batch_id, p.si.drug_name, p.si.batch_no,
+        p.si.expiry_date, p.qty, p.packQty, p.si.unit || p.meta.unit_label, p.si.mrp, p.lineRefund
+      );
+
+      // Put returned medicine back into the exact batch it came from.
+      db.prepare(
+        'UPDATE drug_batches SET qty_available = ROUND(qty_available + ?, 6) WHERE id = ?'
+      ).run(p.packQty, p.si.batch_id);
+
+      const unitTxt = p.wholePack
+        ? `${p.qty} ${p.meta.pack_label}(s)`
+        : `${p.qty} ${p.si.unit || p.meta.unit_label}`;
+      pharmacy.writeLedger({
+        drugId: p.si.drug_id,
+        batchId: p.si.batch_id,
+        txnType: 'return',
+        qtyDelta: p.packQty,
+        refType: 'pharmacy_return',
+        refId: returnId,
+        userId: req.user.id,
+        notes: `Return bill ${returnNo} (Invoice ${sale.bill_no}) — ${unitTxt}${reason ? ` · ${reason}` : ''}`,
+      });
+    }
+
+    // Check if the entire invoice has now been returned.
+    const allItems = db.prepare('SELECT id, qty FROM pharmacy_sale_items WHERE sale_id = ?').all(sale.id);
+    const afterMap = new Map();
+    for (const rr of db.prepare(
+      `SELECT ri.sale_item_id, COALESCE(SUM(ri.qty), 0) AS qty
+         FROM pharmacy_return_items ri
+         JOIN pharmacy_returns r ON r.id = ri.return_id
+        WHERE r.sale_id = ?
+        GROUP BY ri.sale_item_id`
+    ).all(sale.id)) {
+      afterMap.set(Number(rr.sale_item_id), Number(rr.qty || 0));
+    }
+    const fullyReturned = allItems.length > 0 && allItems.every(
+      (it) => (afterMap.get(Number(it.id)) || 0) >= Number(it.qty || 0) - 0.0001
+    );
+    if (fullyReturned) {
+      db.prepare("UPDATE pharmacy_sales SET status = 'returned' WHERE id = ?").run(sale.id);
+    }
+
+    return { returnId, returnNo, totalRefund, fullyReturned, itemsCount: prepared.length };
+  })();
+
+  audit.log(req, 'counter_return', 'pharmacy_return', out.returnId, {
+    returnNo: out.returnNo, billNo: sale.bill_no, refund: out.totalRefund, items: out.itemsCount,
+  });
+
+  const created = db.prepare(
+    `SELECT r.*, u.name AS by_name
+       FROM pharmacy_returns r LEFT JOIN users u ON u.id = r.created_by
+      WHERE r.id = ?`
+  ).get(out.returnId);
+  created.items = db.prepare('SELECT * FROM pharmacy_return_items WHERE return_id = ? ORDER BY id').all(out.returnId);
+
+  res.status(201).json({ returnBill: created, fullyReturned: out.fullyReturned });
 }));
 
 router.get('/sales', rxRoles, wrap((req, res) => {

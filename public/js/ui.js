@@ -153,6 +153,24 @@
         return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       }
     },
+    /** Compact age + gender string, e.g. '44M', '32F', '44', 'M', or ''. */
+    ageSex(p) {
+      if (!p) return '';
+      let age = p.age_years != null && p.age_years !== '' ? p.age_years : '';
+      if (age === '' && p.dob) {
+        const b = parse(p.dob);
+        if (b) {
+          const now = new Date();
+          let y = now.getFullYear() - b.getFullYear();
+          const m = now.getMonth() - b.getMonth();
+          if (m < 0 || (m === 0 && now.getDate() < b.getDate())) y -= 1;
+          if (y >= 0 && y < 150) age = y;
+        }
+      }
+      const g = String(p.gender || '').trim();
+      const sex = g ? g.charAt(0).toUpperCase() : '';
+      return `${age}${sex}`;
+    },
     /** '14:30' → '2:30 PM'. */
     to12h(hhmm) {
       const [h, m] = String(hhmm || '').split(':').map(Number);
@@ -186,7 +204,7 @@
      * Open a modal. `render` returns HTML for the body; `footer` returns HTML
      * for the action row. Buttons are wired by `[data-act]`.
      */
-    modal({ title, body, footer = '', size = '', onMount, onAction, onClose }) {
+    modal({ title, body, footer = '', size = '', onMount, onAction, onClose, beforeClose }) {
       const root = document.getElementById('modal-root');
       // Modals stack: a confirmation opened from inside a modal sits on top of
       // it, and dismissing the confirmation returns you to what you were doing.
@@ -205,8 +223,19 @@
       const backdrop = holder.firstElementChild;
       root.appendChild(backdrop);
 
+      let closing = false;
       const onKey = (e) => { if (e.key === 'Escape' && UI._modals[UI._modals.length - 1] === close) close(); };
-      const close = () => {
+      const close = async (force = false) => {
+        if (!force && beforeClose && !closing) {
+          closing = true;
+          try {
+            const allow = await beforeClose();
+            if (allow === false) { closing = false; return; }
+          } catch (_) {
+            closing = false;
+            return;
+          }
+        }
         document.removeEventListener('keydown', onKey);
         const i = UI._modals.indexOf(close);
         if (i !== -1) UI._modals.splice(i, 1);
@@ -228,7 +257,7 @@
         btn.disabled = true;
         try {
           const keep = await onAction(act, backdrop.querySelector('.modal'), btn);
-          if (keep !== 'keep') close();
+          if (keep !== 'keep') close(true);
         } catch (err) {
           UI.err(err.message);
         } finally {

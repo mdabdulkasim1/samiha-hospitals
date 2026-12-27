@@ -30,6 +30,7 @@ const PANELS = [
   ['IRONPROF', 'Iron Deficiency Profile', 'Blood tests', 'Serum', 'See individual parameters', 24],
   ['LFT-ADV', 'Liver Function Test (Advanced)', 'Blood tests', 'Serum', 'See individual parameters', 12],
   ['RFT-GFR', 'Renal Function Test with eGFR', 'Blood tests', 'Serum', 'See individual parameters', 12],
+  ['ELEC-SER', 'Electrolytes Serum (NA/K/CL/HCO3)', 'Clinical Biochemistry', 'Serum', 'See individual parameters', 6],
 ];
 
 /** Tests the report gave on their own, billable in their own right. */
@@ -147,6 +148,12 @@ const COMPONENTS = [
   ['UR-ALB', 'Albumin', 'URINE', 'Urine', null, null, null, 'Nil'],
   ['UR-SUG', 'Sugar', 'URINE', 'Urine', null, null, null, 'Nil'],
   ['UR-DEP', 'Deposits', 'URINE', 'Urine', null, null, null, 'Nil'],
+
+  // ------------------------------------ Electrolytes Serum (NA/K/CL/HCO3)
+  ['ELEC-NA', 'Sodium (Na+)', 'ELEC-SER', 'Serum', 'mmol/L', 135.0, 145.0, null],
+  ['ELEC-K', 'Potassium (K+)', 'ELEC-SER', 'Serum', 'mmol/L', 3.5, 5.3, null],
+  ['ELEC-CL', 'Chloride (Cl-)', 'ELEC-SER', 'Serum', 'mEq/L', 95, 105, null],
+  ['ELEC-HCO3', 'Bicarbonate (HCO3-)', 'ELEC-SER', 'Serum', 'mEq/L', 20, 26, null],
 ];
 
 

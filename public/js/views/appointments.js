@@ -66,8 +66,11 @@
           { label: 'Time', render: (a) => a.has_time === 0 ? '<span class="muted">Anytime</span>' : `<b>${UI.esc(UI.time(a.scheduled_at))}</b>` },
           { label: 'Token', render: (a) => `<span class="badge crimson">#${UI.esc(a.token_no || '—')}</span>` },
           { label: 'Ref', render: (a) => `<code>${UI.esc(a.appt_no)}</code>` },
-          { label: 'Patient', render: (a) => `<b>${UI.esc(a.display_name)}</b>` +
-            `<div class="muted small">${UI.esc(a.uhid || 'Not registered')} · ${UI.esc(a.patient_phone || a.guest_phone || '')}</div>` },
+          { label: 'Patient', render: (a) => {
+            const as = UI.ageSex(a);
+            return `<b>${UI.esc(a.display_name)}</b>` +
+              `<div class="muted small">${UI.esc(a.uhid || 'Not registered')}${as ? ' · ' + UI.esc(as) : ''}${(a.patient_phone || a.guest_phone) ? ' · ' + UI.esc(a.patient_phone || a.guest_phone) : ''}</div>`;
+          } },
           { label: 'Doctor', render: (a) => `${UI.esc(a.doctor_name || '—')}<div class="muted small">${UI.esc(a.department_name || '')}</div>` },
           { label: 'Source', render: (a) => UI.badge(UI.titleise(a.source), a.source === 'whatsapp' ? 'wa' : 'info') },
           { label: 'Status', filterable: false, render: (a) => UI.statusBadge(a.status) },
@@ -115,8 +118,11 @@
         <span class="muted small">Came for a test, not for a doctor</span></div>
         <div class="card-body tight">${UI.table([
     { label: 'Order', render: (o) => `<code>${UI.esc(o.order_no)}</code>` },
-    { label: 'Patient', render: (o) => `<b>${UI.esc(o.patient_name)}</b>`
-      + `<div class="muted small">${UI.esc(o.uhid)}</div>` },
+    { label: 'Patient', render: (o) => {
+      const as = UI.ageSex(o);
+      return `<b>${UI.esc(o.patient_name)}</b>`
+        + `<div class="muted small">${UI.esc(o.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+    } },
     { label: 'Referred by', render: (o) => UI.esc(o.referral || '—') },
     { label: 'Asked for', render: (o) => (o.tests
       ? `<div class="small">${UI.esc(o.tests)}</div>`

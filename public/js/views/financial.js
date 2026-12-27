@@ -63,7 +63,10 @@
       const host = el.querySelector('#fs-list');
       host.innerHTML = UI.table([
         { label: 'Ref', render: (s) => `<code>${UI.esc(s.screening_no)}</code>` },
-        { label: 'Patient', render: (s) => `<b>${UI.esc(s.patient_name)}</b><div class="muted small">${UI.esc(s.uhid)}</div>` },
+        { label: 'Patient', render: (s) => {
+          const as = UI.ageSex(s);
+          return `<b>${UI.esc(s.patient_name)}</b><div class="muted small">${UI.esc(s.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+        } },
         { label: 'Visit', render: (s) => UI.esc(s.visit_no || '—') },
         { label: 'FPL %', render: (s) => s.fpl_pct !== null ? UI.esc(s.fpl_pct) + '%' : '—' },
         { label: 'Band', render: (s) => s.sliding_scale_band ? UI.badge('Band ' + s.sliding_scale_band, 'teal') : '—' },

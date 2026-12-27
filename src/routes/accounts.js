@@ -34,7 +34,7 @@ const router = express.Router();
 /** Who may write the book down. */
 const entryRoles = requireRole('cashier', 'counselor');
 /** Who may read it as a whole. */
-const overviewRoles = requireRole('counselor');
+const overviewRoles = requireRole('cashier', 'counselor');
 
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;

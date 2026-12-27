@@ -86,38 +86,64 @@
               <div class="card-body tight" id="t-list"></div></div>`;
 
           const host = body.querySelector('#t-list');
-          host.innerHTML = UI.table([
-            { label: 'Time', render: (r) => `<b>${UI.esc(UI.time(r.at))}</b>` +
-              (r.token_no ? `<div class="muted small">Token ${UI.esc(r.token_no)}</div>` : '') },
-            { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name || '—')}</b>` +
-              `<div class="muted small">${UI.esc(r.uhid || 'not registered')}${
-                r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
-            { label: 'Doctor', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
-            { label: 'Where', render: (r) => (r.visit_status
-              ? UI.statusBadge(r.visit_status)
-              : `<span class="muted small">${UI.esc(LABEL[r.state][2])}</span>`) },
-            { label: 'Bill', render: (r) => (r.invoice_no
-              ? `<code>${UI.esc(r.invoice_no)}</code>` : '<span class="muted">—</span>') },
-            { label: 'To collect', num: true, render: (r) => (r.state === 'to_collect'
-              ? `<b style="color:var(--danger)">${UI.money(r.balance)}</b>`
-              : (r.invoice_id ? UI.money(0) : '<span class="muted">—</span>')) },
-            { label: 'Stage', render: (r) => UI.badge(LABEL[r.state][0], LABEL[r.state][1]) },
-            { label: '', render: (r) => (r.visit_id
-              ? `<button class="btn sm" data-visit="${r.visit_id}">${
-                  r.state === 'to_collect' ? 'Collect' : 'Open'}</button>`
-              : (r.invoice_id
-                ? `<button class="btn sm" data-invoice="${r.invoice_id}">${
+          let typeVal = '';
+          const drawToday = () => {
+            const filtered = typeVal === 'diagnosis'
+              ? pending.rows.filter((r) => r.has_diagnosis)
+              : (typeVal === 'fees' ? pending.rows.filter((r) => r.has_fees) : pending.rows);
+            const filterHtml = `
+              <div class="dt-filter-item">
+                <select id="t-type" class="dt-filter" title="Filter by Type" aria-label="Filter by Type">
+                  <option value="">All types</option>
+                  <option value="diagnosis"${typeVal === 'diagnosis' ? ' selected' : ''}>Diagnosis</option>
+                  <option value="fees"${typeVal === 'fees' ? ' selected' : ''}>Fees</option>
+                </select>
+              </div>`;
+            host.innerHTML = UI.table([
+              { label: 'Time', render: (r) => `<b>${UI.esc(UI.time(r.at))}</b>` +
+                (r.token_no ? `<div class="muted small">Token ${UI.esc(r.token_no)}</div>` : '') },
+              { label: 'Patient', render: (r) => {
+                const as = UI.ageSex(r);
+                return `<b>${UI.esc(r.patient_name || '—')}</b>` +
+                  `<div class="muted small">${UI.esc(r.uhid || 'not registered')}${as ? ' · ' + UI.esc(as) : ''}${
+                    r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>`;
+              } },
+              { label: 'Doctor', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
+              { label: 'Where', render: (r) => (r.visit_status
+                ? UI.statusBadge(r.visit_status)
+                : `<span class="muted small">${UI.esc(LABEL[r.state][2])}</span>`) },
+              { label: 'Bill', render: (r) => (r.invoice_no
+                ? `<code>${UI.esc(r.invoice_no)}</code>` : '<span class="muted">—</span>') },
+              { label: 'To collect', num: true, render: (r) => (r.state === 'to_collect'
+                ? `<b style="color:var(--danger)">${UI.money(r.balance)}</b>`
+                : (r.invoice_id ? UI.money(0) : '<span class="muted">—</span>')) },
+              { label: 'Stage', render: (r) => UI.badge(LABEL[r.state][0], LABEL[r.state][1]) },
+              { label: '', render: (r) => (r.visit_id
+                ? `<button class="btn sm" data-visit="${r.visit_id}">${
                     r.state === 'to_collect' ? 'Collect' : 'Open'}</button>`
-                : (r.patient_id
-                  ? `<button class="btn ghost sm" data-bill-for="${r.patient_id}">Raise bill</button>`
-                  : ''))) },
-          ], pending.rows, {
-            emptyText: 'Nobody is booked and nobody has walked in today.',
-            exportName: 'billing-pending',
-            footerSummary: invoiceFooterSummary,
-          });
+                : (r.invoice_id
+                  ? `<button class="btn sm" data-invoice="${r.invoice_id}">${
+                      r.state === 'to_collect' ? 'Collect' : 'Open'}</button>`
+                  : (r.patient_id
+                    ? `<button class="btn ghost sm" data-bill-for="${r.patient_id}">Raise bill</button>`
+                    : ''))) },
+            ], filtered, {
+              emptyText: typeVal ? 'No matching entries for this filter.' : 'Nobody is booked and nobody has walked in today.',
+              exportName: 'billing-pending',
+              prependFilters: filterHtml,
+              keepBar: true,
+              footerSummary: invoiceFooterSummary,
+            });
+          };
+          drawToday();
           if (!host._bPendBound) {
             host._bPendBound = true;
+            host.addEventListener('change', (e) => {
+              if (e.target.id === 't-type') {
+                typeVal = e.target.value;
+                drawToday();
+              }
+            });
             host.addEventListener('click', (e) => {
               const v = e.target.closest('[data-visit]');
               if (v) { APP.navigate('billing', { visitId: v.dataset.visit }); return; }
@@ -205,6 +231,7 @@
           body.innerHTML = `<div class="card"><div class="card-body tight" id="i-list"></div></div>`;
           const host = body.querySelector('#i-list');
           let statusVal = params.status || '';
+          let typeVal = params.type || '';
           const invDr = UI.dateRangeFilter({
             id: 'i-date',
             initialFrom: params.from || params.date || '',
@@ -217,6 +244,14 @@
 
           const renderFilters = () => `
             ${invDr.render()}
+            <div class="dt-filter-item">
+              <select id="i-type" class="dt-filter" title="Filter by Type" aria-label="Filter by Type">
+                <option value="">All types</option>
+                <option value="diagnosis"${typeVal === 'diagnosis' ? ' selected' : ''}>Diagnosis</option>
+                <option value="fees"${typeVal === 'fees' ? ' selected' : ''}>Fees</option>
+                <option value="pharmacy"${typeVal === 'pharmacy' ? ' selected' : ''}>Pharmacy</option>
+              </select>
+            </div>
             <div class="dt-filter-item">
               <select id="i-status" class="dt-filter" title="Filter by Status" aria-label="Filter by Status">
                 <option value="">All statuses</option>
@@ -238,12 +273,16 @@
                 from: d.from,
                 to: d.to,
                 status: statusVal,
+                type: typeVal,
                 limit: 500,
               }));
             }
             host.innerHTML = UI.table([
               { label: 'Invoice', render: (i) => `<code>${UI.esc(i.invoice_no)}</code>` },
-              { label: 'Patient', render: (i) => `<b>${UI.esc(i.patient_name)}</b><div class="muted small">${UI.esc(i.uhid)}</div>` },
+              { label: 'Patient', render: (i) => {
+                const as = UI.ageSex(i);
+                return `<b>${UI.esc(i.patient_name)}</b><div class="muted small">${UI.esc(i.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+              } },
               { label: 'Source', render: (i) => UI.esc(i.visit_no || i.ip_no || UI.titleise(i.kind)) },
               { label: 'Date', render: (i) => UI.esc(UI.date(i.created_at)) },
               { label: 'Gross', num: true, render: (i) => UI.money(i.gross) },
@@ -289,6 +328,9 @@
             if (e.target.id === 'i-status') {
               statusVal = e.target.value;
               drawInvoices();
+            } else if (e.target.id === 'i-type') {
+              typeVal = e.target.value;
+              drawInvoices();
             }
           });
           drawInvoices();
@@ -299,7 +341,10 @@
           const host = body.querySelector('#p-list');
           host.innerHTML = UI.table([
             { label: 'Agreement', render: (p) => `<code>${UI.esc(p.agreement_no)}</code>` },
-            { label: 'Patient', render: (p) => `<b>${UI.esc(p.patient_name)}</b><div class="muted small">${UI.esc(p.uhid)} · ${UI.esc(p.phone || '')}</div>` },
+            { label: 'Patient', render: (p) => {
+              const as = UI.ageSex(p);
+              return `<b>${UI.esc(p.patient_name)}</b><div class="muted small">${UI.esc(p.uhid)}${as ? ' · ' + UI.esc(as) : ''}${p.phone ? ' · ' + UI.esc(p.phone) : ''}</div>`;
+            } },
             { label: 'Invoice', key: 'invoice_no' },
             { label: 'Financed', num: true, render: (p) => UI.money(p.total_amount) },
             { label: 'Instalments', render: (p) => `${UI.esc(p.installments)} × ${UI.money(p.installment_amount)} (${UI.esc(p.frequency)})` },

@@ -141,6 +141,23 @@ const INTERVALS = {
     lowNote: 'Weakness, cramps and arrhythmia. Check for diuretics, vomiting and diarrhoea.',
     highNote: 'Confirm on a fresh, unhaemolysed sample before acting — haemolysis in the tube '
       + 'raises potassium on its own.' }),
+  'ELEC-SER': {
+    kind: 'descriptive', discipline: BIO, sample: 'Serum',
+    interpretation:
+      'Serum electrolytes are essential for maintaining fluid balance, acid-base status, and neuromuscular function. '
+      + 'Sodium (Na) reflects water balance and osmolarity; elevated levels suggest dehydration or hyperaldosteronism, '
+      + 'while reduced levels may indicate hyponatremia due to renal, endocrine, or fluid overload states. '
+      + 'Potassium (K) is critical for cardiac and muscle function; hyperkalemia may result from renal impairment or tissue breakdown, '
+      + 'whereas hypokalemia is often due to gastrointestinal losses or diuretic use. '
+      + 'Chloride (Cl) helps regulate acid-base equilibrium; abnormalities often parallel sodium changes or indicate metabolic disturbances. '
+      + 'Bicarbonate (HCO3) represents the metabolic component of acid-base balance; low levels are seen in metabolic acidosis, '
+      + 'while elevated levels occur in metabolic alkalosis or compensatory states. '
+      + 'Interpretation should always be integrated with clinical findings and arterial blood gas analysis when acid-base disorders are suspected.',
+  },
+  'ELEC-NA': num('mmol/L', 135.0, 145.0, { discipline: BIO, method: 'ISE', sample: 'Serum' }),
+  'ELEC-K': num('mmol/L', 3.5, 5.3, { discipline: BIO, method: 'ISE', sample: 'Serum' }),
+  'ELEC-CL': num('mEq/L', 95, 105, { discipline: BIO, method: 'ISE', sample: 'Serum' }),
+  'ELEC-HCO3': num('mEq/L', 20, 26, { discipline: BIO, method: 'ISE', sample: 'Serum' }),
   'SO-ACIDPHOSPH': num('U/L', null, 6.5, { discipline: BIO, method: 'Colorimetric',
     sample: 'Serum' }),
   'SO-AMMONIA': num('µmol/L', 11, 51, { discipline: BIO, method: 'Enzymatic',

@@ -25,7 +25,7 @@
   const today = () => new Date().toISOString().slice(0, 10);
   const thisMonth = () => new Date().toISOString().slice(0, 7);
   /** Management: the owner and the administrator, nobody else. */
-  const isManagement = () => Boolean(APP.user && ['owner', 'admin'].includes(APP.user.role));
+  const isManagement = () => Boolean(APP.user && ['owner', 'admin', 'cashier'].includes(APP.user.role));
 
   let catalogue = null;
   const loadCatalogue = async (force) => {

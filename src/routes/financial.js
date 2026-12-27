@@ -31,7 +31,7 @@ router.get('/screenings', screeningRoles, wrap((req, res) => {
   const status = str(req.query.status);
   const rows = db.prepare(
     `SELECT fs.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
-            p.phone, p.whatsapp, u.name AS counselor_name, v.visit_no, ap.name AS program_name
+            p.age_years, p.gender, p.phone, p.whatsapp, u.name AS counselor_name, v.visit_no, ap.name AS program_name
        FROM financial_screenings fs
        JOIN patients p ON p.id = fs.patient_id
        LEFT JOIN users u ON u.id = fs.counselor_id

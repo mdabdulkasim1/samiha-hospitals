@@ -19,9 +19,118 @@
   const WHOLE_PACK_UNITS = new Set(['strip', 'pack', 'bottle', 'vial', 'box', 'ampoule']);
   const isWholePackUnit = (u) => WHOLE_PACK_UNITS.has(String(u || '').toLowerCase().trim());
 
+  function ensureRxAlertStyle() {
+    if (document.getElementById('rx-alert-style')) return;
+    const style = document.createElement('style');
+    style.id = 'rx-alert-style';
+    style.textContent = `
+      @keyframes rxAlertPulse {
+        0%   { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.65); transform: scale(1); }
+        60%  { box-shadow: 0 0 0 7px rgba(220, 38, 38, 0); transform: scale(1.06); }
+        100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); transform: scale(1); }
+      }
+      .rx-alert-wrap {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+        vertical-align: middle;
+        margin-left: 6px;
+      }
+      .rx-alert-dot {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 19px;
+        height: 19px;
+        padding: 0;
+        border: 0;
+        border-radius: 50%;
+        background: #dc2626;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 800;
+        line-height: 1;
+        cursor: pointer;
+        animation: rxAlertPulse 1.6s infinite ease-in-out;
+      }
+      .rx-alert-tip {
+        position: absolute;
+        left: 50%;
+        bottom: calc(100% + 8px);
+        transform: translateX(-50%) translateY(3px);
+        background: #7f1d1d;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        padding: 6px 10px;
+        border-radius: 6px;
+        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.25);
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+        transition: opacity 0.15s ease, transform 0.15s ease;
+        z-index: 50;
+      }
+      .rx-alert-tip::after {
+        content: '';
+        position: absolute;
+        top: 100%;
+        left: 50%;
+        transform: translateX(-50%);
+        border: 5px solid transparent;
+        border-top-color: #7f1d1d;
+      }
+      .rx-alert-wrap:hover .rx-alert-tip,
+      .rx-alert-wrap:focus-within .rx-alert-tip,
+      .rx-alert-wrap.open .rx-alert-tip {
+        opacity: 1;
+        visibility: visible;
+        transform: translateX(-50%) translateY(0);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function rxAlertBadge(msg = 'Have you checked the prescription?') {
+    ensureRxAlertStyle();
+    return `<span class="rx-alert-wrap">
+      <span class="rx-alert-dot" data-rx-tip role="button" tabindex="0" aria-label="${UI.esc(msg)}">!</span>
+      <span class="rx-alert-tip" role="tooltip">${UI.esc(msg)}</span>
+    </span>`;
+  }
+
   function fmtQty(n) {
     const v = UI.round2(n);
     return Number.isInteger(v) ? UI.num(v) : UI.num(v, 2);
+  }
+
+  function fmtTotalUnits(packs, meta) {
+    const units = Number(packs || 0) * meta.upp;
+    return meta.isMl ? fmtQty(units) : UI.num(Math.round(units));
+  }
+
+  function fmtStockCell(packs, meta, { color = '' } = {}) {
+    if (meta.upp > 1) {
+      return `<b${color ? ` style="${color}"` : ''}>${UI.esc(fmtPackBreakdown(packs, meta))}</b>` +
+        `<div class="muted small">${fmtTotalUnits(packs, meta)} ${UI.esc(meta.unitShort)}</div>`;
+    }
+    return color ? `<b style="${color}">${fmtQty(packs)}</b>` : fmtQty(packs);
+  }
+
+  function fmtPackBreakdown(packs, meta) {
+    const upp = meta.upp;
+    const raw = Number(packs) || 0;
+    const sign = raw < 0 ? '-' : '';
+    const totalUnits = Math.round(Math.abs(raw) * upp);
+    const whole = Math.floor(totalUnits / upp);
+    const rem = totalUnits - (whole * upp);
+    const packWord = whole === 1 ? meta.packLabel : meta.packPlural;
+    const unitWord = rem === 1 ? meta.unitLabel : meta.unitPlural;
+    if (whole > 0 && rem > 0) return `${sign}${UI.num(whole)} ${packWord} ${UI.num(rem)} ${unitWord}`;
+    if (whole > 0) return `${sign}${UI.num(whole)} ${packWord}`;
+    if (rem > 0) return `${sign}${UI.num(rem)} ${unitWord}`;
+    return `0 ${meta.packPlural}`;
   }
 
   function parseMlVolume(form, packSize, strength) {
@@ -182,18 +291,31 @@
    * which is what section 15(3)(a) of the CGST Act requires. Only a thermal
    * cash bill settles to the rupee; a prescription bill is paid to the paisa.
    */
+  function rowDiscountRs(item, lineTotal) {
+    const v = Math.max(Number(item && item.discValue) || 0, 0);
+    if (!v) return 0;
+    if (item && item.discMode === 'pct') return UI.round2(lineTotal * (v / 100));
+    return UI.round2(v);
+  }
+
   function billTotals(lines, discount, { roundToRupee = false } = {}) {
     const totals = lines.map((l) => UI.round2(l.total));
     const mrpTotal = UI.round2(totals.reduce((a, n) => a + n, 0));
-    const asked = UI.round2(Math.max(discount, 0));
-    const off = Math.min(asked, mrpTotal);
-    const shares = apportion(totals, off);
+    const rowDiscounts = lines.map((l, i) => Math.min(UI.round2(Math.max(Number(l.rowDiscount) || 0, 0)), totals[i]));
+    const rowTooMuch = lines.some((l, i) => UI.round2(Math.max(Number(l.rowDiscount) || 0, 0)) > totals[i]);
+    const rowDiscSum = UI.round2(rowDiscounts.reduce((a, n) => a + n, 0));
+    const afterRow = totals.map((tot, i) => UI.round2(Math.max(tot - rowDiscounts[i], 0)));
+    const remainingTotal = UI.round2(afterRow.reduce((a, n) => a + n, 0));
+    const askedBill = UI.round2(Math.max(discount, 0));
+    const billOff = Math.min(askedBill, remainingTotal);
+    const shares = apportion(afterRow, billOff);
+    const totalAsked = UI.round2(lines.reduce((a, l) => a + Math.max(Number(l.rowDiscount) || 0, 0), 0) + askedBill);
 
     let taxable = 0;
     let tax = 0;
     lines.forEach((l, i) => {
       const rate = Number(l.taxPct) || 0;
-      const net = Math.max(totals[i] - shares[i], 0);
+      const net = Math.max(afterRow[i] - shares[i], 0);
       const t = UI.round2((net * 100) / (100 + rate));
       taxable = UI.round2(taxable + t);
       tax = UI.round2(tax + UI.round2(net - t));
@@ -201,8 +323,9 @@
 
     const payable = UI.round2(taxable + tax);
     const net = roundToRupee ? Math.round(payable) : payable;
-    return { mrpTotal, asked, discount: off, taxable, tax, payable, net,
-      roundOff: UI.round2(net - payable), tooMuch: asked > mrpTotal };
+    return { mrpTotal, asked: totalAsked, rowDiscount: rowDiscSum, billDiscount: billOff,
+      discount: UI.round2(rowDiscSum + billOff), taxable, tax, payable, net,
+      roundOff: UI.round2(net - payable), tooMuch: rowTooMuch || totalAsked > mrpTotal };
   }
 
   /** The same total, shown the same way, wherever the pharmacy bills. */
@@ -306,7 +429,8 @@
                 <div class="card">
                   <div class="card-head"><h3>Counter sale</h3>
                     <span class="muted small">For anyone buying medicines — they need not be our patient</span>
-                    <span id="cs-hold-badge"></span></div>
+                    <span id="cs-hold-badge"></span>
+                    <button type="button" class="btn ghost sm" id="cs-return">Return</button></div>
                   <div class="card-body">
                     <div class="search-row">
                       <input type="search" id="cs-scan" placeholder="Scan the barcode on the pack…" autofocus>
@@ -318,6 +442,7 @@
                   </div>
                 </div>
                 <div id="cs-holds" class="mt"></div>
+                <div id="cs-returns" class="mt"></div>
               </div>
 
               <div>
@@ -372,6 +497,7 @@
                 const meta = unitMeta(c);
                 return `<b>${UI.esc(c.name)}</b>` +
                   (c.mfr ? ` <span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(c.mfr)}</span>` : '') +
+                  (Number(c.rx_required) === 1 ? rxAlertBadge('Have you checked the prescription?') : '') +
                   `<div class="muted small">${UI.esc(c.strength || '')} ${UI.esc(c.form || '')}` +
                   (meta.upp > 1 ? ` · <span style="color:var(--primary, #008080);font-weight:600">${meta.upp} ${UI.esc(meta.unitShort)}/${UI.esc(meta.packLabel)}</span>` : '') +
                   `${['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase())
@@ -401,15 +527,68 @@
                 const allowFrac = meta.isMl && !whole;
                 return `<input type="number" min="${allowFrac ? '0.1' : '1'}" step="${allowFrac ? 'any' : '1'}" max="${maxVal}" value="${c.qty}" data-qty="${i}" style="width:74px;text-align:right">`;
               } },
-              { label: 'Stock', num: true, render: (c) => {
-                const meta = unitMeta(c);
-                return meta.upp > 1
-                  ? `<b>${fmtQty(c.on_hand * meta.upp)}</b> <span class="muted small">${UI.esc(meta.unitShort)}</span><div class="muted small">(${fmtQty(c.on_hand)} ${UI.esc(meta.packPlural)})</div>`
-                  : `${fmtQty(c.on_hand)}${meta.isMl ? ' <span class="muted small">ml</span>' : ''}`;
+              { label: 'Stock', num: true, render: (c) => fmtStockCell(c.on_hand, unitMeta(c)) },
+              { label: 'Discount', num: true, render: (c, i) => {
+                const mode = c.discMode === 'pct' ? 'pct' : 'amount';
+                const val = c.discValue ? c.discValue : '';
+                const onStyle = 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;font-weight:700';
+                const offStyle = 'background:#fff;color:#334155;border-color:#cbd5e1;font-weight:600';
+                return `<div style="display:inline-flex;flex-direction:column;align-items:flex-end;gap:4px">
+                  <input type="number" min="0" step="0.01" placeholder="0" value="${UI.esc(val)}" data-disc-val="${i}"
+                    style="width:74px;text-align:right;border-radius:8px;padding:6px 10px">
+                  <div role="group" aria-label="Discount type" style="display:inline-flex;width:74px;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px #cbd5e1">
+                    <button type="button" data-disc-mode="${i}" data-mode="amount"
+                      style="flex:1;border:0;padding:4px 0;font-size:12px;line-height:1;cursor:pointer;${mode === 'amount' ? onStyle : offStyle}">₹</button>
+                    <button type="button" data-disc-mode="${i}" data-mode="pct"
+                      style="flex:1;border:0;border-left:1px solid #cbd5e1;padding:4px 0;font-size:12px;line-height:1;cursor:pointer;${mode === 'pct' ? onStyle : offStyle}">%</button>
+                  </div>
+                </div>`;
               } },
-              { label: 'Amount', num: true, render: (c) => UI.money(priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel)) },
+              { label: 'Amount', num: true, render: (c, i) => {
+                const gross = priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel);
+                const rDisc = rowDiscountRs(c, gross);
+                const netLine = UI.round2(Math.max(gross - rDisc, 0));
+                const over = rDisc > gross;
+                return `<span data-line-amt="${i}">${rDisc > 0
+                  ? `<b${over ? ' style="color:var(--danger)"' : ''}>${UI.money(netLine)}</b>` +
+                    `<div class="muted small" style="color:${over ? 'var(--danger)' : 'var(--orange-dark)'}">− ${UI.money(rDisc)}</div>`
+                  : UI.money(gross)}</span>`;
+              } },
               { label: '', render: (c, i) => `<button class="btn ghost sm" data-rm="${i}">×</button>` },
             ], cart);
+
+            const refreshTotals = () => {
+              const lines = cart.map((c) => {
+                const total = priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel);
+                return { total, rowDiscount: rowDiscountRs(c, total), taxPct: c.tax_pct };
+              });
+              const afterRowSum = UI.round2(lines.reduce((a, l) => a + Math.max(l.total - l.rowDiscount, 0), 0));
+              const t = billTotals(lines, discountAsked(body, afterRowSum), { roundToRupee: true });
+              const scheduled = cart.filter((c) => ['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase()));
+
+              body.querySelector('#cs-total').innerHTML = totalsBlock(t) + (scheduled.length
+                ? `<div class="alert warn mt">
+                    ${UI.esc(scheduled.map((c) => c.name).join(', '))} ${scheduled.length > 1 ? 'are' : 'is'}
+                    prescription-only. Record the outside prescription before completing the sale.</div>`
+                : '');
+              body.querySelector('#cs-save').disabled = t.tooMuch;
+              cartDiscount = t.billDiscount;
+              cartNet = t.net;
+            };
+
+            const refreshLineAmt = (i) => {
+              const c = cart[i];
+              const el = host.querySelector(`[data-line-amt="${i}"]`);
+              if (!c || !el) return;
+              const gross = priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel);
+              const rDisc = rowDiscountRs(c, gross);
+              const netLine = UI.round2(Math.max(gross - rDisc, 0));
+              const over = rDisc > gross;
+              el.innerHTML = rDisc > 0
+                ? `<b${over ? ' style="color:var(--danger)"' : ''}>${UI.money(netLine)}</b>` +
+                  `<div class="muted small" style="color:${over ? 'var(--danger)' : 'var(--orange-dark)'}">− ${UI.money(rDisc)}</div>`
+                : UI.money(gross);
+            };
 
             host.querySelectorAll('[data-unit]').forEach((sel) => sel.addEventListener('change', () => {
               const i = Number(sel.dataset.unit);
@@ -435,28 +614,38 @@
               cart[i].qty = Math.max(minVal, Math.min(Number.isFinite(typed) && typed > 0 ? typed : minVal, maxVal));
               setTimeout(drawCart, 0);
             }));
+            host.querySelectorAll('[data-disc-mode]').forEach((btn) => btn.addEventListener('click', () => {
+              const i = Number(btn.dataset.discMode);
+              const nextMode = btn.dataset.mode === 'pct' ? 'pct' : 'amount';
+              cart[i].discMode = nextMode;
+              host.querySelectorAll(`[data-disc-mode="${i}"]`).forEach((b) => {
+                const active = b.dataset.mode === nextMode;
+                b.style.background = active ? '#1d4ed8' : '#fff';
+                b.style.color = active ? '#fff' : '#334155';
+                b.style.fontWeight = active ? '700' : '600';
+              });
+              refreshLineAmt(i);
+              refreshTotals();
+            }));
+            host.querySelectorAll('[data-disc-val]').forEach((inp) => inp.addEventListener('input', () => {
+              const i = Number(inp.dataset.discVal);
+              const v = Number(inp.value);
+              cart[i].discValue = Number.isFinite(v) && v > 0 ? v : 0;
+              refreshLineAmt(i);
+              refreshTotals();
+            }));
+            host.querySelectorAll('[data-rx-tip]').forEach((btn) => btn.addEventListener('click', (e) => {
+              e.stopPropagation();
+              const wrap = btn.closest('.rx-alert-wrap');
+              const willOpen = !wrap.classList.contains('open');
+              host.querySelectorAll('.rx-alert-wrap.open').forEach((w) => w.classList.remove('open'));
+              if (willOpen) wrap.classList.add('open');
+            }));
             host.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
               cart.splice(Number(b.dataset.rm), 1); drawCart();
             }));
 
-            // The same arithmetic the bill will use, so the figure on screen is
-            // the figure that prints. A thermal cash bill settles to the rupee,
-            // and the round-off is shown rather than quietly absorbed.
-            const lines = cart.map((c) => ({ total: priceLine(c, c.qty, c.unit || unitMeta(c).unitLabel), taxPct: c.tax_pct }));
-            const mrpTotal = UI.round2(lines.reduce((a, l) => a + l.total, 0));
-            const t = billTotals(lines, discountAsked(body, mrpTotal), { roundToRupee: true });
-            const scheduled = cart.filter((c) => ['H', 'H1', 'X'].includes(String(c.schedule_type || '').toUpperCase()));
-
-            body.querySelector('#cs-total').innerHTML = totalsBlock(t) + (scheduled.length
-              ? `<div class="alert warn mt">
-                  ${UI.esc(scheduled.map((c) => c.name).join(', '))} ${scheduled.length > 1 ? 'are' : 'is'}
-                  prescription-only. Record the outside prescription before completing the sale.</div>`
-              : '');
-            // A discount bigger than the bill would be refused by the server
-            // anyway; better to say so before the cashier presses the button.
-            body.querySelector('#cs-save').disabled = t.tooMuch;
-            cartDiscount = t.discount;
-            cartNet = t.net;
+            refreshTotals();
           };
 
           const drawHolds = () => {
@@ -503,11 +692,19 @@
           };
 
           /** Add a medicine to the bill, respecting what is actually in stock. */
-          const addToCart = (drug) => {
+          const addToCart = async (drug) => {
             const meta = unitMeta(drug);
             const upp = meta.upp;
             const existing = cart.find((c) => c.id === drug.id);
             const maxUnits = UI.round2(drug.on_hand * upp);
+            if (!existing && Number(drug.rx_required) === 1) {
+              const ok = await UI.confirm('Have you checked the prescription?', {
+                title: `Prescription needed — ${drug.name}`,
+                okLabel: 'Yes, checked',
+                cancelLabel: 'Cancel',
+              });
+              if (!ok) return;
+            }
             if (existing) {
               const whole = isWholePackUnit(existing.unit);
               const cap = whole ? drug.on_hand : maxUnits;
@@ -543,7 +740,7 @@
               const master = drugs.find((d) => d.id === hit.drug.id)
                 || { ...hit.drug, on_hand: hit.onHand };
               master.on_hand = hit.onHand;
-              addToCart(master);
+              await addToCart(master);
               scanOut.innerHTML = `<div class="muted small">Added ${UI.esc(hit.drug.name)} ` +
                 `${UI.esc(hit.drug.strength || '')}${hit.match === 'batch'
                   ? ` (batch ${UI.esc(hit.batch.batch_no)})` : ''}.</div>`;
@@ -569,20 +766,20 @@
                 const stockLabel = d.on_hand <= 0
                   ? 'out of stock'
                   : (meta.upp > 1
-                      ? `${fmtQty(d.on_hand * meta.upp)} ${meta.unitShort} (${fmtQty(d.on_hand)} ${meta.packPlural}) in stock`
+                      ? `${fmtPackBreakdown(d.on_hand, meta)} (${fmtTotalUnits(d.on_hand, meta)} ${meta.unitShort}) in stock`
                       : `${fmtQty(d.on_hand)} in stock`);
                 return `
                 <button type="button" class="btn ghost sm block mb" data-add="${d.id}"
                   style="justify-content:space-between"${d.on_hand <= 0 ? ' disabled' : ''}>
-                  <span><b>${UI.esc(d.name)}</b> ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''} ${UI.esc(d.strength || '')}
+                  <span><b>${UI.esc(d.name)}</b> ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''}${Number(d.rx_required) === 1 ? rxAlertBadge('Prescription needed') : ''} ${UI.esc(d.strength || '')}
                     ${['H', 'H1', 'X'].includes(String(d.schedule_type || '').toUpperCase())
                       ? `<span class="badge warn">Sch ${UI.esc(d.schedule_type)}</span>` : ''}</span>
                   <span>${UI.money(rate)}${meta.upp > 1 ? `/${UI.esc(meta.unitShort)}` : ''} · ${UI.esc(stockLabel)}</span>
                 </button>`;
               }).join('') : '<div class="muted small">No medicine matched.</div>';
 
-              host.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', () => {
-                addToCart(drugs.find((d) => d.id === Number(b.dataset.add)));
+              host.querySelectorAll('[data-add]').forEach((b) => b.addEventListener('click', async () => {
+                await addToCart(drugs.find((d) => d.id === Number(b.dataset.add)));
                 body.querySelector('#cs-q').value = '';
                 host.innerHTML = '';
               }));
@@ -600,7 +797,11 @@
               ...UI.formValues(body.querySelector('#cs-form')),
               ...UI.formValues(body.querySelector('#cs-pay')),
               discount: cartDiscount,
-              items: cart.map((c) => ({ drugId: c.id, qty: c.qty, unit: c.unit || unitMeta(c).unitLabel })),
+              items: cart.map((c) => {
+                const unit = c.unit || unitMeta(c).unitLabel;
+                const lineGross = priceLine(c, c.qty, unit);
+                return { drugId: c.id, qty: c.qty, unit, discount: rowDiscountRs(c, lineGross) };
+              }),
             };
             delete payload.discountMode;
             delete payload.discountValue;
@@ -659,6 +860,8 @@
                   drugId: c.id,
                   qty: c.qty,
                   unit: c.unit || unitMeta(c).unitLabel,
+                  discMode: c.discMode === 'pct' ? 'pct' : 'amount',
+                  discValue: Number(c.discValue) || 0,
                 })),
               });
               cart.length = 0;
@@ -708,7 +911,11 @@
                   const maxVal = whole ? drug.on_hand : UI.round2(drug.on_hand * meta.upp);
                   const minVal = (meta.isMl && !whole) ? 0.01 : 1;
                   const qty = Math.max(minVal, Math.min(Number(it.qty) || minVal, maxVal));
-                  cart.push({ ...drug, qty, unit });
+                  cart.push({
+                    ...drug, qty, unit,
+                    discMode: it.discMode === 'pct' ? 'pct' : 'amount',
+                    discValue: Number(it.discValue) || 0,
+                  });
                 }
                 const form = body.querySelector('#cs-form');
                 form.querySelector('[name=customerName]').value = held.customer_name || '';
@@ -749,8 +956,186 @@
             }
           });
 
+          let returnRows = [];
+          const drawReturns = () => {
+            const host = body.querySelector('#cs-returns');
+            if (!host) return;
+            if (!returnRows.length) { host.innerHTML = ''; return; }
+            host.innerHTML = `
+              <div class="card">
+                <div class="card-head"><h3>Counter sale returns</h3>
+                  <span class="muted small">${UI.num(returnRows.length)} return bill(s) — stock added back</span></div>
+                <div class="card-body tight">
+                  ${UI.table([
+                    { label: 'Return bill', render: (r) => `<code>${UI.esc(r.return_no)}</code>` },
+                    { label: 'Invoice no.', render: (r) => `<code>${UI.esc(r.bill_no)}</code>` },
+                    { label: 'Customer', render: (r) => (r.customer_name
+                      ? `<b>${UI.esc(r.customer_name)}</b>${r.customer_phone ? `<div class="muted small">${UI.esc(r.customer_phone)}</div>` : ''}`
+                      : (r.customer_phone ? UI.esc(r.customer_phone) : '<span class="muted">Walk-in</span>')) },
+                    { label: 'Returned items', render: (r) => `<div class="small">${UI.esc((r.items || [])
+                      .map((it) => `${it.drug_name} × ${it.qty}${it.unit ? ` ${it.unit}` : ''}`).join(', '))}</div>` },
+                    { label: 'Refund', num: true, render: (r) => `<b>${UI.money(r.refund_amount)}</b><div class="muted small">${UI.esc(UI.titleise(r.refund_mode || 'cash'))}</div>` },
+                    { label: 'Date', render: (r) => `${UI.esc(UI.dateTime(r.created_at))}` +
+                      (r.by_name ? `<div class="muted small">${UI.esc(r.by_name)}</div>` : '') },
+                    { label: 'Reason', render: (r) => UI.esc(r.reason || '—') },
+                  ], returnRows, { emptyText: 'No returns yet.', exportName: 'counter-sale-returns' })}
+                </div>
+              </div>`;
+          };
+          const loadReturns = async () => {
+            returnRows = await API.get('/api/pharmacy/counter-sale/returns').catch(() => []);
+            drawReturns();
+          };
+
+          const openCounterReturn = () => {
+            let found = null;
+            const retQty = new Map();
+            UI.modal({
+              title: 'Counter sale return',
+              size: 'wide',
+              body: `
+                <form id="ret-lookup" class="search-row mb">
+                  <input type="search" id="ret-bill-no" placeholder="Enter invoice / bill number (e.g. PH261200001)…" required>
+                  <button type="submit" class="btn sm">Find invoice</button>
+                </form>
+                <div id="ret-msg"></div>
+                <div id="ret-body"></div>`,
+              footer: `<button class="btn ghost" data-act="__close">Close</button>
+                <button class="btn" data-act="submit-return" id="ret-submit" disabled>Complete return</button>`,
+              onMount(modal) {
+                const lookupForm = modal.querySelector('#ret-lookup');
+                const billInput = modal.querySelector('#ret-bill-no');
+                const msgHost = modal.querySelector('#ret-msg');
+                const bodyHost = modal.querySelector('#ret-body');
+                const submitBtn = modal.querySelector('#ret-submit');
+
+                const updateRefundSummary = () => {
+                  if (!found) { if (submitBtn) submitBtn.disabled = true; return; }
+                  let total = 0;
+                  let count = 0;
+                  for (const it of found.items) {
+                    const q = Number(retQty.get(it.id) || 0);
+                    if (q > 0) {
+                      count += 1;
+                      const lineRef = it.sold_qty > 0 ? UI.round2((Number(it.amount || 0) * q) / it.sold_qty) : 0;
+                      total = UI.round2(total + lineRef);
+                      const cell = bodyHost.querySelector(`[data-ret-ref="${it.id}"]`);
+                      if (cell) cell.textContent = UI.money(lineRef);
+                    } else {
+                      const cell = bodyHost.querySelector(`[data-ret-ref="${it.id}"]`);
+                      if (cell) cell.textContent = '—';
+                    }
+                  }
+                  const totEl = bodyHost.querySelector('#ret-total');
+                  if (totEl) totEl.textContent = UI.money(total);
+                  if (submitBtn) submitBtn.disabled = count === 0;
+                };
+
+                const renderInvoice = () => {
+                  if (!found) { bodyHost.innerHTML = ''; updateRefundSummary(); return; }
+                  const s = found.sale;
+                  bodyHost.innerHTML = `
+                    <div class="alert info mb">
+                      <b>Invoice ${UI.esc(s.bill_no)}</b> · ${UI.esc(UI.dateTime(s.created_at))}
+                      · ${s.customer_name ? UI.esc(s.customer_name) : 'Walk-in'}${s.customer_phone ? ` (${UI.esc(s.customer_phone)})` : ''}
+                      · Bill total: <b>${UI.money(s.net)}</b> · Status: ${UI.statusBadge(s.status)}
+                    </div>
+                    ${UI.table([
+                      { label: 'Medicine', render: (it) => `<b>${UI.esc(it.drug_name)}</b><div class="muted small">Batch ${UI.esc(it.batch_no || '—')} · Exp ${UI.esc(it.expiry_date ? UI.date(it.expiry_date) : '—')}</div>` },
+                      { label: 'Sold', num: true, render: (it) => `${fmtQty(it.sold_qty)} <span class="muted small">${UI.esc(it.unit || '')}</span>` },
+                      { label: 'Sold price', num: true, render: (it) => {
+                        const unitPrice = it.sold_qty > 0 ? UI.round2(Number(it.amount || 0) / it.sold_qty) : Number(it.mrp || 0);
+                        const disc = Number(it.discount || 0);
+                        return `<b>${UI.money(it.amount)}</b>` +
+                          `<div class="muted small">${UI.money(unitPrice)}${it.unit ? ` / ${UI.esc(it.unit)}` : ''}${disc > 0 ? ` · −${UI.money(disc)}` : ''}</div>`;
+                      } },
+                      { label: 'Returned', num: true, render: (it) => it.returned_qty > 0 ? `<b style="color:var(--orange-dark)">${fmtQty(it.returned_qty)}</b>` : '0' },
+                      { label: 'Returnable', num: true, render: (it) => `<b>${fmtQty(it.returnable_qty)}</b>` },
+                      { label: 'Return qty', num: true, render: (it) => it.returnable_qty > 0
+                        ? `<input type="number" min="0" max="${it.returnable_qty}" step="any" placeholder="0"
+                            value="${retQty.get(it.id) || ''}" data-ret-qty="${it.id}" style="width:82px;text-align:right">`
+                        : '<span class="muted small">Done</span>' },
+                      { label: 'Refund', num: true, render: (it) => `<span data-ret-ref="${it.id}">—</span>` },
+                    ], found.items, { paginate: false })}
+                    <form id="ret-meta" class="grid c3 mt">
+                      ${UI.field({ name: 'refundMode', label: 'Refund mode', value: 'cash',
+                        options: ['cash', 'upi', 'card', 'netbanking'].map((m) => ({ value: m, label: UI.titleise(m) })) })}
+                      ${UI.field({ name: 'reason', label: 'Reason', placeholder: 'e.g. Wrong medicine, excess qty' })}
+                      <div class="field"><label>Total refund</label>
+                        <div style="font-size:20px;font-weight:700;padding-top:6px" id="ret-total">${UI.money(0)}</div></div>
+                    </form>
+                    ${found.previousReturns && found.previousReturns.length
+                      ? `<div class="muted small mt">Previous return(s): ${found.previousReturns.map((pr) =>
+                          `<code>${UI.esc(pr.return_no)}</code> (${UI.money(pr.refund_amount)})`).join(', ')}</div>`
+                      : ''}`;
+
+                  bodyHost.querySelectorAll('[data-ret-qty]').forEach((inp) => inp.addEventListener('input', () => {
+                    const id = Number(inp.dataset.retQty);
+                    const item = found.items.find((x) => Number(x.id) === id);
+                    const raw = Number(inp.value);
+                    const val = (Number.isFinite(raw) && raw > 0) ? Math.min(raw, item.returnable_qty) : 0;
+                    if (raw > item.returnable_qty) inp.value = String(item.returnable_qty);
+                    retQty.set(id, val);
+                    updateRefundSummary();
+                  }));
+                  updateRefundSummary();
+                };
+
+                lookupForm.addEventListener('submit', async (e) => {
+                  e.preventDefault();
+                  const no = billInput.value.trim();
+                  if (!no) return;
+                  msgHost.innerHTML = '';
+                  bodyHost.innerHTML = UI.loading();
+                  retQty.clear();
+                  found = null;
+                  if (submitBtn) submitBtn.disabled = true;
+                  try {
+                    found = await API.get('/api/pharmacy/counter-sale/return-lookup' + API.qs({ billNo: no }));
+                    if (found.sale.status === 'cancelled') {
+                      msgHost.innerHTML = '<div class="alert warn">This invoice is cancelled and cannot be returned.</div>';
+                      found = null;
+                      bodyHost.innerHTML = '';
+                      return;
+                    }
+                    renderInvoice();
+                  } catch (err) {
+                    msgHost.innerHTML = `<div class="alert danger">${UI.esc(err.message)}</div>`;
+                    bodyHost.innerHTML = '';
+                  }
+                });
+
+                billInput.focus();
+              },
+              async onAction(act, modal) {
+                if (act !== 'submit-return') return;
+                if (!found) { UI.err('Find an invoice first.'); return 'keep'; }
+                const items = [];
+                for (const it of found.items) {
+                  const qty = Number(retQty.get(it.id) || 0);
+                  if (qty > 0) items.push({ saleItemId: it.id, qty });
+                }
+                if (!items.length) { UI.err('Enter a return quantity for at least one medicine.'); return 'keep'; }
+                const meta = UI.formValues(modal.querySelector('#ret-meta'));
+                const res = await API.post('/api/pharmacy/counter-sale/returns', {
+                  saleId: found.sale.id,
+                  billNo: found.sale.bill_no,
+                  refundMode: meta.refundMode || 'cash',
+                  reason: meta.reason || '',
+                  items,
+                });
+                const rb = res.returnBill;
+                UI.ok(`Return ${rb.return_no} completed — ${UI.money(rb.refund_amount)} refunded & stock added back.`);
+                drugs = await API.get('/api/pharmacy/drugs?limit=all').catch(() => drugs);
+                await loadReturns();
+              },
+            });
+          };
+
+          body.querySelector('#cs-return').addEventListener('click', openCounterReturn);
+
           drawCart();
-          await loadHolds();
+          await Promise.all([loadHolds(), loadReturns()]);
         },
 
         /**
@@ -920,8 +1305,11 @@
               { label: 'Token', render: (r) => (r.token_no
                 ? `<span class="badge crimson">#${UI.esc(r.token_no)}</span>`
                 : '<span class="muted small">walk-in</span>') },
-              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b>` +
-                `<div class="muted small">${UI.esc(r.uhid)}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>` },
+              { label: 'Patient', render: (r) => {
+                const as = UI.ageSex(r);
+                return `<b>${UI.esc(r.patient_name)}</b>` +
+                  `<div class="muted small">${UI.esc(r.uhid)}${as ? ' · ' + UI.esc(as) : ''}${r.phone ? ' · ' + UI.esc(r.phone) : ''}</div>`;
+              } },
               { label: 'Prescription', render: (r) => `<code>${UI.esc(r.rx_no)}</code>` +
                 (r.visit_no ? `<div class="muted small">${UI.esc(r.visit_no)}</div>` : '') },
               { label: 'Doctor', render: (r) => UI.esc(r.doctor_code || r.doctor_name || '—') },
@@ -972,7 +1360,7 @@
                   '<button class="btn sm" id="grn">+ Goods received</button>' : ''}</div>
                 <div class="card-body tight">${UI.table([
                   { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b><div class="muted small">${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;margin-right:4px;font-weight:700">${UI.esc(d.mfr)}</span>` : ''}${UI.esc(d.strength || '')} ${UI.esc(d.form || '')}</div>` },
-                  { label: 'On hand', num: true, render: (d) => `<b style="color:var(--danger)">${UI.esc(d.on_hand)}</b>` },
+                  { label: 'On hand', num: true, render: (d) => fmtStockCell(d.on_hand, unitMeta(d), { color: 'color:var(--danger)' }) },
                   { label: 'Reorder at', num: true, render: (d) => UI.esc(d.reorder_level) },
                 ], alerts.lowStock, { emptyText: 'All medicines are above their reorder level.' })}</div>
               </div>
@@ -980,7 +1368,7 @@
                 <div class="card-body tight">${UI.table([
                   { label: 'Medicine', render: (b) => `<b>${UI.esc(b.drug_name)}</b><div class="muted small">${b.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;margin-right:4px;font-weight:700">${UI.esc(b.mfr)}</span>` : ''}Batch ${UI.esc(b.batch_no)}</div>` },
                   { label: 'Expiry', render: (b) => UI.esc(UI.date(b.expiry_date)) },
-                  { label: 'Qty', num: true, render: (b) => UI.esc(b.qty_available) },
+                  { label: 'Qty', num: true, render: (b) => fmtStockCell(b.qty_available, unitMeta(b)) },
                 ], alerts.expiringSoon, { emptyText: 'No batch expires within 90 days.' })}</div>
               </div>
             </div>`;
@@ -1017,6 +1405,7 @@
             body.querySelector('#d-list').innerHTML = UI.table([
               { label: 'Code', render: (d) => `<code>${UI.esc(d.code)}</code>` },
               { label: 'Medicine', render: (d) => `<b>${UI.esc(d.name)}</b>` +
+                (Number(d.rx_required) === 1 ? rxAlertBadge('Prescription needed') : '') +
                 `<div class="muted small">${UI.esc(d.combo || d.generic_name || '')}${d.manufacturer ? ` · <span style="font-weight:600;color:var(--primary, #008080)">${UI.esc(d.manufacturer)}</span>` : ''}</div>` },
               { label: 'Combo', render: (d) => (d.combo || d.generic_name) ? `<span style="font-size:12px;font-weight:600;color:#1e293b">${UI.esc(d.combo || d.generic_name)}</span>` : '<span class="muted">—</span>' },
               { label: 'MFR', render: (d) => d.mfr ? `<b><span class="badge" style="background:#e0f2fe;color:#0369a1;padding:3px 8px;border-radius:4px;font-weight:700;font-size:11px">${UI.esc(d.mfr)}</span></b>` : (d.manufacturer ? UI.esc(d.manufacturer) : '—') },
@@ -1043,15 +1432,24 @@
                 const meta = unitMeta(d);
                 const isLow = d.on_hand <= d.reorder_level;
                 const color = isLow ? 'color:var(--danger)' : '';
-                if (meta.upp > 1) {
-                  return `<b style="${color}">${fmtQty(d.on_hand)} ${UI.esc(meta.packPlural)}</b><div class="muted small">${fmtQty(d.on_hand * meta.upp)} ${UI.esc(meta.unitShort)}</div>`;
-                }
-                return isLow ? `<b style="${color}">${fmtQty(d.on_hand)}</b>` : fmtQty(d.on_hand);
+                return fmtStockCell(d.on_hand, meta, { color });
               } },
               { label: 'Next expiry', render: (d) => d.next_expiry ? UI.esc(UI.date(d.next_expiry)) : '—' },
               ...(canEdit ? [{ label: '', render: (d) => `<button class="btn ghost sm edit-drug" data-id="${d.id}" title="Edit medicine">✏️</button>` }] : []),
             ], drugs, { emptyText: 'No medicine matched.', exportName: 'pharmacy-formulary' });
 
+            if (!body._rxTipBound) {
+              body._rxTipBound = true;
+              body.addEventListener('click', (e) => {
+                const btn = e.target.closest('[data-rx-tip]');
+                if (!btn) return;
+                e.stopPropagation();
+                const wrap = btn.closest('.rx-alert-wrap');
+                const willOpen = !wrap.classList.contains('open');
+                body.querySelectorAll('.rx-alert-wrap.open').forEach((w) => w.classList.remove('open'));
+                if (willOpen) wrap.classList.add('open');
+              });
+            }
             if (canEdit) {
               body._phReload = load;
               if (!body._phEditBound) {
@@ -1139,7 +1537,7 @@
                       </select>`
                     : `<span class="muted small">${UI.esc(meta.unitShort)}</span>`}
                 </div></td>
-                <td class="num">${onHandUnits <= 0 ? '<b style="color:var(--danger)">0</b>' : (upp > 1 ? `<b>${fmtQty(onHandUnits)}</b> ${UI.esc(meta.unitShort)}<div class="muted small">${fmtQty(p.on_hand)} ${UI.esc(meta.packPlural)}</div>` : fmtQty(p.on_hand))}</td>
+                <td class="num">${onHandUnits <= 0 ? '<b style="color:var(--danger)">0</b>' : fmtStockCell(p.on_hand, meta)}</td>
                 <td>${UI.statusBadge(p.status)}</td>
               </tr>`;
             }).join('') || '<tr><td colspan="8">' + UI.empty('No prescription for this visit.', '💊') + '</td></tr>'}
@@ -1989,7 +2387,7 @@
             options: [{ value: '', label: '— select —' }].concat(drugs.map((d) => {
               const meta = unitMeta(d);
               const stockTxt = meta.upp > 1
-                ? `${fmtQty(d.on_hand)} ${meta.packPlural} (${fmtQty(d.on_hand * meta.upp)} ${meta.unitShort})`
+                ? `${fmtPackBreakdown(d.on_hand, meta)} (${fmtTotalUnits(d.on_hand, meta)} ${meta.unitShort})`
                 : `${fmtQty(d.on_hand)}`;
               return { value: d.id, label: `${d.name} ${d.strength || ''} — on hand ${stockTxt}` };
             })) })}
@@ -2177,6 +2575,11 @@
           ${UI.field({ name: 'category', label: 'Category', value: drug.category || '' })}
           ${UI.field({ name: 'barcode', label: 'Barcode', value: drug.barcode || '' })}
         </div>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:8px;padding:10px 12px;border:1px solid #fecaca;background:#fef2f2;border-radius:6px;cursor:pointer">
+          <input type="checkbox" name="rxRequired"${Number(drug.rx_required) === 1 ? ' checked' : ''} style="width:16px;height:16px">
+          <span style="font-weight:600;color:#991b1b">Prescription needed</span>
+          <span class="muted small">— show confirmation popup & red alert icon in Counter sale</span>
+        </label>
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Save changes</button>`,
       onMount(modal) {
@@ -2196,7 +2599,9 @@
         if (act !== 'save') return;
         const form = modal.querySelector('#ed-form');
         if (!form.reportValidity()) return 'keep';
-        await API.put('/api/pharmacy/drugs/' + drug.id, UI.formValues(form));
+        const vals = UI.formValues(form);
+        vals.rxRequired = Boolean(form.querySelector('[name=rxRequired]')?.checked);
+        await API.put('/api/pharmacy/drugs/' + drug.id, vals);
         UI.ok('Medicine updated.');
         if (reloadFn) await reloadFn();
       },
@@ -2236,6 +2641,11 @@
           ${UI.field({ name: 'manufacturer', label: 'Manufacturer' })}
           ${UI.field({ name: 'hsn', label: 'HSN code', value: '3004' })}
         </div>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:8px;padding:10px 12px;border:1px solid #fecaca;background:#fef2f2;border-radius:6px;cursor:pointer">
+          <input type="checkbox" name="rxRequired" style="width:16px;height:16px">
+          <span style="font-weight:600;color:#991b1b">Prescription needed</span>
+          <span class="muted small">— show confirmation popup & red alert icon in Counter sale</span>
+        </label>
       </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="save">Add</button>`,
       onMount(modal) {
@@ -2269,7 +2679,9 @@
         if (act !== 'save') return;
         const form = modal.querySelector('#ad-form');
         if (!form.reportValidity()) return 'keep';
-        await API.post('/api/pharmacy/drugs', UI.formValues(form));
+        const vals = UI.formValues(form);
+        vals.rxRequired = Boolean(form.querySelector('[name=rxRequired]')?.checked);
+        await API.post('/api/pharmacy/drugs', vals);
         UI.ok('Medicine added to the formulary.');
         APP.reload();
       },

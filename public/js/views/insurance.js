@@ -72,7 +72,10 @@
     host.innerHTML = UI.table([
       { label: 'Ref', render: (r) => `<code>${UI.esc(r.preauth_no)}</code>` +
         (r.kind === 'enhancement' ? ' ' + UI.badge('Enhancement', 'orange') : '') },
-      { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>` },
+      { label: 'Patient', render: (r) => {
+        const as = UI.ageSex(r);
+        return `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+      } },
       { label: 'Insurer / TPA', render: (r) => `${UI.esc(r.insurer_name)}<div class="muted small">${UI.esc(r.policy_no)}</div>` },
       { label: 'Episode', render: (r) => UI.esc(r.ip_no || r.visit_no || '—') },
       { label: 'Diagnosis', render: (r) => `<div class="small">${UI.esc(r.diagnosis || '')}</div>` },
@@ -101,7 +104,10 @@
     host.innerHTML = UI.table([
       { label: 'Claim', render: (r) => `<code>${UI.esc(r.claim_no)}</code>` +
         (r.claim_type === 'reimbursement' ? ' ' + UI.badge('Reimb.', 'info') : '') },
-      { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>` },
+      { label: 'Patient', render: (r) => {
+        const as = UI.ageSex(r);
+        return `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+      } },
       { label: 'Insurer', render: (r) => `${UI.esc(r.insurer_name)}<div class="muted small">${UI.esc(r.policy_no)}</div>` },
       { label: 'Bill', render: (r) => UI.esc(r.invoice_no || '—') },
       { label: 'Claimed', num: true, render: (r) => UI.money(r.claimed_amount) },
@@ -135,7 +141,10 @@
 
     const host = body.querySelector('#pol-list');
     host.innerHTML = UI.table([
-      { label: 'Patient', render: (p) => `<b>${UI.esc(p.patient_name)}</b><div class="muted small">${UI.esc(p.uhid)}</div>` },
+      { label: 'Patient', render: (p) => {
+        const as = UI.ageSex(p);
+        return `<b>${UI.esc(p.patient_name)}</b><div class="muted small">${UI.esc(p.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+      } },
       { label: 'Insurer', render: (p) => `${UI.esc(p.insurer_name)} ${UI.badge(UI.titleise(p.insurer_kind), 'teal')}` },
       { label: 'Policy no.', render: (p) => `<code>${UI.esc(p.policy_no)}</code>` +
         (p.member_id ? `<div class="muted small">${UI.esc(p.member_id)}</div>` : '') },

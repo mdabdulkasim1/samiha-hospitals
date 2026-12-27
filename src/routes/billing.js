@@ -39,7 +39,7 @@ router.get('/nurse-bills', raiseRoles, wrap((req, res) => {
   const rows = db.prepare(
     `SELECT i.id, i.invoice_no, i.patient_id, i.visit_id, i.kind, i.status,
             i.gross, i.net, i.paid, i.balance, i.notes, i.created_at,
-            p.uhid, (p.first_name || ' ' || COALESCE(p.last_name, '')) AS patient_name, p.phone,
+            p.uhid, p.age_years, p.gender, (p.first_name || ' ' || COALESCE(p.last_name, '')) AS patient_name, p.phone,
             v.visit_no, u.name AS created_by_name, u.role AS created_by_role,
             (SELECT GROUP_CONCAT(ii.description, ', ')
                FROM invoice_items ii WHERE ii.invoice_id = i.id) AS items_summary
@@ -59,18 +59,27 @@ router.get('/nurse-bills', raiseRoles, wrap((req, res) => {
 
 router.get('/invoices', viewRoles, wrap((req, res) => {
   const status = str(req.query.status);
+  const type = str(req.query.type);
   const patientId = req.query.patientId ? int(req.query.patientId) : null;
   const date = str(req.query.date);
   const from = str(req.query.from) || date;
   const to = str(req.query.to) || date;
   const { limit, offset, page } = paging(req.query, 50);
+  let typeClause = '';
+  if (type === 'diagnosis') {
+    typeClause = " AND (i.kind = 'lab' OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.invoice_id = i.id AND ii.ref_type IN ('lab','diagnostic','radiology','imaging')))";
+  } else if (type === 'fees') {
+    typeClause = " AND EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.invoice_id = i.id AND (ii.ref_type = 'consultation' OR LOWER(ii.description) LIKE '%consult%' OR LOWER(ii.description) LIKE '%fee%'))";
+  } else if (type === 'pharmacy') {
+    typeClause = " AND (i.kind = 'pharmacy' OR EXISTS (SELECT 1 FROM invoice_items ii WHERE ii.invoice_id = i.id AND ii.ref_type = 'pharmacy'))";
+  }
   const rows = db.prepare(
-    `SELECT i.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.phone, p.whatsapp,
+    `SELECT i.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.age_years, p.gender, p.phone, p.whatsapp,
             v.visit_no, a.ip_no
        FROM invoices i JOIN patients p ON p.id = i.patient_id
        LEFT JOIN visits v ON v.id = i.visit_id LEFT JOIN admissions a ON a.id = i.admission_id
       WHERE (? IS NULL OR i.status = ?) AND (? IS NULL OR i.patient_id = ?)
-        AND (? IS NULL OR date(i.created_at) >= ?) AND (? IS NULL OR date(i.created_at) <= ?)
+        AND (? IS NULL OR date(i.created_at) >= ?) AND (? IS NULL OR date(i.created_at) <= ?)${typeClause}
       ORDER BY i.id DESC LIMIT ? OFFSET ?`
   ).all(status, status, patientId, patientId, from, from, to, to, limit, offset);
   attachPaymentsByMode(rows, 'id');
@@ -164,10 +173,10 @@ router.get('/pending', deskRoles, wrap((req, res) => {
      )
      SELECT day.appointment_id, day.visit_id, day.at, day.appt_status,
             COALESCE(TRIM(p.first_name || ' ' || COALESCE(p.last_name, '')), day.guest_name) AS patient_name,
-            p.id AS patient_id, p.uhid, COALESCE(p.phone, day.guest_phone) AS phone,
+            p.id AS patient_id, p.uhid, p.age_years, p.gender, COALESCE(p.phone, day.guest_phone) AS phone,
             u.name AS doctor_name, dp.doctor_code,
             v.visit_no, v.status AS visit_status, v.token_no,
-            i.id AS invoice_id, i.invoice_no, i.net, i.paid, i.balance, i.status AS invoice_status
+            i.id AS invoice_id, i.invoice_no, i.kind AS invoice_kind, i.net, i.paid, i.balance, i.status AS invoice_status
        FROM day
        LEFT JOIN patients p ON p.id = day.patient_id
        LEFT JOIN users u ON u.id = day.doctor_id
@@ -184,11 +193,27 @@ router.get('/pending', deskRoles, wrap((req, res) => {
   ).all(date, date, date, date, date);
 
   attachPaymentsByMode(rows, 'invoice_id');
+  const invIds = [...new Set(rows.map((r) => r && r.invoice_id).filter(Boolean))];
+  const diagSet = new Set();
+  const feesSet = new Set();
+  if (invIds.length) {
+    const ph = invIds.map(() => '?').join(',');
+    for (const it of db.prepare(
+      `SELECT invoice_id, ref_type, description FROM invoice_items WHERE invoice_id IN (${ph})`
+    ).all(...invIds)) {
+      const rt = String(it.ref_type || '').toLowerCase();
+      const desc = String(it.description || '').toLowerCase();
+      if (['lab', 'diagnostic', 'radiology', 'imaging'].includes(rt)) diagSet.add(Number(it.invoice_id));
+      if (rt === 'consultation' || desc.includes('consult') || desc.includes('fee')) feesSet.add(Number(it.invoice_id));
+    }
+  }
   for (const r of rows) {
     if (r.invoice_id && r.balance > 0.009) r.state = 'to_collect';
     else if (r.invoice_id) r.state = 'settled';
     else if (r.visit_id) r.state = 'awaiting_bill';
     else r.state = 'expected';
+    r.has_diagnosis = Boolean(r.invoice_id && (r.invoice_kind === 'lab' || diagSet.has(Number(r.invoice_id))));
+    r.has_fees = Boolean(r.invoice_id && feesSet.has(Number(r.invoice_id)));
   }
 
   const count = (s) => rows.filter((r) => r.state === s).length;
@@ -739,7 +764,7 @@ router.post('/invoices/:id/payment-plan', cashRoles, wrap((req, res) => {
 
 router.get('/payment-plans', viewRoles, wrap((req, res) => {
   res.json(db.prepare(
-    `SELECT pp.*, i.invoice_no, i.balance AS invoice_balance, p.uhid,
+    `SELECT pp.*, i.invoice_no, i.balance AS invoice_balance, p.uhid, p.age_years, p.gender,
             (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.phone,
             (SELECT MIN(due_date) FROM payment_plan_installments WHERE plan_id = pp.id AND status = 'due') AS next_due
        FROM payment_plans pp JOIN invoices i ON i.id = pp.invoice_id JOIN patients p ON p.id = pp.patient_id

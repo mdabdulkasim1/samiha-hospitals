@@ -293,7 +293,7 @@ function consume(batchId, qty) {
 
 function lowStock() {
   return db.prepare(
-    `SELECT d.id, d.code, d.name, d.form, d.strength, d.mfr, d.manufacturer, d.reorder_level,
+    `SELECT d.id, d.code, d.name, d.form, d.strength, d.pack_size, d.units_per_pack, d.mfr, d.manufacturer, d.reorder_level,
             COALESCE(SUM(CASE WHEN date(b.expiry_date) >= date('now') THEN b.qty_available ELSE 0 END), 0) AS on_hand
        FROM drugs d LEFT JOIN drug_batches b ON b.drug_id = d.id
       WHERE d.active = 1
@@ -305,7 +305,7 @@ function lowStock() {
 
 function expiringSoon(days = 90) {
   return db.prepare(
-    `SELECT b.*, d.name AS drug_name, d.code AS drug_code, COALESCE(b.mfr, d.mfr, '') AS mfr
+    `SELECT b.*, d.name AS drug_name, d.code AS drug_code, d.form, d.strength, d.pack_size, d.units_per_pack, COALESCE(b.mfr, d.mfr, '') AS mfr
        FROM drug_batches b JOIN drugs d ON d.id = b.drug_id
       WHERE b.qty_available > 0
         AND date(b.expiry_date) <= date('now', '+' || ? || ' days')

@@ -76,7 +76,7 @@ router.get('/policies', viewRoles, wrap((req, res) => {
   const { limit, offset } = paging(req.query, 100);
   res.json(db.prepare(
     `SELECT pp.*, i.name AS insurer_name, i.kind AS insurer_kind, i.cashless,
-            (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.uhid,
+            (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, p.uhid, p.age_years, p.gender,
             (pp.sum_insured - pp.sum_utilised) AS balance,
             u.name AS verified_by_name
        FROM patient_policies pp
@@ -162,7 +162,7 @@ router.get('/preauths', viewRoles, wrap((req, res) => {
   const status = str(req.query.status);
   const patientId = req.query.patientId ? int(req.query.patientId) : null;
   const rows = db.prepare(
-    `SELECT pa.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
+    `SELECT pa.*, p.uhid, p.age_years, p.gender, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
             i.name AS insurer_name, i.kind AS insurer_kind, pp.policy_no,
             u.name AS doctor_name, a.ip_no, v.visit_no,
             CAST((julianday('now') - julianday(pa.submitted_at)) * 24 AS INTEGER) AS hours_pending
@@ -460,7 +460,7 @@ router.get('/claims', viewRoles, wrap((req, res) => {
   const insurerId = req.query.insurerId ? int(req.query.insurerId) : null;
   const patientId = req.query.patientId ? int(req.query.patientId) : null;
   const rows = db.prepare(
-    `SELECT c.*, p.uhid, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
+    `SELECT c.*, p.uhid, p.age_years, p.gender, (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name,
             i.name AS insurer_name, i.kind AS insurer_kind, pp.policy_no,
             inv.invoice_no, a.ip_no, v.visit_no, pa.preauth_no,
             CAST(julianday('now') - julianday(c.submitted_at) AS INTEGER) AS days_pending

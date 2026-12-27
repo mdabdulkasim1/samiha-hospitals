@@ -504,7 +504,8 @@ CREATE TABLE `drugs` (
   `active` TINYINT(1) NOT NULL DEFAULT 0,
   `category` VARCHAR(255) NULL,
   `pack_size` VARCHAR(255) NULL,
-  `units_per_pack` INT NOT NULL DEFAULT 1
+  `units_per_pack` INT NOT NULL DEFAULT 1,
+  `rx_required` TINYINT(1) NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `enquiries`;

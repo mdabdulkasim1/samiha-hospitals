@@ -301,8 +301,11 @@
           },
           {
             label: 'Patient',
-            render: (a) => `<b>${UI.esc(a.display_name)}</b>` +
-              `<div class="muted small">${UI.esc(a.uhid || 'Not registered')} · ${UI.esc(a.patient_phone || a.guest_phone || '—')}</div>`,
+            render: (a) => {
+              const as = UI.ageSex(a);
+              return `<b>${UI.esc(a.display_name)}</b>` +
+                `<div class="muted small">${UI.esc(a.uhid || 'Not registered')}${as ? ' · ' + UI.esc(as) : ''} · ${UI.esc(a.patient_phone || a.guest_phone || '—')}</div>`;
+            },
           },
           {
             label: 'Service (Service List)',
@@ -653,7 +656,10 @@
               { label: 'Time', render: (a) => `<b>${UI.esc(a.has_time === 0 ? 'Anytime' : (a.time || UI.time(a.scheduled_at)))}</b>` },
               { label: 'Token', render: (a) => `<span class="badge crimson">#${UI.esc(a.token_no || '—')}</span>` },
               { label: 'Ref', render: (a) => `<code>${UI.esc(a.appt_no)}</code>` },
-              { label: 'Patient', render: (a) => `<b>${UI.esc(a.display_name)}</b><div class="muted small">${UI.esc(a.patient_phone || a.guest_phone || '—')}</div>` },
+              { label: 'Patient', render: (a) => {
+                const as = UI.ageSex(a);
+                return `<b>${UI.esc(a.display_name)}</b><div class="muted small">${as ? UI.esc(as) + ' · ' : ''}${UI.esc(a.patient_phone || a.guest_phone || '—')}</div>`;
+              } },
               { label: 'Service', render: (a) => `<span class="badge teal">${UI.esc(a.service_label || a.service_name || 'Consultation')}</span>` },
               { label: 'Doctor', render: (a) => `${UI.esc(a.doctor_name || '—')}<div class="muted small">${UI.esc(a.department_name || '')}</div>` },
               { label: 'Status', render: (a) => UI.statusBadge(a.status) },

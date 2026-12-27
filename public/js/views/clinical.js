@@ -45,18 +45,43 @@
     { value: 'anytime', label: 'Any time', plain: 'at any time' },
   ];
 
+  const RX_AS_NEEDED = [
+    { value: 'SOS', label: 'SOS — only if needed' },
+    { value: 'STAT', label: 'STAT — one dose, at once' },
+  ];
+
   const RX_ROUTES = ['oral', 'topical', 'inhalation', 'eye', 'ear', 'nasal', 'iv', 'im', 'sc', 'rectal'];
 
   const RX_UNIT_BY_FORM = {
     tablet: 'tablet', capsule: 'capsule', syrup: 'ml', suspension: 'ml', solution: 'ml',
-    drops: 'drop', injection: 'vial', ointment: 'application', cream: 'application',
+    infusion: 'ml', iv_fluid: 'ml', wash: 'ml', liquid: 'ml', respule: 'ml',
+    drops: 'drop', injection: 'dose', ointment: 'application', cream: 'application',
     gel: 'application', sachet: 'sachet', inhaler: 'puff', spray: 'spray',
     lotion: 'application', suppository: 'suppository',
   };
-  const rxUnitFor = (form) => RX_UNIT_BY_FORM[String(form || '').toLowerCase()] || 'dose';
+  const rxUnitFor = (formOrDrug) => {
+    if (formOrDrug && typeof formOrDrug === 'object') {
+      if (formOrDrug.is_ml) return 'ml';
+      return RX_UNIT_BY_FORM[String(formOrDrug.form || '').toLowerCase()] || 'dose';
+    }
+    return RX_UNIT_BY_FORM[String(formOrDrug || '').toLowerCase()] || 'dose';
+  };
+
+  function rxDrugLabel(drug) {
+    const name = String(drug.name || '').trim();
+    const strength = String(drug.strength || '').trim();
+    if (!strength) return name;
+    const squash = (x) => x.toLowerCase().replace(/\s+/g, '');
+    if (squash(name).endsWith(squash(strength))) return name;
+    const m = strength.match(/^(\d+(?:\.\d+)?)\s*(\S.*)$/);
+    if (m && new RegExp(`(^|[^\\d.])${m[1].replace('.', '\\.')}$`).test(name)) {
+      return `${name} ${m[2]}`;
+    }
+    return `${name} ${strength}`;
+  }
 
   const rxUnitLabel = (n, unit) =>
-    (['ml', 'puff', 'spray', 'application'].includes(unit) || Number(n) === 1) ? (unit || 'dose') : `${unit || 'dose'}s`;
+    (['ml', 'puff', 'spray'].includes(unit) || Number(n) === 1) ? (unit || 'dose') : `${unit || 'dose'}s`;
 
   const rxPattern = (l) => [l.doseMorning, l.doseAfternoon, l.doseNight]
     .map((n) => (Number(n) === 0 ? '0' : String(Number(n)))).join(' - ');
@@ -78,7 +103,8 @@
     return `${joined}${food ? ', ' + food : ''}`;
   }
 
-  function rxMapItem(p) {
+  function rxMapItem(p, drugs = [], allergyCheck = null) {
+    const drug = drugs.find((d) => d.id === (p.drug_id || p.drugId)) || null;
     const morning = (p.dose_morning !== undefined && p.dose_morning !== null) ? Number(p.dose_morning)
       : (p.doseMorning !== undefined && p.doseMorning !== null ? Number(p.doseMorning)
       : (p.dose && /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?/.test(p.dose)
@@ -91,16 +117,27 @@
       : (p.doseNight !== undefined && p.doseNight !== null ? Number(p.doseNight)
       : (p.dose && /^\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?/.test(p.dose)
           ? Number(p.dose.split('-')[2].trim().split(' ')[0]) : 1));
-    const unit = p.dose_unit || p.doseUnit || p.unit || 'tablet';
+    const unit = p.dose_unit || p.doseUnit || p.unit || (drug ? rxUnitFor(drug) : 'tablet');
     const foodRelation = p.food_relation || p.foodRelation || 'after_food';
+    const isLocked = Boolean(
+      (p.dispensed_qty && p.dispensed_qty > 0)
+      || p.status === 'external'
+      || (p.status && p.status !== 'pending')
+    );
     const lineObj = {
       doseMorning: morning, doseAfternoon: noon, doseNight: night,
       unit, foodRelation, frequency: p.frequency || (rxPerDayOf({ doseMorning: morning, doseAfternoon: noon, doseNight: night }) === 2 ? 'BD' : 'SOS')
     };
     return {
       id: p.id,
+      locked: isLocked,
+      dispensedQty: p.dispensed_qty || 0,
       drugId: p.drug_id || p.drugId,
       drugName: p.drug_name || p.drugName,
+      form: drug ? drug.form : (p.form || null),
+      isMl: drug ? Boolean(drug.is_ml) : (unit === 'ml'),
+      scheduleType: drug ? drug.schedule_type : (p.schedule_type || null),
+      allergy: (drug && allergyCheck) ? allergyCheck(drug) : false,
       doseMorning: morning,
       doseAfternoon: noon,
       doseNight: night,
@@ -215,7 +252,10 @@
             if (cntEl) cntEl.textContent = `${UI.num(rows.length)} bill(s)`;
             tblHost.innerHTML = UI.table([
               { label: 'Bill', render: (r) => `<code>${UI.esc(r.invoice_no)}</code>` },
-              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid || '')}${r.visit_no ? ' · ' + UI.esc(r.visit_no) : ' · Walk-in'}</div>` },
+              { label: 'Patient', render: (r) => {
+                const as = UI.ageSex(r);
+                return `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid || '')}${as ? ' · ' + UI.esc(as) : ''}${r.visit_no ? ' · ' + UI.esc(r.visit_no) : ' · Walk-in'}</div>`;
+              } },
               { label: 'Services', render: (r) => `<div class="small">${UI.esc(r.items_summary || r.notes || '—')}</div>` },
               { label: 'Total', num: true, render: (r) => `<b>${UI.money(r.net)}</b>` },
               { label: 'Status', render: (r) => UI.statusBadge(r.status) },
@@ -1063,40 +1103,92 @@
       <div class="grid sidebar-right">
         <div>
           <div class="card">
-            <div class="card-head"><h3>Clinical note</h3><span class="muted small">SOAP</span></div>
             <div class="card-body">
-              <form id="c-form">
-                ${UI.field({ name: 'chiefComplaint', label: 'Chief complaint', value: c ? c.chief_complaint || '' : visit.reason_for_visit || '' })}
-                ${UI.field({ name: 'subjective', label: 'S — history of present illness', type: 'textarea', rows: 3, value: c ? c.subjective || '' : '' })}
-                ${UI.field({ name: 'objective', label: 'O — examination findings', type: 'textarea', rows: 3, value: c ? c.objective || '' : '' })}
-                ${UI.field({ name: 'assessment', label: 'A — assessment', type: 'textarea', rows: 2, value: c ? c.assessment || '' : '' })}
-                ${UI.field({ name: 'plan', label: 'P — plan', type: 'textarea', rows: 2, value: c ? c.plan || '' : '' })}
-                ${UI.field({ name: 'advice', label: 'Advice to the patient', type: 'textarea', rows: 2, value: c ? c.advice || '' : '' })}
-                <div class="grid c3">
-                  ${UI.field({ name: 'followUpDays', label: 'Review in (days)', type: 'number', min: 0, value: c ? c.follow_up_days || '' : '' })}
-                  ${UI.field({ name: 'referredTo', label: 'Referred to', value: c ? c.referred_to || '' : '' })}
-                  <div>${UI.checkbox({ name: 'screeningDone', label: 'Yearly screening done', checked: c ? !!c.screening_done : false })}</div>
+              <form id="c-head">
+                <div class="grid c2">
+                  ${UI.field({ name: 'chiefComplaint', label: 'Complaints', placeholder: 'Fever 3 days, dry cough',
+                    value: c ? c.chief_complaint || '' : visit.reason_for_visit || '' })}
+                  ${UI.field({ name: 'objective', label: 'Examination findings', placeholder: 'Throat congested, chest clear',
+                    value: c ? c.objective || '' : '' })}
                 </div>
               </form>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head"><h3>Diagnoses</h3>
-              <button class="btn ghost sm" id="add-dx">+ Add diagnosis</button></div>
-            <div class="card-body" id="dx-list"></div>
+          <div class="card"><div class="card-head"><h3>Diagnosis</h3>
+            <span class="muted small">Coded, so it can be claimed and counted later</span></div>
+            <div class="card-body">
+              <div class="search-row" style="display:flex;gap:8px;align-items:center">
+                <input type="search" id="dx-q" placeholder="Search a diagnosis or an ICD-10 code…"
+                  autocomplete="off" style="flex:1">
+                <select id="dx-kind" title="Diagnosis type" style="width:auto;min-width:140px">
+                  ${['provisional', 'final', 'differential', 'comorbidity', 'other'].map((k) =>
+                    `<option value="${k}">${UI.titleise(k)}</option>`).join('')}
+                </select>
+                <input type="text" id="dx-kind-other" placeholder="Enter custom type…"
+                  autocomplete="off" style="display:none;width:160px">
+              </div>
+              <div id="dx-results"></div>
+              <div id="dx-list" class="mt"></div>
+              <div class="mt" style="display:flex;gap:8px;align-items:flex-end">
+                <div style="flex:1">
+                  ${UI.field({ name: 'diagnosis', label: 'Anything the codes do not cover',
+                    placeholder: 'In your own words — printed under the coded list' })}
+                </div>
+                <button type="button" class="btn ghost sm" id="dx-free-add" style="margin-bottom:12px;height:36px">+ Add</button>
+              </div>
+            </div>
           </div>
 
-          <div class="card">
-            <div class="card-head"><h3>Prescription</h3>
-              <button class="btn ghost sm" id="add-rx">+ Add medicine</button></div>
-            <div class="card-body" id="rx-list"></div>
+          <div class="card"><div class="card-head"><h3>℞ Medicines</h3>
+            <span class="muted small">From the clinic formulary — stock shown as you type</span></div>
+            <div class="card-body">
+              <div class="search-row">
+                <input type="search" id="rx-q" placeholder="Search a medicine to add…" autocomplete="off">
+              </div>
+              <div id="rx-results"></div>
+              <div id="rx-lines" class="mt"></div>
+            </div>
           </div>
 
           <div class="card">
             <div class="card-head"><h3>External Referrals</h3>
               <span class="muted small">MRI, CT, scan centres, outside labs &amp; specialists</span></div>
             <div class="card-body" id="ref-box"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-body">
+              <form id="c-review">
+                <div class="grid c2">
+                  ${UI.field({ name: 'advice', label: 'Advice', type: 'textarea', rows: 2,
+                    placeholder: 'Plenty of fluids, steam inhalation, rest',
+                    value: c ? c.advice || '' : '' })}
+                  ${UI.field({ name: 'followUpDays', label: 'Review in (days)', type: 'number', min: 0, value: c ? c.follow_up_days || '' : '' })}
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head" style="cursor:pointer" id="c-note-head">
+              <div style="display:flex;align-items:center;gap:8px">
+                <h3>Clinical note</h3>
+                <span class="muted small">SOAP</span>
+              </div>
+              <button type="button" class="btn ghost sm" id="toggle-note" aria-expanded="false">Expand</button>
+            </div>
+            <div class="card-body" id="c-note-body" style="display:none">
+              <form id="c-form">
+                ${UI.field({ name: 'subjective', label: 'S — history of present illness', type: 'textarea', rows: 3, value: c ? c.subjective || '' : '' })}
+                ${UI.field({ name: 'assessment', label: 'A — assessment', type: 'textarea', rows: 2, value: c ? c.assessment || '' : '' })}
+                ${UI.field({ name: 'plan', label: 'P — plan', type: 'textarea', rows: 2, value: c ? c.plan || '' : '' })}
+                <div class="grid c2">
+                  ${UI.field({ name: 'referredTo', label: 'Referred to', value: c ? c.referred_to || '' : '' })}
+                  <div>${UI.checkbox({ name: 'screeningDone', label: 'Yearly screening done', checked: c ? !!c.screening_done : false })}</div>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
 
@@ -1121,6 +1213,24 @@
           </div>
         </div>
       </div>`;
+
+    // ---- collapsible clinical note ----------------------------------------
+    const noteHead = el.querySelector('#c-note-head');
+    const noteBody = el.querySelector('#c-note-body');
+    const toggleNoteBtn = el.querySelector('#toggle-note');
+    const toggleNote = () => {
+      const open = noteBody.style.display === 'none';
+      noteBody.style.display = open ? '' : 'none';
+      toggleNoteBtn.textContent = open ? 'Collapse' : 'Expand';
+      toggleNoteBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    if (noteHead && noteBody && toggleNoteBtn) {
+      noteHead.addEventListener('click', (e) => {
+        if (e.target.closest('#toggle-note')) return;
+        toggleNote();
+      });
+      toggleNoteBtn.addEventListener('click', toggleNote);
+    }
 
     // ---- vitals today (add or update in place without losing unsaved notes)
     let currentVitals = v;
@@ -1192,484 +1302,363 @@
     });
 
     // ---- diagnoses -------------------------------------------------------
-    let diagnoses = c && c.diagnoses ? c.diagnoses.map((d) => ({ icdCode: d.icd_code, title: d.title, kind: d.kind })) : [];
+    const DX_KINDS = ['provisional', 'final', 'differential', 'comorbidity', 'other'];
+    const rawDx = c && Array.isArray(c.diagnoses) ? c.diagnoses : [];
+    const freeTextDx = rawDx.filter((d) => !d.icd_code && d.kind === 'free_text').map((d) => d.title).join('; ');
+    let diagnoses = rawDx
+      .filter((d) => !(!d.icd_code && d.kind === 'free_text'))
+      .map((d) => ({ icdCode: d.icd_code || null, title: d.title, kind: d.kind || 'provisional' }));
+
+    const dxFreeInput = el.querySelector('[name=diagnosis]');
+    if (dxFreeInput && freeTextDx) dxFreeInput.value = freeTextDx;
+
+    const dxSearch = el.querySelector('#dx-q');
+    const dxKindSelect = el.querySelector('#dx-kind');
+    const dxKindOtherInput = el.querySelector('#dx-kind-other');
+    const dxResults = el.querySelector('#dx-results');
+    const dxHost = el.querySelector('#dx-list');
+    const dxFreeAddBtn = el.querySelector('#dx-free-add');
+
+    const selectedDxKind = () => {
+      if (!dxKindSelect) return 'provisional';
+      if (dxKindSelect.value === 'other') {
+        const custom = dxKindOtherInput ? dxKindOtherInput.value.trim() : '';
+        return custom || 'other';
+      }
+      return dxKindSelect.value;
+    };
+
+    if (dxKindSelect && dxKindOtherInput) {
+      dxKindSelect.addEventListener('change', () => {
+        const isOther = dxKindSelect.value === 'other';
+        dxKindOtherInput.style.display = isOther ? '' : 'none';
+        if (isOther) dxKindOtherInput.focus();
+      });
+    }
+
     const drawDx = () => {
-      const host = el.querySelector('#dx-list');
-      host.innerHTML = diagnoses.length ? diagnoses.map((d, i) =>
-        `<div class="row-between mb"><span>${UI.badge(d.kind, 'teal')}
-          <b>${UI.esc(d.icdCode || '')}</b> ${UI.esc(d.title)}</span>
-          <button class="btn ghost sm" data-rm-dx="${i}">Remove</button></div>`).join('')
-        : '<div class="muted small">No diagnosis recorded.</div>';
-      host.querySelectorAll('[data-rm-dx]').forEach((b) => b.addEventListener('click', () => {
-        diagnoses.splice(Number(b.dataset.rmDx), 1); drawDx();
+      dxHost.innerHTML = diagnoses.length ? `
+        <table class="dx-table"><tbody>${diagnoses.map((d, i) => {
+          const isCustom = !DX_KINDS.slice(0, 4).includes(d.kind) && Boolean(d.kind);
+          const selVal = isCustom ? 'other' : (d.kind || 'provisional');
+          return `<tr>
+          <td>${i === 0
+            ? UI.badge('Primary', 'crimson')
+            : `<button type="button" class="btn ghost sm" data-dx-primary="${i}"
+                 title="Make this the primary diagnosis">Secondary</button>`}</td>
+          <td><code>${UI.esc(d.icdCode || '—')}</code></td>
+          <td><b>${UI.esc(d.title)}</b></td>
+          <td style="width:150px">
+            <select data-dx-kind="${i}" aria-label="Diagnosis type" style="padding:3px 6px;font-size:12px;width:100%">
+              ${DX_KINDS.map((k) => `<option value="${k}"${selVal === k ? ' selected' : ''}>${UI.titleise(k)}</option>`).join('')}
+            </select>
+            ${selVal === 'other' ? `<input type="text" data-dx-kind-text="${i}"
+              value="${UI.esc(d.kind === 'other' ? '' : d.kind)}"
+              placeholder="Enter custom type…"
+              style="margin-top:4px;padding:3px 6px;font-size:12px;width:100%">` : ''}
+          </td>
+          <td class="num"><button type="button" class="btn ghost sm" data-dx-rm="${i}">×</button></td>
+        </tr>`;
+        }).join('')}</tbody></table>`
+        : '<div class="muted small">No diagnosis coded yet — search above.</div>';
+
+      dxHost.querySelectorAll('[data-dx-rm]').forEach((b) => b.addEventListener('click', () => {
+        diagnoses.splice(Number(b.dataset.dxRm), 1); drawDx();
+      }));
+      dxHost.querySelectorAll('[data-dx-primary]').forEach((b) => b.addEventListener('click', () => {
+        const i = Number(b.dataset.dxPrimary);
+        diagnoses.unshift(diagnoses.splice(i, 1)[0]);
+        drawDx();
+      }));
+      dxHost.querySelectorAll('[data-dx-kind]').forEach((s) => s.addEventListener('change', () => {
+        const idx = Number(s.dataset.dxKind);
+        diagnoses[idx].kind = s.value;
+        drawDx();
+        if (s.value === 'other') {
+          const txt = dxHost.querySelector(`[data-dx-kind-text="${idx}"]`);
+          if (txt) txt.focus();
+        }
+      }));
+      dxHost.querySelectorAll('[data-dx-kind-text]').forEach((inp) => inp.addEventListener('input', () => {
+        const idx = Number(inp.dataset.dxKindText);
+        diagnoses[idx].kind = inp.value.trim() || 'other';
       }));
     };
+
+    const addFreeDx = () => {
+      const val = dxFreeInput ? dxFreeInput.value.trim() : '';
+      if (!val) return UI.err('Enter a diagnosis.');
+      diagnoses.push({ icdCode: null, title: val, kind: selectedDxKind() });
+      dxFreeInput.value = '';
+      if (dxKindOtherInput && dxKindSelect && dxKindSelect.value === 'other') dxKindOtherInput.value = '';
+      drawDx();
+      dxFreeInput.focus();
+    };
+    if (dxFreeAddBtn) dxFreeAddBtn.addEventListener('click', addFreeDx);
+    if (dxFreeInput) {
+      dxFreeInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addFreeDx(); }
+      });
+    }
+
+    let dxTimer;
+    dxSearch.addEventListener('input', () => {
+      clearTimeout(dxTimer);
+      dxTimer = setTimeout(async () => {
+        const q = dxSearch.value.trim();
+        if (q.length < 2) return void (dxResults.innerHTML = '');
+        let hits = [];
+        try { hits = await API.get('/api/masters/icd' + API.qs({ q })); }
+        catch { hits = []; }
+        const already = new Set(diagnoses.map((d) => d.icdCode));
+        dxResults.innerHTML = (hits.length ? hits.slice(0, 8).map((h) => `
+          <button type="button" class="btn ghost sm block mb" data-dx-add="${UI.esc(h.code)}"
+            style="justify-content:space-between"${already.has(h.code) ? ' disabled' : ''}>
+            <span><code>${UI.esc(h.code)}</code> ${UI.esc(h.title)}</span>
+            <span class="muted small">${UI.esc(h.chapter || '')}</span>
+          </button>`).join('')
+          : `<div class="muted small mb">Nothing matched.</div>`) + `
+          <button type="button" class="btn ghost sm block mb" id="dx-add-other"
+            style="justify-content:space-between;border-style:dashed">
+            <span><b>Other:</b> “${UI.esc(q)}”</span>
+            <span class="muted small">Add without ICD code</span>
+          </button>`;
+
+        dxResults.querySelectorAll('[data-dx-add]').forEach((b) => b.addEventListener('click', () => {
+          const hit = hits.find((h) => h.code === b.dataset.dxAdd);
+          if (hit) {
+            diagnoses.push({
+              icdCode: hit.code,
+              title: hit.title,
+              kind: selectedDxKind(),
+            });
+          }
+          dxSearch.value = '';
+          dxResults.innerHTML = '';
+          if (dxKindOtherInput && dxKindSelect && dxKindSelect.value === 'other') dxKindOtherInput.value = '';
+          drawDx();
+        }));
+        const otherBtn = dxResults.querySelector('#dx-add-other');
+        if (otherBtn) {
+          otherBtn.addEventListener('click', () => {
+            diagnoses.push({
+              icdCode: null,
+              title: q,
+              kind: selectedDxKind(),
+            });
+            dxSearch.value = '';
+            dxResults.innerHTML = '';
+            if (dxKindOtherInput && dxKindSelect && dxKindSelect.value === 'other') dxKindOtherInput.value = '';
+            drawDx();
+          });
+        }
+      }, 220);
+    });
     drawDx();
 
-    el.querySelector('#add-dx').addEventListener('click', () => {
-      UI.modal({
-        title: 'Add a diagnosis', size: 'narrow',
-        body: `<div class="search-row"><input type="search" id="icd-q" placeholder="Search ICD-10 code or term…" autofocus></div>
-               <div id="icd-res"></div>
-               <fieldset class="mt"><legend>Or type it freely</legend>
-                 ${UI.field({ name: 'title', label: 'Diagnosis' })}
-                 ${UI.field({ name: 'kind', label: 'Type', value: 'provisional',
-                   options: ['provisional','final','differential','comorbidity'].map((k) => ({ value: k, label: UI.titleise(k) })) })}
-               </fieldset>`,
-        footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="add">Add</button>`,
-        onMount(modal) {
-          let t;
-          modal.querySelector('#icd-q').addEventListener('input', (e) => {
-            clearTimeout(t);
-            t = setTimeout(async () => {
-              const res = await API.get('/api/masters/icd' + API.qs({ q: e.target.value.trim() }));
-              const host = modal.querySelector('#icd-res');
-              host.innerHTML = res.map((r) =>
-                `<button type="button" class="btn ghost sm block mb" data-icd="${UI.esc(r.code)}" data-title="${UI.esc(r.title)}"
-                  style="justify-content:flex-start"><b>${UI.esc(r.code)}</b>&nbsp;${UI.esc(r.title)}</button>`).join('')
-                || '<div class="muted small">No match.</div>';
-              host.querySelectorAll('[data-icd]').forEach((b) => b.addEventListener('click', () => {
-                diagnoses.push({ icdCode: b.dataset.icd, title: b.dataset.title,
-                  kind: modal.querySelector('[name=kind]').value });
-                UI.closeModal(); drawDx();
-              }));
-            }, 200);
-          });
-        },
-        onAction(act, modal) {
-          if (act !== 'add') return;
-          const values = UI.formValues(modal);
-          if (!values.title) { UI.err('Enter a diagnosis.'); return 'keep'; }
-          diagnoses.push({ icdCode: null, title: values.title, kind: values.kind });
-          drawDx();
-        },
-      });
-    });
+    const getAllDiagnoses = () => {
+      const coded = diagnoses.map((d, i) => ({
+        icdCode: d.icdCode || null,
+        title: d.title,
+        kind: d.kind || (i === 0 ? 'primary' : 'secondary'),
+      }));
+      const freeVal = dxFreeInput ? dxFreeInput.value.trim() : '';
+      if (freeVal) coded.push({ icdCode: null, title: freeVal, kind: 'free_text' });
+      return coded;
+    };
 
     // ---- prescriptions ---------------------------------------------------
-    let prescriptions = c ? c.prescriptions.map((p) => rxMapItem(p)) : [];
+    const allergyHit = (drug) => {
+      const terms = (visit.allergies || '').split(/[,;]/).map((a) => a.trim().toLowerCase()).filter(Boolean);
+      const hay = `${drug.name} ${drug.generic_name || ''}`.toLowerCase();
+      return terms.some((t) => t.length > 2 && hay.includes(t));
+    };
+
+    let prescriptions = c ? (c.prescriptions || []).map((p) => rxMapItem(p, drugs, allergyHit)) : [];
+    const linesHost = el.querySelector('#rx-lines');
+    const rxSearch = el.querySelector('#rx-q');
+    const rxResults = el.querySelector('#rx-results');
 
     const drawRx = () => {
-      const host = el.querySelector('#rx-list');
       if (!prescriptions.length) {
-        host.innerHTML = '<div class="muted small" style="padding:10px 0">No medicines prescribed. Click "+ Add medicine" above.</div>';
+        linesHost.innerHTML = UI.empty('Search above and add the medicines you are prescribing.', '℞');
         return;
       }
-      host.innerHTML = `
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style="width:28px">#</th>
-                <th>Medicine</th>
-                <th>Dosage (Morning - Noon - Night)</th>
-                <th>Directions & Food</th>
-                <th>Route</th>
-                <th class="num">Days</th>
-                <th class="num">Qty</th>
-                <th style="width:36px"></th>
-              </tr>
-            </thead>
-            <tbody>
-              ${prescriptions.map((r, i) => `
-                <tr style="vertical-align:top">
-                  <td style="color:#888;padding-top:10px">${i + 1}</td>
-                  <td>
-                    <b style="font-size:13.5px">${UI.esc(r.drugName)}</b>
-                    ${r.instructions ? `<div class="muted small" style="color:#0284c7;margin-top:2px">📝 ${UI.esc(r.instructions)}</div>` : ''}
-                  </td>
-                  <td>
-                    <span class="badge" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;font-weight:800;font-size:12px;padding:3px 8px;border-radius:4px">
-                      ${UI.esc(r.pattern || r.dose || '1 - 0 - 1')}
-                    </span>
-                    <span class="muted small" style="margin-left:4px">${UI.esc(rxUnitLabel(2, r.unit || r.doseUnit || 'tablet'))}</span>
-                  </td>
-                  <td>
-                    <div style="font-size:12.5px;font-weight:500">${UI.esc(r.plainDirection || r.foodRelation || '')}</div>
-                  </td>
-                  <td>
-                    <span class="badge ghost" style="font-size:10.5px;font-weight:700">${UI.esc((r.route || 'oral').toUpperCase())}</span>
-                  </td>
-                  <td class="num" style="padding-top:10px">${UI.esc(r.durationDays || '—')}</td>
-                  <td class="num" style="padding-top:10px"><b>${UI.esc(r.quantity || 0)}</b> <span class="muted small">${UI.esc(rxUnitLabel(r.quantity, r.unit || r.doseUnit || 'tablet'))}</span></td>
-                  <td>
-                    <button type="button" class="btn ghost sm" data-rm-rx="${i}" style="color:var(--danger,#dc2626);font-size:16px;padding:2px 8px" title="Remove">×</button>
-                  </td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>`;
-      host.querySelectorAll('[data-rm-rx]').forEach((b) => b.addEventListener('click', () => {
-        prescriptions.splice(Number(b.dataset.rmRx), 1);
+
+      // Show newest medicine first (3, 2, 1) while preserving original indices for edits/saves.
+      linesHost.innerHTML = prescriptions.map((l, i) => ({ l, i })).reverse().map(({ l, i }) => `
+        <div class="rx-line">
+          <div class="rx-line-head">
+            <span class="rx-n">${i + 1}</span>
+            <span class="rx-med">
+              <b>${UI.esc(l.drugName)}</b>
+              <span class="muted small">${UI.esc(l.form || '')}
+                ${l.scheduleType && ['H', 'H1', 'X'].includes(String(l.scheduleType).toUpperCase())
+                  ? UI.badge('Schedule ' + l.scheduleType, 'warn') : ''}
+                ${l.allergy ? UI.badge('⚠ allergy', 'danger') : ''}</span>
+            </span>
+            ${l.locked
+              ? `<span class="badge ok" title="Already handed over — the record has to say what the patient was given">dispensed</span>`
+              : `<button type="button" class="btn ghost sm" data-rm="${i}" title="Remove">×</button>`}
+          </div>
+
+          <div class="rx-line-grid">
+            <div class="rx-slots">
+              <label class="field"><span>How much, and when</span></label>
+              <div class="rx-slot-row">
+                ${RX_SLOTS.map((sl) => `
+                  <label class="rx-slot">
+                    <span>${sl.label}</span>
+                    <input type="number" min="0" step="0.5" data-f="${sl.key}" data-i="${i}"
+                           value="${UI.esc(l[sl.key])}">
+                  </label>`).join('')}
+                ${(l.form === 'injection' || l.isMl || l.unit === 'ml')
+                  ? `<select data-f="unit" data-i="${i}" style="padding:4px 6px;font-size:12px;border-radius:4px">
+                      ${['ml', 'dose', 'vial', 'ampoule'].map((u) => `<option value="${u}"${l.unit === u ? ' selected' : ''}>${UI.esc(u)}</option>`).join('')}
+                    </select>`
+                  : `<span class="rx-unit">${UI.esc(rxUnitLabel(2, l.unit))}</span>`}
+              </div>
+            </div>
+
+            <label class="field"><span>Food</span>
+              <select data-f="foodRelation" data-i="${i}">
+                ${RX_FOOD.map((f) => `<option value="${f.value}"${
+                  f.value === l.foodRelation ? ' selected' : ''}>${f.label}</option>`).join('')}
+              </select>
+            </label>
+
+            <label class="field"><span>For how many days</span>
+              <input type="number" min="1" data-f="durationDays" data-i="${i}" value="${UI.esc(l.durationDays)}">
+            </label>
+
+            <label class="field"><span>Total to dispense</span>
+              <input type="number" min="0" step="0.5" data-f="quantity" data-i="${i}" value="${UI.esc(l.quantity)}">
+            </label>
+          </div>
+
+          <div class="rx-line-grid">
+            <label class="field" style="grid-column:span 2"><span>Note for the patient</span>
+              <input type="text" data-f="instructions" data-i="${i}" value="${UI.esc(l.instructions)}"
+                     placeholder="Finish the full course · plenty of water · do not chew">
+            </label>
+            <label class="field"><span>Only when needed?</span>
+              <select data-f="frequency" data-i="${i}"${rxPerDayOf(l) > 0 ? ' disabled' : ''}>
+                ${RX_AS_NEEDED.map((f) => `<option value="${f.value}"${
+                  f.value === l.frequency ? ' selected' : ''}>${f.label}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field"><span>Route</span>
+              <select data-f="route" data-i="${i}">
+                ${RX_ROUTES.map((r) => `<option value="${r}"${r === l.route ? ' selected' : ''}>${
+                  r.toUpperCase()}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+
+          <div class="rx-preview">
+            <b>${UI.esc(rxPattern(l))}</b>
+            <span>${UI.esc(rxPlainDirection(l))}</span>
+            <span class="muted">${l.durationDays ? `for ${UI.esc(l.durationDays)} day(s)` : ''}
+              ${l.quantity ? `· ${UI.esc(l.quantity)} ${UI.esc(rxUnitLabel(l.quantity, l.unit))} in all` : ''}</span>
+          </div>
+        </div>`).join('');
+
+      linesHost.querySelectorAll('[data-f]').forEach((input) => {
+        if (prescriptions[Number(input.dataset.i)].locked) input.disabled = true;
+        input.addEventListener('change', () => {
+          const line = prescriptions[Number(input.dataset.i)];
+          line[input.dataset.f] = input.value;
+          if (input.dataset.f === 'unit') line.doseUnit = input.value;
+          if (input.dataset.f === 'quantity') line.qtyTouched = true;
+          if (!line.qtyTouched && input.dataset.f !== 'quantity') {
+            line.quantity = Math.ceil(Math.max(rxPerDayOf(line), 1) * (Number(line.durationDays) || 1));
+          }
+          line.pattern = rxPattern(line);
+          line.dose = `${line.pattern} ${line.unit}`;
+          line.doseUnit = line.unit;
+          line.plainDirection = rxPlainDirection(line);
+          setTimeout(drawRx, 0);
+        });
+      });
+      linesHost.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
+        prescriptions.splice(Number(b.dataset.rm), 1);
         drawRx();
       }));
     };
-    drawRx();
 
-    el.querySelector('#add-rx').addEventListener('click', () => {
-      UI.modal({
-        title: 'Add a medicine',
-        size: 'wide',
-        body: `<form id="rx-form">
-          <div class="field mb">
-            <label>Medicine <span class="req">*</span></label>
-            <input type="hidden" name="drugId" id="rx-drug-id" value="">
-            
-            <div id="rx-chosen" style="display:none;margin-bottom:12px">
-              <div class="alert ok" style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-radius:8px">
-                <div>
-                  <div id="rx-chosen-name" style="font-size:14.5px;font-weight:700"></div>
-                  <div id="rx-chosen-desc" class="muted small"></div>
-                </div>
-                <button type="button" class="btn ghost sm" id="rx-btn-change" style="margin-left:12px">Change medicine</button>
-              </div>
-            </div>
+    const addRx = (drug) => {
+      if (!drug) return;
+      if (prescriptions.some((l) => l.drugId === drug.id && !l.locked)) {
+        return UI.warn(`${drug.name} is already on this prescription.`);
+      }
+      const isMl = Boolean(drug.is_ml);
+      const isInj = String(drug.form || '').toLowerCase() === 'injection';
+      const unit = rxUnitFor(drug);
+      const newLine = {
+        drugId: drug.id,
+        drugName: rxDrugLabel(drug),
+        form: drug.form,
+        isMl,
+        scheduleType: drug.schedule_type,
+        allergy: allergyHit(drug),
+        unit,
+        doseUnit: unit,
+        doseMorning: isMl && isInj ? 0 : 1,
+        doseAfternoon: 0,
+        doseNight: isMl && isInj ? 0 : 1,
+        foodRelation: 'after_food',
+        frequency: isMl && isInj ? 'STAT' : 'SOS',
+        route: isInj ? 'iv' : 'oral',
+        durationDays: isMl && isInj ? 1 : 5,
+        quantity: isMl && isInj ? 1 : 10,
+        instructions: '',
+        locked: false,
+      };
+      newLine.pattern = rxPattern(newLine);
+      newLine.dose = `${newLine.pattern} ${newLine.unit}`;
+      newLine.plainDirection = rxPlainDirection(newLine);
+      prescriptions.push(newLine);
+      if (allergyHit(drug)) UI.err(`⚠ ${drug.name} may conflict with a recorded allergy.`);
+      rxSearch.value = '';
+      rxResults.innerHTML = '';
+      drawRx();
+      rxSearch.focus();
+    };
 
-            <div id="rx-picker-container" class="picker" style="border:1px solid var(--line);border-radius:8px;background:var(--surface)">
-              <div>
-                <input type="search" id="rx-search-input" placeholder="🔍 Type to search medicine name, generic formula, brand..." autocomplete="off" autofocus
-                  style="width:100%;border:0;border-bottom:1px solid var(--line);padding:10px 12px;font-size:13.5px;border-radius:8px 8px 0 0;box-sizing:border-box">
-              </div>
-              <div class="picker-list" id="rx-picker-list" style="max-height:200px;overflow-y:auto"></div>
-            </div>
-          </div>
-
-          <div id="rx-warn"></div>
-
-          <div id="rx-builder" style="display:none;margin-top:10px">
-            <div style="background:var(--bg,#f8fafc);border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:12px">
-              <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px">
-                How much, and when
-              </div>
-              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-                <div style="display:flex;align-items:center;gap:8px">
-                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
-                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Morning</span>
-                    <input type="number" id="rx-slot-morning" name="doseMorning" min="0" step="0.5" value="1"
-                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
-                  </label>
-                  <span style="font-weight:700;color:var(--muted);font-size:16px;margin-top:14px">-</span>
-                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
-                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Noon</span>
-                    <input type="number" id="rx-slot-noon" name="doseAfternoon" min="0" step="0.5" value="0"
-                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
-                  </label>
-                  <span style="font-weight:700;color:var(--muted);font-size:16px;margin-top:14px">-</span>
-                  <label style="display:flex;flex-direction:column;align-items:center;gap:3px">
-                    <span style="font-size:11px;font-weight:600;color:var(--muted)">Night</span>
-                    <input type="number" id="rx-slot-night" name="doseNight" min="0" step="0.5" value="1"
-                      style="width:72px;text-align:center;font-size:16px;font-weight:700;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)">
-                  </label>
-                  <span id="rx-unit-text" class="badge" style="background:#e0f2fe;color:#0369a1;font-weight:700;padding:4px 8px;margin-top:14px;border-radius:4px;font-size:12px">tablets</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="grid c3 mb">
-              <label class="field">
-                <span>Food</span>
-                <select id="rx-food-relation" name="foodRelation">
-                  <option value="after_food" selected>After food</option>
-                  <option value="before_food">Before food</option>
-                  <option value="with_food">With food</option>
-                  <option value="empty_stomach">Empty stomach</option>
-                  <option value="bedtime">At bedtime</option>
-                  <option value="anytime">Any time</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>For how many days</span>
-                <input type="number" id="rx-duration-days" name="durationDays" min="1" value="5">
-              </label>
-              <label class="field">
-                <span>Total to dispense</span>
-                <input type="number" id="rx-quantity" name="quantity" min="0" step="0.5" value="10">
-              </label>
-            </div>
-
-            <div class="grid c2 mb">
-              <label class="field">
-                <span>Route</span>
-                <select id="rx-route" name="route">
-                  <option value="oral" selected>ORAL</option>
-                  <option value="topical">TOPICAL</option>
-                  <option value="inhalation">INHALATION</option>
-                  <option value="eye">EYE</option>
-                  <option value="ear">EAR</option>
-                  <option value="nasal">NASAL</option>
-                  <option value="iv">IV</option>
-                  <option value="im">IM</option>
-                  <option value="sc">SC</option>
-                  <option value="rectal">RECTAL</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Only when needed?</span>
-                <select id="rx-as-needed" name="frequency">
-                  <option value="regular" selected>Regular schedule (1-0-1)</option>
-                  <option value="SOS">SOS — only if needed</option>
-                  <option value="STAT">STAT — one dose, at once</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="field mb">
-              <label><span>Note for the patient</span></label>
-              <input type="text" id="rx-instructions" name="instructions" placeholder="Finish the full course · plenty of water · do not chew" value="">
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Finish the full course">Finish full course</button>
-                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Plenty of water">Plenty of water</button>
-                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Do not chew">Do not chew</button>
-                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Take after meals">After meals</button>
-                <button type="button" class="btn ghost sm rx-quick-chip" style="font-size:11px;padding:2px 8px;border-radius:12px" data-val="Apply thin layer locally">Apply thin layer</button>
-              </div>
-            </div>
-
-            <div id="rx-preview-box" style="margin-top:12px;padding:12px 14px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:13px;color:#166534">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                <span id="rx-prev-pat" style="font-weight:800;background:#15803d;color:#fff;padding:2px 8px;border-radius:4px;font-size:12.5px">1 - 0 - 1</span>
-                <span id="rx-prev-text" style="font-weight:600">1 tablet in the morning and 1 tablet in the night, after food</span>
-                <span id="rx-prev-extra" style="color:#14532d">· for 5 day(s) · 10 tablets in all</span>
-              </div>
-            </div>
-          </div>
-        </form>`,
-        footer: `<button class="btn ghost" data-act="__close">Cancel</button><button class="btn" data-act="add" id="rx-submit-btn" disabled>Add to prescription</button>`,
-        onMount(modal) {
-          const drugIdInput = modal.querySelector('#rx-drug-id');
-          const chosenBox = modal.querySelector('#rx-chosen');
-          const chosenName = modal.querySelector('#rx-chosen-name');
-          const chosenDesc = modal.querySelector('#rx-chosen-desc');
-          const changeBtn = modal.querySelector('#rx-btn-change');
-          const pickerContainer = modal.querySelector('#rx-picker-container');
-          const searchInput = modal.querySelector('#rx-search-input');
-          const pickerList = modal.querySelector('#rx-picker-list');
-          const warn = modal.querySelector('#rx-warn');
-          const builder = modal.querySelector('#rx-builder');
-          const submitBtn = modal.querySelector('#rx-submit-btn');
-
-          const mInput = modal.querySelector('#rx-slot-morning');
-          const nInput = modal.querySelector('#rx-slot-noon');
-          const eInput = modal.querySelector('#rx-slot-night');
-          const unitBadge = modal.querySelector('#rx-unit-text');
-          const foodSelect = modal.querySelector('#rx-food-relation');
-          const daysInput = modal.querySelector('#rx-duration-days');
-          const qtyInput = modal.querySelector('#rx-quantity');
-          const routeSelect = modal.querySelector('#rx-route');
-          const asNeededSelect = modal.querySelector('#rx-as-needed');
-          const instInput = modal.querySelector('#rx-instructions');
-
-          const prevPat = modal.querySelector('#rx-prev-pat');
-          const prevText = modal.querySelector('#rx-prev-text');
-          const prevExtra = modal.querySelector('#rx-prev-extra');
-
-          let selectedDrug = null;
-          let qtyTouched = false;
-
-          const updatePreview = () => {
-            const m = Number(mInput.value) || 0;
-            const n = Number(nInput.value) || 0;
-            const e = Number(eInput.value) || 0;
-            const unit = selectedDrug ? rxUnitFor(selectedDrug.form) : 'tablet';
-            unitBadge.textContent = rxUnitLabel(2, unit);
-
-            const days = Math.max(Number(daysInput.value) || 1, 1);
-            if (!qtyTouched) {
-              const perDay = Math.max(m + n + e, (asNeededSelect.value === 'regular' ? 1 : 1));
-              qtyInput.value = Math.ceil(perDay * days);
-            }
-            const qty = Number(qtyInput.value) || 0;
-
-            const lineObj = {
-              doseMorning: m, doseAfternoon: n, doseNight: e,
-              unit, foodRelation: foodSelect.value,
-              frequency: asNeededSelect.value !== 'regular' ? asNeededSelect.value : (m + n + e === 2 ? 'BD' : (m + n + e === 3 ? 'TDS' : 'OD'))
-            };
-
-            prevPat.textContent = rxPattern(lineObj);
-            prevText.textContent = rxPlainDirection(lineObj);
-            prevExtra.textContent = `· for ${days} day(s) · ${qty} ${rxUnitLabel(qty, unit)} in all`;
-          };
-
-          qtyInput.addEventListener('input', () => { qtyTouched = true; updatePreview(); });
-          [mInput, nInput, eInput, foodSelect, daysInput, asNeededSelect].forEach((el) => {
-            el.addEventListener('input', updatePreview);
-            el.addEventListener('change', updatePreview);
-          });
-
-          // Quick note chips
-          modal.querySelectorAll('.rx-quick-chip').forEach((chip) => {
-            chip.addEventListener('click', () => {
-              const val = chip.dataset.val;
-              const cur = instInput.value.trim();
-              if (!cur) instInput.value = val;
-              else if (!cur.includes(val)) instInput.value = `${cur} · ${val}`;
-            });
-          });
-
-          // Render filtered list of medicines
-          const renderList = (filterText = '') => {
-            const q = filterText.trim().toLowerCase();
-            const hits = !q ? drugs : drugs.filter((d) => {
-              const str = `${d.name} ${d.generic_name || ''} ${d.mfr || ''} ${d.strength || ''} ${d.form || ''} ${d.code || ''}`.toLowerCase();
-              return str.includes(q);
-            });
-
-            if (!hits.length) {
-              pickerList.innerHTML = `<div class="muted small" style="padding:16px 12px;text-align:center">No medicines found matching "<b>${UI.esc(filterText)}</b>".</div>`;
-              return;
-            }
-
-            pickerList.innerHTML = hits.map((d) => {
-              const inStock = d.on_hand > 0;
-              const isSelected = String(drugIdInput.value) === String(d.id);
-              const isSch = ['H', 'H1', 'X'].includes(String(d.schedule_type || '').toUpperCase());
-              return `
-                <button type="button" class="picker-item${isSelected ? ' on' : ''}" data-drug-id="${d.id}"
-                  style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:9px 12px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;cursor:pointer">
-                  <span class="picker-text" style="flex:1;min-width:0">
-                    <b style="font-size:13.5px">${UI.esc(d.name)} ${UI.esc(d.strength || '')}</b>
-                    ${d.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;margin-left:4px">${UI.esc(d.mfr)}</span>` : ''}
-                    <span class="muted small" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
-                      ${UI.esc(d.form || 'medicine')}${d.generic_name ? ' · ' + UI.esc(d.generic_name) : ''}
-                    </span>
-                  </span>
-                  <span style="display:flex;gap:6px;align-items:center;flex-shrink:0;margin-left:8px">
-                    ${isSch ? `<span class="badge warn" style="font-size:11px">Sch ${UI.esc(d.schedule_type)}</span>` : ''}
-                    <span class="badge ${inStock ? 'ok' : 'danger'}" style="font-size:11px">${inStock ? `${d.on_hand} in stock` : 'Out of stock'}</span>
-                  </span>
-                </button>`;
-            }).join('');
-
-            pickerList.querySelectorAll('[data-drug-id]').forEach((btn) => {
-              btn.addEventListener('click', () => {
-                selectDrug(Number(btn.dataset.drugId));
-              });
-            });
-          };
-
-          // Selection logic
-          const selectDrug = (id) => {
-            selectedDrug = drugs.find((d) => d.id === id);
-            if (!selectedDrug) return;
-
-            drugIdInput.value = selectedDrug.id;
-            chosenName.innerHTML = `💊 ${UI.esc(selectedDrug.name)} ${UI.esc(selectedDrug.strength || '')} ` +
-              (selectedDrug.mfr ? `<span class="badge" style="background:#e0f2fe;color:#0369a1;font-weight:700;font-size:10.5px">${UI.esc(selectedDrug.mfr)}</span> ` : '') +
-              `<span class="badge teal">${UI.esc(selectedDrug.form || 'medicine')}</span>`;
-            chosenDesc.innerHTML = `${selectedDrug.generic_name ? UI.esc(selectedDrug.generic_name) + ' · ' : ''}<b>${selectedDrug.on_hand > 0 ? `${selectedDrug.on_hand} in stock` : '<span style="color:var(--danger)">Out of stock in clinic</span>'}</b>`;
-            
-            chosenBox.style.display = 'block';
-            pickerContainer.style.display = 'none';
-            builder.style.display = 'block';
-            submitBtn.disabled = false;
-
-            // Allergy warning
-            const allergies = (visit.allergies || '').toLowerCase();
-            const hit = selectedDrug && allergies && allergies.split(/[,;]/).some((a) =>
-              a.trim().length > 2 && `${selectedDrug.name} ${selectedDrug.generic_name || ''}`.toLowerCase().includes(a.trim()));
-            warn.innerHTML = hit
-              ? `<div class="alert danger mb">⚠ This may conflict with a recorded allergy: <b>${UI.esc(visit.allergies)}</b></div>`
-              : (selectedDrug.on_hand <= 0 ? '<div class="alert warn mb">Out of stock in the clinic pharmacy.</div>' : '');
-
-            // Form-specific route default
-            const form = (selectedDrug.form || '').toLowerCase();
-            if (form.includes('inj')) routeSelect.value = 'iv';
-            else if (form.includes('ointment') || form.includes('cream') || form.includes('gel') || form.includes('lotion')) routeSelect.value = 'topical';
-            else if (form.includes('inhal') || form.includes('spray')) routeSelect.value = 'inhalation';
-            else if (form.includes('eye') || selectedDrug.name.toLowerCase().includes('eye')) routeSelect.value = 'eye';
-            else if (form.includes('ear') || selectedDrug.name.toLowerCase().includes('ear')) routeSelect.value = 'ear';
-            else routeSelect.value = 'oral';
-
-            qtyTouched = false;
-            updatePreview();
-          };
-
-          changeBtn.addEventListener('click', () => {
-            drugIdInput.value = '';
-            selectedDrug = null;
-            chosenBox.style.display = 'none';
-            builder.style.display = 'none';
-            pickerContainer.style.display = 'block';
-            warn.innerHTML = '';
-            searchInput.value = '';
-            submitBtn.disabled = true;
-            renderList('');
-            searchInput.focus();
-          });
-
-          searchInput.addEventListener('input', (e) => {
-            renderList(e.target.value);
-          });
-
-          searchInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              const first = pickerList.querySelector('[data-drug-id]');
-              if (first) selectDrug(Number(first.dataset.drugId));
-            }
-          });
-
-          renderList('');
-        },
-        onAction(act, modal) {
-          if (act !== 'add') return;
-          const drugId = modal.querySelector('#rx-drug-id').value;
-          if (!drugId) {
-            UI.err('Please search and select a medicine from the list.');
-            modal.querySelector('#rx-search-input').focus();
-            return 'keep';
-          }
-          const drug = drugs.find((d) => d.id === Number(drugId));
-          const fullName = drug ? `${drug.name} ${drug.strength || ''}`.trim() : 'Medicine';
-          const morning = Number(modal.querySelector('#rx-slot-morning').value) || 0;
-          const noon = Number(modal.querySelector('#rx-slot-noon').value) || 0;
-          const night = Number(modal.querySelector('#rx-slot-night').value) || 0;
-          const foodRelation = modal.querySelector('#rx-food-relation').value;
-          const durationDays = Number(modal.querySelector('#rx-duration-days').value) || 1;
-          const quantity = Number(modal.querySelector('#rx-quantity').value) || 0;
-          const instructions = modal.querySelector('#rx-instructions').value.trim();
-          const route = modal.querySelector('#rx-route').value;
-          const asNeeded = modal.querySelector('#rx-as-needed').value;
-
-          const unit = drug ? rxUnitFor(drug.form) : 'tablet';
-          const lineObj = {
-            doseMorning: morning,
-            doseAfternoon: noon,
-            doseNight: night,
-            unit,
-            foodRelation,
-            frequency: asNeeded !== 'regular' ? asNeeded : (morning + noon + night === 2 ? 'BD' : (morning + noon + night === 3 ? 'TDS' : 'OD')),
-          };
-
-          const pat = rxPattern(lineObj);
-          const dir = rxPlainDirection(lineObj);
-
-          prescriptions.push({
-            drugId: Number(drugId),
-            drugName: fullName,
-            form: drug ? drug.form : null,
-            scheduleType: drug ? drug.schedule_type : null,
-            dose: `${pat} ${unit}`,
-            pattern: pat,
-            doseMorning: morning,
-            doseAfternoon: noon,
-            doseNight: night,
-            doseUnit: unit,
-            unit,
-            foodRelation,
-            frequency: lineObj.frequency,
-            route,
-            durationDays,
-            quantity,
-            instructions,
-            plainDirection: dir,
-          });
-          drawRx();
-        },
-      });
+    let rxTimer;
+    rxSearch.addEventListener('input', () => {
+      clearTimeout(rxTimer);
+      rxTimer = setTimeout(() => {
+        const q = rxSearch.value.trim().toLowerCase();
+        if (q.length < 2) return void (rxResults.innerHTML = '');
+        const hits = drugs.filter((dg) =>
+          `${dg.name} ${dg.generic_name || ''} ${dg.code || ''}`.toLowerCase().includes(q)).slice(0, 8);
+        rxResults.innerHTML = hits.length ? hits.map((dg) => `
+          <button type="button" class="btn ghost sm block mb" data-add="${dg.id}" style="justify-content:space-between">
+            <span>${UI.esc(rxDrugLabel(dg))}
+              <span class="muted">${UI.esc(dg.generic_name || '')}</span>
+              ${['H', 'H1', 'X'].includes(String(dg.schedule_type || '').toUpperCase())
+                ? `<span class="badge warn">Sch ${UI.esc(dg.schedule_type)}</span>` : ''}</span>
+            <span class="muted small">${dg.on_hand > 0
+              ? (dg.is_ml && dg.units_per_pack > 1
+                  ? `${UI.round2(dg.on_hand_units)} ml (${UI.round2(dg.on_hand)} ${dg.pack_label_plural || 'bottles'}) in stock`
+                  : `${UI.round2(dg.on_hand)} in stock`)
+              : 'out of stock'}</span>
+          </button>`).join('')
+          : '<div class="muted small">Nothing in the formulary matched.</div>';
+        rxResults.querySelectorAll('[data-add]').forEach((b) =>
+          b.addEventListener('click', () => addRx(drugs.find((dg) => dg.id === Number(b.dataset.add)))));
+      }, 180);
     });
+    rxSearch.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const first = rxResults.querySelector('[data-add]');
+        if (first) first.click();
+      }
+    });
+
+    drawRx();
 
     // ---- lab ordering ----------------------------------------------------
     const drawLabs = () => {
@@ -1753,7 +1742,11 @@
       c && c.referrals ? c.referrals : [],
       {
         onPrint: (refs) => {
-          const formVals = UI.formValues(el.querySelector('#c-form'));
+          const formVals = {
+            ...UI.formValues(el.querySelector('#c-head')),
+            ...UI.formValues(el.querySelector('#c-review')),
+            ...UI.formValues(el.querySelector('#c-form')),
+          };
           ReferralUI.printReferralSlip({
             patient: {
               first_name: visit.patient_name,
@@ -1765,7 +1758,7 @@
             },
             doctorName: visit.doctor_name || APP.user.name,
             vitals: visit.vitals && visit.vitals[0] ? visit.vitals[0] : null,
-            diagnoses,
+            diagnoses: getAllDiagnoses(),
             referrals: refs,
             chiefComplaint: formVals.chiefComplaint || (c && c.chief_complaint) || visit.reason_for_visit || '',
             date: visit.arrived_at || new Date(),
@@ -1779,7 +1772,14 @@
     const collect = () => {
       const refs = refWidget ? refWidget.collect() : [];
       if (refs === null) return null;
-      return { ...UI.formValues(el.querySelector('#c-form')), diagnoses, prescriptions, referrals: refs };
+      return {
+        ...UI.formValues(el.querySelector('#c-head')),
+        ...UI.formValues(el.querySelector('#c-review')),
+        ...UI.formValues(el.querySelector('#c-form')),
+        diagnoses: getAllDiagnoses(),
+        prescriptions: prescriptions.filter((l) => !l.locked),
+        referrals: refs,
+      };
     };
 
     el.querySelector('#save-note').addEventListener('click', async (e) => {
@@ -1791,7 +1791,7 @@
         if (window.ReferralUI) ReferralUI.clearFacilitiesCache();
         UI.ok('Clinical note saved.');
         if (res && Array.isArray(res.prescriptions)) {
-          prescriptions = res.prescriptions.map((p) => rxMapItem(p));
+          prescriptions = res.prescriptions.map((p) => rxMapItem(p, drugs, allergyHit));
           drawRx();
         }
         if (refWidget && res && Array.isArray(res.referrals)) {
@@ -1815,8 +1815,12 @@
     });
 
     el.querySelector('#print-rx').addEventListener('click', () => {
-      const formVals = UI.formValues(el.querySelector('#c-form'));
-      printPrescription(visit, diagnoses, prescriptions, formVals, c);
+      const formVals = {
+        ...UI.formValues(el.querySelector('#c-head')),
+        ...UI.formValues(el.querySelector('#c-review')),
+        ...UI.formValues(el.querySelector('#c-form')),
+      };
+      printPrescription(visit, getAllDiagnoses(), prescriptions, formVals, c);
     });
   }
 

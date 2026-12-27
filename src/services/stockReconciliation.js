@@ -47,7 +47,7 @@ const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kol
 function heldAt(dateStr) {
   return db.prepare(
     `SELECT b.id, b.drug_id, b.batch_no, b.purchase_price, b.expiry_date,
-            d.name AS drug_name,
+            d.name AS drug_name, d.form, d.strength, d.pack_size, d.units_per_pack,
             b.qty_available - COALESCE((
               SELECT SUM(l.qty_delta) FROM stock_ledger l
                WHERE l.batch_id = b.id AND date(l.created_at) > date(?)), 0) AS qty
@@ -251,6 +251,7 @@ function statement(fromInput, toInput) {
       .filter((b) => b.qty > 0)
       .map((b) => ({
         drug: b.drug_name, batch: b.batch_no, qty: r2(b.qty),
+        form: b.form, strength: b.strength, pack_size: b.pack_size, units_per_pack: b.units_per_pack,
         cost: b.purchase_price, value: r2(b.qty * b.purchase_price), expiry: b.expiry_date,
       }))
       .sort((a, b) => b.value - a.value)

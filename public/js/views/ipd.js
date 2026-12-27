@@ -114,9 +114,11 @@
                       b.status === 'vacant' ? 'ok' : b.status === 'occupied' ? 'crimson' : b.status === 'cleaning' ? 'warn' : '') },
                     { label: 'State', render: (b) => Number(b.active) === 1
                       ? UI.badge('Active', 'teal') : UI.badge('Inactive', 'danger') },
-                    { label: 'Patient', render: (b) => b.patient_name
-                      ? `<a href="#/ipd?admissionId=${b.admission_id}"><b>${UI.esc(b.patient_name)}</b></a> <span class="muted small">${UI.esc(b.ip_no || '')}</span>`
-                      : '<span class="muted">—</span>' },
+                    { label: 'Patient', render: (b) => {
+                      if (!b.patient_name) return '<span class="muted">—</span>';
+                      const as = UI.ageSex(b);
+                      return `<a href="#/ipd?admissionId=${b.admission_id}"><b>${UI.esc(b.patient_name)}</b></a> <span class="muted small">${as ? UI.esc(as) + ' · ' : ''}${UI.esc(b.ip_no || '')}</span>`;
+                    } },
                     { label: '', render: (b) => `<button type="button" class="btn ghost sm" data-edit-bed="${b.id}">Edit</button>` },
                   ], w.beds, { emptyText: 'No beds in this ward yet — click "+ Add bed".' })}
                 </div>

@@ -252,7 +252,10 @@ APP.register('dashboard', {
         queueHost.innerHTML = active.length
           ? UI.table([
               { label: 'Token', render: (r) => `<span class="badge crimson">${UI.esc(r.token_no || '—')}</span>` },
-              { label: 'Patient', render: (r) => `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}</div>` },
+              { label: 'Patient', render: (r) => {
+                const as = UI.ageSex(r);
+                return `<b>${UI.esc(r.patient_name)}</b><div class="muted small">${UI.esc(r.uhid)}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+              } },
               { label: 'Doctor', render: (r) => UI.esc(r.doctor_name || '—') },
               { label: 'Stage', render: (r) => UI.statusBadge(r.status) },
               { label: 'Waiting', render: (r) => UI.esc(UI.ago(r.arrived_at)) },
@@ -496,8 +499,11 @@ async function openDoctorDay(doctorId, date) {
       ${UI.table([
         { label: 'Token', render: (r) => `<span class="badge crimson">#${UI.esc(r.token_no || '—')}</span>` },
         { label: 'Time', render: (r) => `<b>${UI.esc(r.time)}</b>` },
-        { label: 'Patient', render: (r) => `<b>${UI.esc(r.display_name)}</b>` +
-          `<div class="muted small">${UI.esc(r.uhid || 'not registered yet')}</div>` },
+        { label: 'Patient', render: (r) => {
+          const as = UI.ageSex(r);
+          return `<b>${UI.esc(r.display_name)}</b>` +
+            `<div class="muted small">${UI.esc(r.uhid || 'not registered yet')}${as ? ' · ' + UI.esc(as) : ''}</div>`;
+        } },
         { label: 'Contact', render: (r) => UI.esc(r.patient_phone || r.guest_phone || '—') },
         { label: 'Reason', render: (r) => UI.esc(r.reason || '—') },
         { label: 'Flags', render: (r) => r.allergies ? UI.badge('⚠ Allergy', 'danger') : '' },

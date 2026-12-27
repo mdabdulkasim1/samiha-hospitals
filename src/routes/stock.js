@@ -181,7 +181,7 @@ router.get('/barcodes', readRoles, wrap((req, res) => {
   const q = str(req.query.q, '');
   const like = `%${q}%`;
   const rows = db.prepare(
-    `SELECT d.id, d.code, d.name, d.generic_name, d.form, d.strength, d.mfr, d.manufacturer,
+    `SELECT d.id, d.code, d.name, d.generic_name, d.form, d.strength, d.pack_size, d.units_per_pack, d.mfr, d.manufacturer,
             d.mrp, d.schedule_type, d.barcode,
             COALESCE((SELECT SUM(b.qty_available) FROM drug_batches b WHERE b.drug_id = d.id), 0) AS on_hand,
             (SELECT COUNT(*) FROM drug_batches b WHERE b.drug_id = d.id AND b.barcode IS NOT NULL) AS labelled_batches
@@ -228,6 +228,171 @@ router.get('/labels', readRoles, wrap((req, res) => {
 }));
 
 // ------------------------------------------------- goods received (purchase)
+let heldPurchaseTableReady = false;
+function ensureHeldPurchasesTable() {
+  if (heldPurchaseTableReady) return;
+  if (config.dbEngine === 'mysql') {
+    db.exec(`CREATE TABLE IF NOT EXISTS stock_held_purchases (
+      id             INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      hold_no        VARCHAR(100) NOT NULL UNIQUE,
+      supplier_id    INT DEFAULT NULL,
+      invoice_no     VARCHAR(100) DEFAULT NULL,
+      invoice_date   VARCHAR(40) DEFAULT NULL,
+      due_date       VARCHAR(40) DEFAULT NULL,
+      discount       DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      paid           DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      notes          TEXT DEFAULT NULL,
+      note           VARCHAR(255) DEFAULT NULL,
+      items_json     MEDIUMTEXT NOT NULL,
+      item_count     INT NOT NULL DEFAULT 0,
+      total_estimate DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      branch_id      INT DEFAULT NULL,
+      created_by     INT DEFAULT NULL,
+      created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_sp_held_branch (branch_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`);
+  } else {
+    db.exec(`CREATE TABLE IF NOT EXISTS stock_held_purchases (
+      id             INTEGER PRIMARY KEY AUTOINCREMENT,
+      hold_no        TEXT NOT NULL UNIQUE,
+      supplier_id    INTEGER REFERENCES suppliers(id),
+      invoice_no     TEXT,
+      invoice_date   TEXT,
+      due_date       TEXT,
+      discount       REAL NOT NULL DEFAULT 0,
+      paid           REAL NOT NULL DEFAULT 0,
+      notes          TEXT,
+      note           TEXT,
+      items_json     TEXT NOT NULL,
+      item_count     INTEGER NOT NULL DEFAULT 0,
+      total_estimate REAL NOT NULL DEFAULT 0,
+      branch_id      INTEGER REFERENCES branches(id),
+      created_by     INTEGER REFERENCES users(id),
+      created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+    )`);
+    db.exec('CREATE INDEX IF NOT EXISTS idx_sp_held_branch ON stock_held_purchases(branch_id, id)');
+  }
+  heldPurchaseTableReady = true;
+}
+
+function shapeHeldPurchaseRow(r) {
+  if (!r) return null;
+  let items = [];
+  try { items = JSON.parse(r.items_json || '[]') || []; } catch { items = []; }
+  return {
+    id: r.id,
+    hold_no: r.hold_no,
+    supplier_id: r.supplier_id || null,
+    supplier_name: r.supplier_name || null,
+    invoice_no: r.invoice_no || null,
+    invoice_date: r.invoice_date || null,
+    due_date: r.due_date || null,
+    discount: Number(r.discount || 0),
+    paid: Number(r.paid || 0),
+    notes: r.notes || null,
+    note: r.note || null,
+    items,
+    item_count: Number(r.item_count || items.length || 0),
+    total_estimate: Number(r.total_estimate || 0),
+    branch_id: r.branch_id || null,
+    held_by_name: r.held_by_name || null,
+    created_at: r.created_at,
+  };
+}
+
+router.get('/purchases/holds', readRoles, wrap((req, res) => {
+  ensureHeldPurchasesTable();
+  const branchId = req.branchId ?? null;
+  const rows = db.prepare(
+    `SELECT h.*, s.name AS supplier_name, u.name AS held_by_name
+       FROM stock_held_purchases h
+       LEFT JOIN suppliers s ON s.id = h.supplier_id
+       LEFT JOIN users u ON u.id = h.created_by
+      WHERE (? IS NULL OR h.branch_id IS NULL OR h.branch_id = ?)
+      ORDER BY h.id DESC`
+  ).all(branchId, branchId).map(shapeHeldPurchaseRow);
+  res.json(rows);
+}));
+
+router.post('/purchases/holds', stockRoles, wrap((req, res) => {
+  ensureHeldPurchasesTable();
+  required(req.body, ['items']);
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!items.length) throw badRequest('Add at least one medicine before holding the delivery.');
+  const note = str(req.body.note ?? req.body.reference);
+  if (!note) throw badRequest('Enter a reference before holding the delivery.');
+
+  const supplierId = req.body.supplierId ? int(req.body.supplierId) : null;
+  const discount = Math.max(money(req.body.discount, 0), 0);
+  const paid = Math.max(money(req.body.paid, 0), 0);
+  const totalEstimate = Math.max(money(req.body.totalEstimate, 0), 0);
+  const holdNo = `PHOLD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+  const branchId = req.branchId ?? null;
+
+  const info = db.prepare(
+    `INSERT INTO stock_held_purchases
+       (hold_no, supplier_id, invoice_no, invoice_date, due_date, discount, paid,
+        notes, note, items_json, item_count, total_estimate, branch_id, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    holdNo,
+    supplierId,
+    str(req.body.invoiceNo) || null,
+    str(req.body.invoiceDate) || null,
+    str(req.body.dueDate) || null,
+    discount,
+    paid,
+    str(req.body.notes) || null,
+    note,
+    JSON.stringify(items),
+    items.length,
+    totalEstimate,
+    branchId,
+    req.user.id
+  );
+  const created = db.prepare(
+    `SELECT h.*, s.name AS supplier_name, u.name AS held_by_name
+       FROM stock_held_purchases h
+       LEFT JOIN suppliers s ON s.id = h.supplier_id
+       LEFT JOIN users u ON u.id = h.created_by
+      WHERE h.id = ?`
+  ).get(info.lastInsertRowid);
+  audit.log(req, 'hold', 'stock_purchase', info.lastInsertRowid, { holdNo, items: items.length });
+  res.status(201).json(shapeHeldPurchaseRow(created));
+}));
+
+router.post('/purchases/holds/:id/reopen', stockRoles, wrap((req, res) => {
+  ensureHeldPurchasesTable();
+  const id = int(req.params.id);
+  const row = db.prepare(
+    `SELECT h.*, s.name AS supplier_name, u.name AS held_by_name
+       FROM stock_held_purchases h
+       LEFT JOIN suppliers s ON s.id = h.supplier_id
+       LEFT JOIN users u ON u.id = h.created_by
+      WHERE h.id = ?`
+  ).get(id);
+  if (!row) throw notFound('Held delivery not found');
+  if (req.branchId && row.branch_id && Number(row.branch_id) !== Number(req.branchId)) {
+    throw notFound('Held delivery not found in this branch');
+  }
+  const shaped = shapeHeldPurchaseRow(row);
+  audit.log(req, 'reopen', 'stock_purchase', id, { holdNo: row.hold_no });
+  res.json(shaped);
+}));
+
+router.delete('/purchases/holds/:id', stockRoles, wrap((req, res) => {
+  ensureHeldPurchasesTable();
+  const id = int(req.params.id);
+  const row = db.prepare('SELECT * FROM stock_held_purchases WHERE id = ?').get(id);
+  if (!row) throw notFound('Held delivery not found');
+  if (req.branchId && row.branch_id && Number(row.branch_id) !== Number(req.branchId)) {
+    throw notFound('Held delivery not found in this branch');
+  }
+  db.prepare('DELETE FROM stock_held_purchases WHERE id = ?').run(id);
+  audit.log(req, 'discard_hold', 'stock_purchase', id, { holdNo: row.hold_no });
+  res.json({ removed: true, id, holdNo: row.hold_no });
+}));
+
 router.get('/purchases', readRoles, wrap((req, res) => {
   const { limit, offset } = paging(req.query, 50);
   const supplierId = req.query.supplierId ? int(req.query.supplierId) : null;
@@ -313,10 +478,14 @@ router.post('/purchases', stockRoles, wrap((req, res) => {
       const purchasePrice = money(it.purchasePrice, drug.purchase_price);
       const mrp = money(it.mrp, drug.mrp);
       const taxPct = num(it.taxPct, drug.tax_pct);
-      const discountPct = num(it.discountPct, 0);
-
       const lineGross = purchasePrice * qty;
-      const lineDisc = round2(lineGross * (discountPct / 100));
+      const isFlatDisc = str(it.discountMode) === 'amount';
+      const lineDisc = isFlatDisc
+        ? round2(Math.min(Math.max(num(it.discountAmount, 0), 0), lineGross))
+        : round2(lineGross * (num(it.discountPct, 0) / 100));
+      const discountPct = isFlatDisc
+        ? (lineGross > 0 ? round2((lineDisc / lineGross) * 100) : 0)
+        : num(it.discountPct, 0);
       const lineTax = round2((lineGross - lineDisc) * (taxPct / 100));
       gross += lineGross;
       lineDiscount += lineDisc;
@@ -389,8 +558,8 @@ router.post('/purchases/:id/pay', stockRoles, wrap((req, res) => {
  * Corrects mistaken invoice numbers, dates, batch numbers, expiry dates, quantities, rates, MRPs, MFR, etc.
  */
 router.put('/purchases/:id', wrap((req, res) => {
-  if (!req.user || req.user.role !== 'owner') {
-    throw forbidden('Only the owner role is permitted to edit and update goods-received purchases.');
+  if (!req.user || !['owner', 'admin', 'pharmacy'].includes(req.user.role)) {
+    throw forbidden('Only the owner, admin, or pharmacy role is permitted to edit and update goods-received purchases.');
   }
 
   const id = int(req.params.id);
@@ -449,10 +618,15 @@ router.put('/purchases/:id', wrap((req, res) => {
       const purchasePrice = money(it.purchasePrice !== undefined ? it.purchasePrice : it.purchase_price, drug.purchase_price);
       const mrp = money(it.mrp, drug.mrp);
       const taxPct = num(it.taxPct !== undefined ? it.taxPct : it.tax_pct, drug.tax_pct);
-      const discountPct = num(it.discountPct !== undefined ? it.discountPct : it.discount_pct, 0);
-
       const lineGross = purchasePrice * qty;
-      const lineDisc = round2(lineGross * (discountPct / 100));
+      const isFlatDisc = str(it.discountMode) === 'amount';
+      const rawPct = num(it.discountPct !== undefined ? it.discountPct : it.discount_pct, 0);
+      const lineDisc = isFlatDisc
+        ? round2(Math.min(Math.max(num(it.discountAmount, 0), 0), lineGross))
+        : round2(lineGross * (rawPct / 100));
+      const discountPct = isFlatDisc
+        ? (lineGross > 0 ? round2((lineDisc / lineGross) * 100) : 0)
+        : rawPct;
       const lineTax = round2((lineGross - lineDisc) * (taxPct / 100));
       const lineAmount = round2(lineGross - lineDisc + lineTax);
 
@@ -595,7 +769,7 @@ function registerFor(req) {
   const like = `%${q}%`;
 
   const rows = db.prepare(
-    `SELECT d.id AS drug_id, d.code, d.name, d.generic_name, d.form, d.strength,
+    `SELECT d.id AS drug_id, d.code, d.name, d.generic_name, d.form, d.strength, d.pack_size, d.units_per_pack,
             d.mfr, d.manufacturer,
             d.schedule_type, d.barcode,
             d.reorder_level, d.mrp, d.purchase_price, d.unit_rate,
@@ -937,7 +1111,7 @@ router.get('/opening/sheet', readRoles, wrap((_req, res) => {
 
   const rows = db.prepare(
     `SELECT d.id, d.code, d.name, d.generic_name, d.form, d.strength, d.category,
-            d.schedule_type AS schedule, d.pack_size, d.mrp, d.purchase_price, d.reorder_level,
+            d.schedule_type AS schedule, d.pack_size, d.units_per_pack, d.mrp, d.purchase_price, d.reorder_level,
             COALESCE(SUM(b.qty_available), 0) AS on_hand,
             COUNT(b.id) AS batches
        FROM drugs d LEFT JOIN drug_batches b ON b.drug_id = d.id
@@ -1104,7 +1278,7 @@ router.get('/takes/new/sheet', stockRoles, wrap((req, res) => {
   const like = `%${q}%`;
   res.json(db.prepare(
     `SELECT b.id AS batch_id, b.batch_no, b.expiry_date, b.barcode, b.qty_available AS book_qty,
-            d.id AS drug_id, d.code, d.name AS drug_name, d.form, d.strength
+            d.id AS drug_id, d.code, d.name AS drug_name, d.form, d.strength, d.pack_size, d.units_per_pack
        FROM drug_batches b JOIN drugs d ON d.id = b.drug_id
       WHERE b.qty_available > 0 AND (? = '' OR d.name LIKE ? OR d.code LIKE ? OR COALESCE(b.barcode,'') LIKE ?)
       ORDER BY d.name, date(b.expiry_date)`

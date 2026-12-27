@@ -31,7 +31,7 @@ const router = express.Router();
 const deskRoles = requireRole('reception');
 const callRoles = requireRole('reception', 'nurse', 'doctor');
 /** Lab, pharmacy and the counters call their own queues. */
-const counterRoles = requireRole('reception', 'nurse', 'doctor', 'lab', 'pharmacy');
+const counterRoles = requireRole('reception', 'nurse', 'doctor', 'lab', 'pharmacy', 'cashier');
 /** Anybody signed in may read a screen that shows numbers and rooms. */
 const anyone = requireRole('reception', 'nurse', 'doctor', 'lab', 'pharmacy',
   'cashier', 'counselor', 'accountant');

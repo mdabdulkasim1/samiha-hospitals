@@ -16,7 +16,7 @@
    * and this screen simply does not offer a tab it knows will be refused.
    */
   const ENTRY = ['cashier', 'counselor'];
-  const OVERVIEW = ['counselor'];
+  const OVERVIEW = ['cashier', 'counselor'];
 
   /*
    * Money in and money out, in two colours that survive colour-blindness.

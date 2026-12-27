@@ -35,7 +35,7 @@ router.get('/wards', viewRoles, wrap((req, res) => {
   ).all();
   for (const w of wards) {
     w.beds = db.prepare(
-      `SELECT b.*, a.id AS admission_id, a.ip_no, p.uhid,
+      `SELECT b.*, a.id AS admission_id, a.ip_no, p.uhid, p.age_years, p.gender,
               (p.first_name || ' ' || COALESCE(p.last_name,'')) AS patient_name, a.admitted_at
          FROM beds b
          LEFT JOIN admissions a ON a.bed_id = b.id AND a.status = 'admitted'

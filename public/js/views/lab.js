@@ -326,7 +326,7 @@
     let holds = [];
 
     body.innerHTML = `
-      <div class="grid sidebar-right">
+      <div class="grid" style="grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:start">
         <div>
           <div class="card">
             <div class="card-head"><h3>What did you run?</h3>
@@ -377,10 +377,15 @@
         : (g ? g.items : []);
 
       const renderItemGrid = (items) => `<div class="item-grid">
-        ${items.map((t) => `<button type="button" class="item-btn" data-test="${t.id}">
-          <span class="item-name">${UI.esc(t.name)}</span>
-          <span class="item-rate">${q && t.sub_group ? `${UI.esc(t.sub_group)} · ` : ''}${UI.esc(t.sample_type || UI.titleise(t.category))}${APP.seesPrices() && !t.price ? ' · no rate set' : ''}</span>
-        </button>`).join('')}
+        ${items.map((t) => {
+          const priceTxt = APP.seesPrices()
+            ? (Number(t.price) > 0 ? `<b>${UI.money(t.price)}</b>` : 'no rate set')
+            : '';
+          return `<button type="button" class="item-btn" data-test="${t.id}">
+            <span class="item-name">${UI.esc(t.name)}</span>
+            <span class="item-rate">${q && t.sub_group ? `${UI.esc(t.sub_group)} · ` : ''}${UI.esc(t.sample_type || UI.titleise(t.category))}${priceTxt ? ` · ${priceTxt}` : ''}</span>
+          </button>`;
+        }).join('')}
       </div>`;
 
       const renderList = (items) => {
@@ -436,13 +441,40 @@
 
     // ---- what has been picked
     const paintPicked = () => {
-      body.querySelector('#lr-picked').innerHTML = UI.table([
-        {
-          label: 'Test', render: (t) => `<b>${UI.esc(t.name)}</b>` +
-            (APP.seesPrices() && !t.price ? '<div class="muted small">no rate set — will not reach the bill</div>' : '')
-        },
-        { label: '', render: (t, i) => `<button class="btn ghost sm" data-rm="${i}">Remove</button>` },
-      ], picked, { emptyText: 'Nothing picked yet.' });
+      const showPrice = APP.seesPrices();
+      const total = UI.round2(picked.reduce((sum, t) => sum + (Number(t.price) || 0), 0));
+      const host = body.querySelector('#lr-picked');
+      if (!picked.length) {
+        host.innerHTML = UI.empty('Nothing picked yet.');
+      } else {
+        host.innerHTML = `
+          <table style="width:100%;table-layout:fixed;border-collapse:collapse">
+            <thead>
+              <tr style="border-bottom:1px solid var(--line);background:#f8fafc">
+                <th style="text-align:left;padding:8px 12px;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.4px">Test</th>
+                <th style="width:${showPrice ? '132px' : '46px'};text-align:right;padding:8px 12px;font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:0.4px">${showPrice ? 'Price' : ''}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${picked.map((t, i) => `
+                <tr style="border-bottom:1px solid var(--line)">
+                  <td style="padding:10px 12px;white-space:normal;word-break:break-word;vertical-align:middle">
+                    <b>${UI.esc(t.name)}</b>
+                    ${showPrice && !t.price ? '<div class="muted small">no rate set — will not reach the bill</div>' : ''}
+                  </td>
+                  <td style="width:${showPrice ? '132px' : '46px'};padding:10px 12px;text-align:right;white-space:nowrap;vertical-align:middle">
+                    ${showPrice ? `<b style="margin-right:8px">${Number(t.price) > 0 ? UI.money(t.price) : '<span class="muted">—</span>'}</b>` : ''}
+                    <button type="button" class="btn ghost sm" data-rm="${i}" title="Remove" style="padding:2px 8px">×</button>
+                  </td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+          ${showPrice ? `
+            <div class="row-between" style="padding:10px 12px;background:#f8fafc;font-size:15px">
+              <span><b>Total</b> <span class="muted small">(${UI.num(picked.length)} test${picked.length === 1 ? '' : 's'})</span></span>
+              <b>${UI.money(total)}</b>
+            </div>` : ''}`;
+      }
 
       body.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
         picked.splice(Number(b.dataset.rm), 1);
