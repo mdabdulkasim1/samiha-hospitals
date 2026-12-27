@@ -2,11 +2,11 @@
  * The doctor's prescription pad.
  *
  * Medicines come from the pharmacy's own formulary, so what is written is what
- * the counter can actually hand over — and when the prescription belongs to a
+ * the counter can actually hand over â€” and when the prescription belongs to a
  * visit, the lines land in the pharmacy queue without anyone re-typing them.
  *
  * The printed sheet follows the form an Indian patient expects: the polyclinic's
- * name and address at the top, the ℞ and the medicines in the middle, and a
+ * name and address at the top, the â„ž and the medicines in the middle, and a
  * blank box at the bottom for the doctor to stamp and sign by hand. No prices,
  * no pharmacy details, and nothing that identifies the doctor to the patient.
  */
@@ -71,12 +71,12 @@
   /*
    * A prescription is only as good as the patient's understanding of it, so
    * this is written the way it is read across India: a dose for the morning,
-   * for midday and for the night — the familiar 1-0-1 — and whether it goes
+   * for midday and for the night â€” the familiar 1-0-1 â€” and whether it goes
    * before or after food. The clinical shorthand (OD, BD, TDS) follows from
    * that rather than being typed.
    */
   const SLOTS = [
-    { key: 'doseMorning', label: 'Morning', hint: 'ā§å' },
+    { key: 'doseMorning', label: 'Morning', hint: 'ÄÂ§Ã¥' },
     { key: 'doseAfternoon', label: 'Noon', hint: '' },
     { key: 'doseNight', label: 'Night', hint: '' },
   ];
@@ -90,10 +90,10 @@
     { value: 'anytime', label: 'Any time', plain: 'at any time' },
   ];
 
-  /** As-needed medicines have no slots — they keep a plain frequency. */
+  /** As-needed medicines have no slots â€” they keep a plain frequency. */
   const AS_NEEDED = [
-    { value: 'SOS', label: 'SOS — only if needed' },
-    { value: 'STAT', label: 'STAT — one dose, at once' },
+    { value: 'SOS', label: 'SOS â€” only if needed' },
+    { value: 'STAT', label: 'STAT â€” one dose, at once' },
   ];
 
   /** What one dose is measured in, so "1" is never left to guesswork. */
@@ -116,7 +116,7 @@
   const unitLabel = (n, unit) =>
     (['ml', 'puff', 'spray'].includes(unit) || Number(n) === 1) ? unit : `${unit}s`;
 
-  /** "1-0-1" — the pattern every patient recognises. */
+  /** "1-0-1" â€” the pattern every patient recognises. */
   const pattern = (l) => [l.doseMorning, l.doseAfternoon, l.doseNight]
     .map((n) => (Number(n) === 0 ? '0' : String(Number(n)))).join(' - ');
 
@@ -145,84 +145,129 @@
    * Open the pad for a patient. `context` may carry a visitId (which puts the
    * medicines into the pharmacy queue) and an appointmentId.
    */
-  async function open(patient, context = {}) {
-    const drugs = await API.get('/api/pharmacy/drugs?limit=all');
+    // Keep pending context so Prescribe.open() / Prescribe.edit() navigate cleanly to the full page.
+    let _pending = null;
+    let _lastHash = null;
 
-    /*
-     * Correcting a prescription already written.
-     *
-     * A consultation is not filled in one pass: the dose is revised when the
-     * weight comes back, a medicine is dropped when the patient says what they
-     * already take, a duration typed as 5 was meant as 15. The pad reopens on
-     * the sheet rather than starting a second one for the same consultation.
-     *
-     * A line the pharmacy has already dispensed comes back locked. The
-     * medicine is in the patient's hand and the record has to say what they
-     * were actually given.
-     */
-    const editing = context.sheet || null;
-    const lockedOf = (item) => item.dispensed_qty > 0 || item.status === 'external';
+    async function open(patient, context = {}) {
+      _lastHash = window.location.hash || '#/myclinic';
+      _pending = { patient, context };
+      const params = {};
+      if (patient && patient.id) params.patientId = patient.id;
+      if (context && context.visitId) params.visitId = context.visitId;
+      if (context && context.sheet && context.sheet.id) params.sheetId = context.sheet.id;
+      APP.navigate('prescribe', params);
+    }
 
-    const allergyHit = (drug) => {
-      const terms = (patient.allergies || '').split(/[,;]/).map((a) => a.trim().toLowerCase()).filter(Boolean);
-      const hay = `${drug.name} ${drug.generic_name || ''}`.toLowerCase();
-      return terms.some((t) => t.length > 2 && hay.includes(t));
-    };
+    async function renderPage(el, params = {}) {
+      let patient = _pending && _pending.patient ? _pending.patient : null;
+      let context = _pending && _pending.context ? _pending.context : {};
+      const returnTo = _lastHash || (params.visitId ? '#/consult' : '#/myclinic');
+      _pending = null;
 
-    const lines = editing ? (editing.items || []).map((it) => {
-      const drug = drugs.find((d) => d.id === it.drug_id) || null;
-      return {
-        id: it.id,
-        locked: lockedOf(it),
-        dispensedQty: it.dispensed_qty,
-        drugId: it.drug_id,
-        drugName: it.drug_name,
-        form: drug ? drug.form : null,
-        isMl: drug ? Boolean(drug.is_ml) : (it.dose_unit === 'ml'),
-        scheduleType: drug ? drug.schedule_type : null,
-        allergy: drug ? allergyHit(drug) : false,
-        unit: it.dose_unit || (drug ? unitFor(drug) : 'dose'),
-        doseMorning: it.dose_morning || 0,
-        doseAfternoon: it.dose_afternoon || 0,
-        doseNight: it.dose_night || 0,
-        foodRelation: it.food_relation || 'after_food',
-        frequency: it.frequency || 'SOS',
-        route: it.route || 'oral',
-        durationDays: it.duration_days || 1,
-        quantity: it.quantity || 0,
-        // Deliberately not marked as hand-set: the stored total stands until
-        // something changes, and then it follows the new dose or duration —
-        // a line changed to fifteen days should not still dispense ten days'
-        // worth.
-        instructions: it.instructions || '',
+      // Support direct page reload using URL query params.
+      if (!context.sheet && params.sheetId) {
+        const sheet = await API.get(`/api/prescriptions/${Number(params.sheetId)}`);
+        if (sheet.status === 'cancelled') {
+          UI.err('This prescription was cancelled.');
+          window.location.hash = returnTo;
+          return;
+        }
+        context = { ...context, sheet, visitId: sheet.visit_id };
+        if (!patient) {
+          patient = {
+            id: sheet.patient_id,
+            first_name: sheet.first_name,
+            last_name: sheet.last_name,
+            uhid: sheet.uhid,
+            age_years: sheet.age_years,
+            gender: sheet.gender,
+            allergies: sheet.allergies,
+          };
+        }
+      }
+      if (!patient && params.patientId) {
+        const pRow = await API.get(`/api/patients/${Number(params.patientId)}`);
+        patient = pRow;
+        if (!context.visitId && params.visitId) context = { ...context, visitId: Number(params.visitId) };
+      }
+      if (!patient) {
+        el.innerHTML = UI.empty('Select a patient from My Clinic or the queue to write a prescription.', '℞');
+        return;
+      }
+
+      const [drugs, tests, patientFull, labOrdersRaw] = await Promise.all([
+        API.get('/api/pharmacy/drugs?limit=all'),
+        API.get('/api/masters/lab-tests').catch(() => []),
+        API.get(`/api/patients/${patient.id}`).catch(() => null),
+        API.get('/api/lab/orders' + API.qs(context.visitId ? { visitId: context.visitId } : { patientId: patient.id })).catch(() => []),
+      ]);
+
+      const editing = context.sheet || null;
+      const lockedOf = (item) => item.dispensed_qty > 0 || item.status === 'external';
+      const fullName = `${patient.first_name || ''} ${patient.last_name || ''}`.trim();
+      let currentVitals = (patientFull && Array.isArray(patientFull.vitals) && patientFull.vitals.length)
+        ? patientFull.vitals[0]
+        : (editing && editing.vitals ? editing.vitals : null);
+      let labOrders = Array.isArray(labOrdersRaw) ? labOrdersRaw : [];
+
+      const allergyHit = (drug) => {
+        const terms = (patient.allergies || '').split(/[,;]/).map((a) => a.trim().toLowerCase()).filter(Boolean);
+        const hay = `${drug.name} ${drug.generic_name || ''}`.toLowerCase();
+        return terms.some((t) => t.length > 2 && hay.includes(t));
       };
-    }) : [];
 
-    // Coded diagnoses, in order; the first is the primary.
-    const diagnoses = editing
-      ? (editing.diagnoses || []).map((d) => ({ code: d.code, title: d.title }))
-      : [];
+      const lines = editing ? (editing.items || []).map((it) => {
+        const drug = drugs.find((d) => d.id === it.drug_id) || null;
+        return {
+          id: it.id,
+          locked: lockedOf(it),
+          dispensedQty: it.dispensed_qty,
+          drugId: it.drug_id,
+          drugName: it.drug_name,
+          form: drug ? drug.form : null,
+          isMl: drug ? Boolean(drug.is_ml) : (it.dose_unit === 'ml'),
+          scheduleType: drug ? drug.schedule_type : null,
+          allergy: drug ? allergyHit(drug) : false,
+          unit: it.dose_unit || (drug ? unitFor(drug) : 'dose'),
+          doseMorning: it.dose_morning || 0,
+          doseAfternoon: it.dose_afternoon || 0,
+          doseNight: it.dose_night || 0,
+          foodRelation: it.food_relation || 'after_food',
+          frequency: it.frequency || 'SOS',
+          route: it.route || 'oral',
+          durationDays: it.duration_days || 1,
+          quantity: it.quantity || 0,
+          instructions: it.instructions || '',
+        };
+      }) : [];
 
-    // The sheet, once saved. Signing and printing act on this rather than
-    // creating a second prescription for the same consultation.
-    let saved = null;
-    let needsRefresh = false;
+      const diagnoses = editing
+        ? (editing.diagnoses || []).map((d) => ({ code: d.code, title: d.title }))
+        : [];
 
-    UI.modal({
-      title: editing
-        ? `Correcting ${editing.rx_no} — ${patient.first_name} ${patient.last_name || ''}`.trim()
-        : `Prescription — ${patient.first_name} ${patient.last_name || ''}`.trim(),
-      size: 'wide',
-      body: `
-        <div class="row-between mb">
-          <div class="muted small">
-            ${UI.esc(patient.uhid || 'not registered')} ·
-            ${UI.esc(patient.age_years || '—')} ${patient.age_years ? 'y' : ''} ·
-            ${UI.esc(UI.titleise(patient.gender || '—'))}
-            ${context.visitId ? ' · this visit' : ' · not tied to a visit'}
-          </div>
-          <div class="muted small">${UI.esc(APP.user.name)}</div>
+      let saved = null;
+      let needsRefresh = false;
+
+      const goBack = () => {
+        if (needsRefresh && context.onDone) context.onDone();
+        if (window.history.length > 1) window.history.back();
+        else window.location.hash = returnTo;
+      };
+
+      const titleEl = document.getElementById('page-title');
+      if (titleEl) titleEl.textContent = editing ? `Correcting ${editing.rx_no}` : 'Prescription';
+      APP.setSubtitle(`${fullName}${patient.uhid ? ` · ${patient.uhid}` : ''} · ${patient.age_years || '—'}/${(patient.gender || '').charAt(0).toUpperCase()}${context.visitId ? ' · this visit' : ''}`);
+      APP.actions([
+        { id: 'back', label: '← Back', onClick: goBack },
+        { id: 'record', label: 'Patient record', onClick: () => APP.navigate('patients', { id: patient.id }) },
+      ]);
+
+      el.innerHTML = `
+        <div class="consult-tpl-bar">
+          <div id="rx-tpl-full"></div>
         </div>
+
         ${patient.allergies ? `<div class="alert danger mb">
           <b>Recorded allergies:</b> ${UI.esc(patient.allergies)}</div>` : ''}
         ${editing ? `<div class="alert ${lines.some((l) => l.locked) ? 'warn' : 'info'} mb">
@@ -236,100 +281,294 @@
           ${editing.signed_at ? ' Saving clears the signature — sign and print it again.' : ''}
         </div>` : ''}
 
-        <form id="rx-head">
-          <div class="grid c2">
-            ${UI.field({ name: 'complaints', label: 'Complaints', placeholder: 'Fever 3 days, dry cough',
-              value: editing ? editing.complaints || '' : '' })}
-            ${UI.field({ name: 'findings', label: 'Examination findings',
-              placeholder: 'Throat congested, chest clear',
-              value: editing ? editing.findings || '' : '' })}
-          </div>
-        </form>
-
-        <div class="card"><div class="card-head"><h3>Diagnosis</h3>
-          <span class="muted small">Coded, so it can be claimed and counted later</span></div>
-          <div class="card-body">
-            <div class="search-row">
-              <input type="search" id="dx-q" placeholder="Search a diagnosis or an ICD-10 code…"
-                autocomplete="off">
+        <div class="grid sidebar-right">
+          <div>
+            <div class="card">
+              <div class="card-body">
+                <form id="rx-head">
+                  <div class="grid c2">
+                    ${UI.field({ name: 'complaints', label: 'Complaints', placeholder: 'Fever 3 days, dry cough',
+                      value: editing ? editing.complaints || '' : '' })}
+                    ${UI.field({ name: 'findings', label: 'Examination findings',
+                      placeholder: 'Throat congested, chest clear',
+                      value: editing ? editing.findings || '' : '' })}
+                  </div>
+                </form>
+              </div>
             </div>
-            <div id="dx-results"></div>
-            <div id="dx-list" class="mt"></div>
-            ${UI.field({ name: 'diagnosis', label: 'Anything the codes do not cover',
-              placeholder: 'In your own words — printed under the coded list' })}
-          </div>
-        </div>
 
-        <div class="card"><div class="card-head"><h3>℞ Medicines</h3>
-          <span class="muted small">From the clinic formulary — stock shown as you type</span></div>
-          <div class="card-body">
-            <div class="search-row">
-              <input type="search" id="rx-q" placeholder="Search a medicine to add…" autocomplete="off" autofocus>
+            <div class="card"><div class="card-head">
+              <div><h3>Diagnosis</h3>
+                <span class="muted small">Coded, so it can be claimed and counted later</span></div>
+              <div class="card-head-right"><div id="rx-tpl-dx"></div></div>
             </div>
-            <div id="rx-results"></div>
-            <div id="rx-lines" class="mt"></div>
-          </div>
-        </div>
+              <div class="card-body">
+                <div class="search-row">
+                  <input type="search" id="dx-q" placeholder="Search a diagnosis or an ICD-10 code…"
+                    autocomplete="off">
+                </div>
+                <div id="dx-results"></div>
+                <div id="dx-list" class="mt"></div>
+                ${UI.field({ name: 'diagnosis', label: 'Anything the codes do not cover',
+                  placeholder: 'In your own words — printed under the coded list' })}
+              </div>
+            </div>
 
-        <div class="card"><div class="card-head"><h3>External Referrals</h3>
-          <span class="muted small">MRI, CT, scan centres, outside labs &amp; specialists</span></div>
-          <div class="card-body" id="rx-referrals"></div>
-        </div>
+            <div class="card"><div class="card-head">
+              <div><h3>℞ Medicines</h3>
+                <span class="muted small">From the clinic formulary — stock shown as you type</span></div>
+              <div class="card-head-right"><div id="rx-tpl-rx"></div></div>
+            </div>
+              <div class="card-body">
+                <div class="search-row">
+                  <input type="search" id="rx-q" placeholder="Search a medicine to add…" autocomplete="off" autofocus>
+                </div>
+                <div id="rx-results"></div>
+                <div id="rx-lines" class="mt"></div>
+              </div>
+            </div>
 
-        <form id="rx-foot">
-          <div class="grid c2">
-            ${UI.field({ name: 'advice', label: 'Advice', rows: 2,
-              placeholder: 'Plenty of fluids, steam inhalation, rest',
-              value: editing ? editing.advice || '' : '' })}
-            ${UI.field({ name: 'followUpDate', label: 'Review on', type: 'date',
-              value: editing ? editing.follow_up_date || '' : '' })}
+            <div class="card"><div class="card-head"><h3>External Referrals</h3>
+              <span class="muted small">MRI, CT, scan centres, outside labs &amp; specialists</span></div>
+              <div class="card-body" id="rx-referrals"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-body">
+                <form id="rx-foot">
+                  <div class="grid c2">
+                    ${UI.field({ name: 'advice', label: 'Advice', rows: 2,
+                      placeholder: 'Plenty of fluids, steam inhalation, rest',
+                      value: editing ? editing.advice || '' : '' })}
+                    ${UI.field({ name: 'followUpDate', label: 'Review on', type: 'date',
+                      value: editing ? editing.follow_up_date || '' : '' })}
+                  </div>
+                </form>
+              </div>
+            </div>
           </div>
-        </form>`,
-      onClose() { if (needsRefresh && context.onDone) context.onDone(); },
-      footer: `<button class="btn ghost" data-act="__close">Cancel</button>
-               <button class="btn ghost" data-act="save">Save</button>
-               <button class="btn teal" data-act="sign">Sign</button>
-               <button class="btn" data-act="print">Print</button>`,
-      onMount(modal) {
-        const saveBtn = modal.querySelector('[data-act=save]');
-        const signBtn = modal.querySelector('[data-act=sign]');
-        const printBtn = modal.querySelector('[data-act=print]');
-        const linesHost = modal.querySelector('#rx-lines');
-        const resultsHost = modal.querySelector('#rx-results');
-        const search = modal.querySelector('#rx-q');
-        const refHost = modal.querySelector('#rx-referrals');
-        let refWidget = null;
-        const syncActionButtons = () => {
-          [saveBtn, signBtn, printBtn].forEach((b) => {
-            if (!b) return;
-            b.disabled = false;
-            b.removeAttribute('disabled');
+
+          <div>
+            <div class="card">
+              <div class="card-head"><h3>Vitals today</h3>
+                <button type="button" class="btn ghost sm" id="rx-edit-vitals">${currentVitals ? 'Update' : '+ Add vitals'}</button></div>
+              <div class="card-body" id="rx-vitals-body"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>Diagnostic orders</h3>
+                <button type="button" class="btn ghost sm" id="rx-order-labs">+ Order tests</button></div>
+              <div class="card-body" id="rx-lab-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><h3>Actions</h3></div>
+              <div class="card-body">
+                <button type="button" class="btn ghost block mb" data-act="save">Save</button>
+                <button type="button" class="btn teal block mb" data-act="sign">Sign</button>
+                <button type="button" class="btn block mb" data-act="print">Print</button>
+                <button type="button" class="btn ghost block" data-act="__close">Back</button>
+              </div>
+            </div>
+          </div>
+        </div>`;
+
+      const modal = el;
+      const saveBtn = el.querySelector('[data-act=save]');
+      const signBtn = el.querySelector('[data-act=sign]');
+      const printBtn = el.querySelector('[data-act=print]');
+      const backBtn = el.querySelector('[data-act=__close]');
+      const linesHost = el.querySelector('#rx-lines');
+      const resultsHost = el.querySelector('#rx-results');
+      const search = el.querySelector('#rx-q');
+      const refHost = el.querySelector('#rx-referrals');
+      let refWidget = null;
+      const syncActionButtons = () => {
+        [saveBtn, signBtn, printBtn].forEach((b) => {
+          if (!b) return;
+          b.disabled = false;
+          b.removeAttribute('disabled');
+        });
+      };
+
+      // ---- vitals today (add or update in place without losing unsaved Rx)
+      const drawRxVitals = () => {
+        const btn = el.querySelector('#rx-edit-vitals');
+        const host = el.querySelector('#rx-vitals-body');
+        if (btn) btn.textContent = currentVitals ? 'Update' : '+ Add vitals';
+        if (!host) return;
+        if (!currentVitals) {
+          host.innerHTML = '<div class="alert warn">No vitals recorded yet.</div>';
+          return;
+        }
+        const cv = currentVitals;
+        host.innerHTML = `
+          <div class="muted small mb" style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap">
+            <span>Taken ${UI.esc(UI.time(cv.recorded_at))}${cv.amended_at ? ' · updated' : ''}</span>
+            ${cv.purpose ? `<span class="badge ghost">${UI.esc(cv.purpose)}</span>` : ''}
+          </div>
+          <dl class="kv">
+            <dt>BP</dt><dd><b>${UI.esc(cv.bp_systolic || '—')}/${UI.esc(cv.bp_diastolic || '—')}</b> mmHg</dd>
+            <dt>Pulse</dt><dd>${UI.esc(cv.pulse || '—')} bpm</dd>
+            ${cv.resp_rate ? `<dt>Resp rate</dt><dd>${UI.esc(cv.resp_rate)} /min</dd>` : ''}
+            <dt>Temp</dt><dd>${UI.esc(cv.temp_c || '—')}${cv.temp_c ? (Number(cv.temp_c) > 45 ? ' °F' : ' °C') : ''}</dd>
+            <dt>SpO₂</dt><dd>${UI.esc(cv.spo2 || '—')}%</dd>
+            <dt>Wt / BMI</dt><dd>${UI.esc(cv.weight_kg || '—')} kg / ${UI.esc(cv.bmi || '—')}</dd>
+            <dt>Sugar</dt><dd>${UI.esc(cv.blood_sugar || '—')}${cv.blood_sugar ? ' mg/dL' : ''}</dd>
+            ${cv.pain_score != null ? `<dt>Pain</dt><dd>${UI.esc(cv.pain_score)}/10</dd>` : ''}
+            ${cv.notes ? `<dt>Notes</dt><dd>${UI.esc(cv.notes)}</dd>` : ''}
+          </dl>`;
+      };
+      drawRxVitals();
+
+      const editVitalsBtn = el.querySelector('#rx-edit-vitals');
+      if (editVitalsBtn && window.ClinicalHelpers) {
+        editVitalsBtn.addEventListener('click', () => {
+          const existing = currentVitals;
+          UI.modal({
+            title: `${existing ? 'Update vitals' : 'Add vitals'} — ${fullName}`,
+            size: 'wide',
+            body: `
+              <form id="rx-cv-form">
+                ${ClinicalHelpers.vitalsFields(existing, existing)}
+                <div id="rx-cv-bmi" class="mb"></div>
+                ${UI.field({ name: 'notes', label: 'Clinical notes', value: existing ? existing.notes || '' : '', placeholder: 'Observations…' })}
+              </form>`,
+            footer: `<button type="button" class="btn ghost" data-act="__close">Cancel</button>
+                     <button type="button" class="btn teal" data-act="save">${existing ? 'Update vitals' : 'Save vitals'}</button>`,
+            onMount(m) {
+              ClinicalHelpers.wireBmi(m.querySelector('#rx-cv-form'), m.querySelector('#rx-cv-bmi'));
+            },
+            async onAction(act, m) {
+              if (act !== 'save') return;
+              const form = m.querySelector('#rx-cv-form');
+              if (!form.reportValidity()) return 'keep';
+              const values = UI.formValues(form);
+              let res;
+              if (existing) {
+                res = await API.patch(`/api/patients/${patient.id}/vitals/${existing.id}`, values);
+                UI.ok('Vitals updated.');
+              } else {
+                res = await API.post(`/api/patients/${patient.id}/vitals`, { ...values, visitId: context.visitId || undefined });
+                UI.ok('Vitals saved.');
+              }
+              currentVitals = res;
+              drawRxVitals();
+              if ((res.alerts || []).some((a) => a.level === 'critical')) {
+                UI.err('Critical reading flagged in vitals.');
+              }
+            },
           });
-        };
-        refWidget = window.ReferralUI ? ReferralUI.mount(refHost, editing ? editing.referrals : [], {
-          onChange: syncActionButtons,
-          onPrint: (refs) => {
-            const headVals = UI.formValues(modal.querySelector('#rx-head'));
-            ReferralUI.printReferralSlip({
-              patient,
-              doctorName: APP.user.name,
-              doctorCode: (editing && editing.doctor_code) || (saved && saved.doctor_code) || '',
-              vitals: editing ? editing.vitals : null,
-              diagnoses,
-              referrals: refs,
-              chiefComplaint: headVals.complaints || '',
-              date: editing ? editing.created_at : new Date(),
-              docNo: (saved && saved.rx_no) || (editing && editing.rx_no) || '',
-              signatureImage: (saved && saved.signature_image) || (editing && editing.signature_image) || '',
+        });
+      }
+
+      // ---- diagnostic orders -----------------------------------------------
+      const drawRxLabs = () => {
+        const host = el.querySelector('#rx-lab-list');
+        if (!host) return;
+        const active = (labOrders || []).filter((o) => o.status !== 'cancelled');
+        if (!active.length) {
+          host.innerHTML = '<div class="muted small">None ordered.</div>';
+          return;
+        }
+        const isSigned = !!(editing && editing.signed_at);
+        host.innerHTML = active.map((o) => {
+          const canModify = !isSigned && !o.released_at && !['sample_collected', 'in_process', 'result_entered', 'reported'].includes(o.status);
+          return `
+            <div class="mb small" style="border-bottom:1px solid var(--line);padding-bottom:8px">
+              <div class="row-between">
+                <span><b>${UI.esc(o.order_no)}</b> ${UI.statusBadge(o.status || 'pending')}</span>
+                ${canModify ? `
+                  <span class="btn-row">
+                    <button type="button" class="btn ghost sm" data-change-order="${o.id}" title="Change tests">Change</button>
+                    <button type="button" class="btn ghost sm" data-remove-order="${o.id}" style="color:var(--danger)" title="Remove order">Remove</button>
+                  </span>` : ''}
+              </div>
+              <div class="muted">${UI.esc(o.tests || '')}</div>
+            </div>`;
+        }).join('');
+
+        host.querySelectorAll('[data-remove-order]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const orderId = Number(btn.dataset.removeOrder);
+            const order = (labOrders || []).find((x) => x.id === orderId);
+            if (!(await UI.confirm(`Remove diagnostic order ${order ? order.order_no : ''}?`))) return;
+            try {
+              try {
+                await API.delete(`/api/lab/orders/${orderId}`);
+              } catch {
+                await API.post(`/api/lab/orders/${orderId}/cancel`, { reason: 'Removed by prescribing doctor' });
+              }
+              labOrders = (labOrders || []).filter((x) => x.id !== orderId);
+              drawRxLabs();
+              UI.ok('Diagnostic order removed.');
+            } catch (err) {
+              UI.err(err.message);
+            }
+          });
+        });
+
+        host.querySelectorAll('[data-change-order]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            if (!window.ClinicalHelpers) return;
+            const orderId = Number(btn.dataset.changeOrder);
+            const order = (labOrders || []).find((x) => x.id === orderId);
+            ClinicalHelpers.openLabOrder({
+              patientId: patient.id, visitId: context.visitId || null, patientName: fullName, tests,
+              existingOrder: order,
+              onPlaced: (updated) => {
+                if (updated) {
+                  const idx = (labOrders || []).findIndex((x) => x.id === orderId);
+                  if (idx !== -1) labOrders[idx] = { ...labOrders[idx], ...updated };
+                }
+                drawRxLabs();
+              },
             });
+          });
+        });
+      };
+      drawRxLabs();
+
+      const orderLabsBtn = el.querySelector('#rx-order-labs');
+      if (orderLabsBtn && window.ClinicalHelpers) {
+        orderLabsBtn.addEventListener('click', () => ClinicalHelpers.openLabOrder({
+          patientId: patient.id, visitId: context.visitId || null, patientName: fullName, tests,
+          onPlaced: (newOrder) => {
+            if (newOrder) {
+              labOrders = labOrders || [];
+              labOrders.push(newOrder);
+            }
+            drawRxLabs();
           },
-        }) : null;
-        modal.__refWidget = refWidget;
+        }));
+      }
+
+      if (backBtn) backBtn.addEventListener('click', goBack);
+
+      refWidget = window.ReferralUI ? ReferralUI.mount(refHost, editing ? editing.referrals : [], {
+        onChange: syncActionButtons,
+        onPrint: (refs) => {
+          const headVals = UI.formValues(modal.querySelector('#rx-head'));
+          ReferralUI.printReferralSlip({
+            patient,
+            doctorName: APP.user.name,
+            doctorCode: (editing && editing.doctor_code) || (saved && saved.doctor_code) || '',
+            vitals: currentVitals,
+            diagnoses,
+            referrals: refs,
+            chiefComplaint: headVals.complaints || '',
+            date: editing ? editing.created_at : new Date(),
+            docNo: (saved && saved.rx_no) || (editing && editing.rx_no) || '',
+            signatureImage: (saved && saved.signature_image) || (editing && editing.signature_image) || '',
+          });
+        },
+      }) : null;
+      modal.__refWidget = refWidget;
 
         /* ---------------------------------------------------------- diagnosis
          * Coded, because a diagnosis written out in a doctor's own words
          * cannot be claimed against, counted, or looked up a year later. The
-         * first one added is the primary — the complaint the visit was for —
+         * first one added is the primary â€” the complaint the visit was for â€”
          * and the doctor can move another into that place.
          */
         const dxSearch = modal.querySelector('#dx-q');
@@ -343,11 +582,11 @@
                 ? UI.badge('Primary', 'crimson')
                 : `<button type="button" class="btn ghost sm" data-dx-primary="${i}"
                      title="Make this the primary diagnosis">Secondary</button>`}</td>
-              <td><code>${UI.esc(d.code || '—')}</code></td>
+              <td><code>${UI.esc(d.code || 'â€”')}</code></td>
               <td><b>${UI.esc(d.title)}</b></td>
-              <td class="num"><button type="button" class="btn ghost sm" data-dx-rm="${i}">×</button></td>
+              <td class="num"><button type="button" class="btn ghost sm" data-dx-rm="${i}">Ã—</button></td>
             </tr>`).join('')}</tbody></table>`
-            : '<div class="muted small">No diagnosis coded yet — search above.</div>';
+            : '<div class="muted small">No diagnosis coded yet â€” search above.</div>';
 
           dxHost.querySelectorAll('[data-dx-rm]').forEach((b) => b.addEventListener('click', () => {
             diagnoses.splice(Number(b.dataset.dxRm), 1); drawDx();
@@ -376,7 +615,7 @@
                 <span class="muted small">${UI.esc(h.chapter || '')}</span>
               </button>`).join('')
               : `<div class="muted small">Nothing matched. Type it into
-                 “anything the codes do not cover” below instead.</div>`;
+                 â€œanything the codes do not coverâ€ below instead.</div>`;
 
             dxResults.querySelectorAll('[data-dx-add]').forEach((b) => b.addEventListener('click', () => {
               const hit = hits.find((h) => h.code === b.dataset.dxAdd);
@@ -391,7 +630,7 @@
 
         const draw = () => {
           if (!lines.length) {
-            linesHost.innerHTML = UI.empty('Search above and add the medicines you are prescribing.', '℞');
+            linesHost.innerHTML = UI.empty('Search above and add the medicines you are prescribing.', 'â„ž');
             syncActionButtons();
             return;
           }
@@ -408,11 +647,11 @@
                   <span class="muted small">${UI.esc(l.form || '')}
                     ${l.scheduleType && ['H', 'H1', 'X'].includes(String(l.scheduleType).toUpperCase())
                       ? UI.badge('Schedule ' + l.scheduleType, 'warn') : ''}
-                    ${l.allergy ? UI.badge('⚠ allergy', 'danger') : ''}</span>
+                    ${l.allergy ? UI.badge('âš  allergy', 'danger') : ''}</span>
                 </span>
                 ${l.locked
-                  ? `<span class="badge ok" title="Already handed over — the record has to say what the patient was given">dispensed</span>`
-                  : `<button type="button" class="btn ghost sm" data-rm="${i}" title="Remove">×</button>`}
+                  ? `<span class="badge ok" title="Already handed over â€” the record has to say what the patient was given">dispensed</span>`
+                  : `<button type="button" class="btn ghost sm" data-rm="${i}" title="Remove">Ã—</button>`}
               </div>
 
               <div class="rx-line-grid">
@@ -452,7 +691,7 @@
               <div class="rx-line-grid">
                 <label class="field" style="grid-column:span 2"><span>Note for the patient</span>
                   <input type="text" data-f="instructions" data-i="${i}" value="${UI.esc(l.instructions)}"
-                         placeholder="Finish the full course · plenty of water · do not chew">
+                         placeholder="Finish the full course Â· plenty of water Â· do not chew">
                 </label>
                 <label class="field"><span>Only when needed?</span>
                   <select data-f="frequency" data-i="${i}"${perDayOf(l) > 0 ? ' disabled' : ''}>
@@ -472,7 +711,7 @@
                 <b>${UI.esc(pattern(l))}</b>
                 <span>${UI.esc(plainDirection(l))}</span>
                 <span class="muted">${l.durationDays ? `for ${UI.esc(l.durationDays)} day(s)` : ''}
-                  ${l.quantity ? `· ${UI.esc(l.quantity)} ${UI.esc(unitLabel(l.quantity, l.unit))} in all` : ''}</span>
+                  ${l.quantity ? `Â· ${UI.esc(l.quantity)} ${UI.esc(unitLabel(l.quantity, l.unit))} in all` : ''}</span>
               </div>
             </div>`).join('');
 
@@ -482,7 +721,7 @@
               const line = lines[Number(input.dataset.i)];
               line[input.dataset.f] = input.value;
               if (input.dataset.f === 'quantity') line.qtyTouched = true;
-              // Change how much or how long, and the total to dispense follows —
+              // Change how much or how long, and the total to dispense follows â€”
               // unless the doctor has set one of their own.
               if (!line.qtyTouched && input.dataset.f !== 'quantity') {
                 line.quantity = Math.ceil(Math.max(perDayOf(line), 1) * (Number(line.durationDays) || 1));
@@ -493,6 +732,7 @@
           linesHost.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
             lines.splice(Number(b.dataset.rm), 1);
             draw();
+
           }));
           syncActionButtons();
         };
@@ -518,10 +758,11 @@
             quantity: isMl && String(drug.form || '').toLowerCase() === 'injection' ? 1 : 10,
             instructions: '',
           });
-          if (allergyHit(drug)) UI.err(`⚠ ${drug.name} may conflict with a recorded allergy.`);
+          if (allergyHit(drug)) UI.err(`âš  ${drug.name} may conflict with a recorded allergy.`);
           search.value = '';
           resultsHost.innerHTML = '';
           draw();
+
           search.focus();
         };
 
@@ -559,7 +800,198 @@
         });
 
         draw();
-      },
+
+        // ---- clinical templates ----------------------------------------------
+        const dxFreeEl = modal.querySelector('[name=diagnosis]');
+        const getDxTemplatePayload = () => ({
+          diagnoses: diagnoses.map((d) => ({
+            icdCode: d.code || d.icdCode || null,
+            title: d.title,
+            kind: d.kind || 'provisional',
+          })),
+          freeText: dxFreeEl ? dxFreeEl.value.trim() : '',
+        });
+
+        const appendDxFromTemplate = (payload) => {
+          const p = payload || {};
+          const incoming = Array.isArray(p.diagnoses) ? p.diagnoses : [];
+          let added = 0;
+          let skipped = 0;
+          incoming.forEach((d) => {
+            const title = String(d.title || '').trim();
+            if (!title) return;
+            const code = d.icdCode || d.code || null;
+            const dup = diagnoses.some((ex) =>
+              (code && ex.code && String(ex.code).toLowerCase() === String(code).toLowerCase())
+              || (!code && !ex.code && String(ex.title || '').trim().toLowerCase() === title.toLowerCase())
+              || (String(ex.title || '').trim().toLowerCase() === title.toLowerCase() && (!code || !ex.code)));
+            if (dup) {
+              skipped += 1;
+              return;
+            }
+            diagnoses.push({ code, title });
+            added += 1;
+          });
+          const ft = String(p.freeText || '').trim();
+          if (ft && dxFreeEl) {
+            const cur = dxFreeEl.value.trim();
+            if (!cur) {
+              dxFreeEl.value = ft;
+              added += 1;
+            } else if (!cur.toLowerCase().includes(ft.toLowerCase())) {
+              dxFreeEl.value = `${cur}; ${ft}`;
+              added += 1;
+            }
+          }
+          if (added > 0) drawDx();
+          return { added, skipped };
+        };
+
+        const getRxTemplatePayload = () => ({
+          prescriptions: lines.map((l) => ({
+            drugId: l.drugId || null,
+            drugName: l.drugName,
+            form: l.form || '',
+            isMl: Boolean(l.isMl),
+            scheduleType: l.scheduleType || null,
+            unit: l.unit || 'tablet',
+            doseUnit: l.unit || 'tablet',
+            doseMorning: Number(l.doseMorning ?? 0) || 0,
+            doseAfternoon: Number(l.doseAfternoon ?? 0) || 0,
+            doseNight: Number(l.doseNight ?? 0) || 0,
+            foodRelation: l.foodRelation || 'after_food',
+            frequency: l.frequency || 'SOS',
+            route: l.route || 'oral',
+            durationDays: Number(l.durationDays ?? 0) || 0,
+            quantity: Number(l.quantity ?? 0) || 0,
+            qtyTouched: Boolean(l.qtyTouched),
+            instructions: l.instructions || '',
+          })),
+        });
+
+        const appendRxFromTemplate = (payload) => {
+          const p = payload || {};
+          const incoming = Array.isArray(p.prescriptions) ? p.prescriptions : [];
+          let added = 0;
+          let skipped = 0;
+          const allergyWarnings = [];
+          incoming.forEach((tplLine) => {
+            const drug = tplLine.drugId ? drugs.find((d) => Number(d.id) === Number(tplLine.drugId)) : null;
+            const drugId = drug ? drug.id : (tplLine.drugId || null);
+            const drugName = drug ? drugLabel(drug) : String(tplLine.drugName || '').trim();
+            if (!drugName) return;
+            const dup = lines.some((ex) =>
+              !ex.locked && (
+                (drugId && ex.drugId && Number(ex.drugId) === Number(drugId))
+                || (!drugId && !ex.drugId && String(ex.drugName || '').trim().toLowerCase() === drugName.toLowerCase())
+                || (String(ex.drugName || '').trim().toLowerCase() === drugName.toLowerCase())
+              ));
+            if (dup) {
+              skipped += 1;
+              return;
+            }
+            const isAllergic = drug ? allergyHit(drug) : false;
+            lines.push({
+              drugId,
+              drugName,
+              form: drug ? drug.form : (tplLine.form || ''),
+              isMl: drug ? Boolean(drug.is_ml) : Boolean(tplLine.isMl),
+              scheduleType: drug ? drug.schedule_type : (tplLine.scheduleType || null),
+              allergy: isAllergic,
+              unit: tplLine.unit || tplLine.doseUnit || (drug ? unitFor(drug) : 'tablet'),
+              doseMorning: Number(tplLine.doseMorning ?? 0) || 0,
+              doseAfternoon: Number(tplLine.doseAfternoon ?? 0) || 0,
+              doseNight: Number(tplLine.doseNight ?? 0) || 0,
+              foodRelation: tplLine.foodRelation || 'after_food',
+              frequency: tplLine.frequency || 'SOS',
+              route: tplLine.route || 'oral',
+              durationDays: Number(tplLine.durationDays ?? 0) || 5,
+              quantity: Number(tplLine.quantity ?? 0) || 10,
+              qtyTouched: Boolean(tplLine.qtyTouched),
+              instructions: tplLine.instructions || '',
+              locked: false,
+            });
+            if (isAllergic) allergyWarnings.push(drugName);
+            added += 1;
+          });
+          if (added > 0) draw();
+          if (allergyWarnings.length) {
+            UI.err(`âš  ${allergyWarnings.join(', ')} may conflict with a recorded allergy.`);
+          }
+          return { added, skipped };
+        };
+
+        if (window.TemplateUI) {
+          TemplateUI.mountSection(modal.querySelector('#rx-tpl-dx'), {
+            scope: 'diagnosis',
+            placeholder: 'e.g. Viral Fever',
+            clearLabel: 'Clear all items in this section?',
+            getPayload: getDxTemplatePayload,
+            onApply(tpl) {
+              const { added, skipped } = appendDxFromTemplate(tpl.payload);
+              if (added) {
+                UI.ok(`Appended ${added} diagnosis item(s) from "${tpl.name}"${skipped ? ` (${skipped} already added)` : ''}.`);
+              } else {
+                UI.warn(`All diagnoses from "${tpl.name}" are already added.`);
+              }
+            },
+            onClear() {
+              diagnoses.length = 0;
+              if (dxFreeEl) dxFreeEl.value = '';
+              drawDx();
+              UI.ok('Cleared diagnoses.');
+            },
+          });
+
+          TemplateUI.mountSection(modal.querySelector('#rx-tpl-rx'), {
+            scope: 'medication',
+            placeholder: 'e.g. Viral Fever Rx',
+            clearLabel: 'Clear all items in this section?',
+            getPayload: getRxTemplatePayload,
+            onApply(tpl) {
+              const { added, skipped } = appendRxFromTemplate(tpl.payload);
+              if (added) {
+                UI.ok(`Appended ${added} medicine(s) from "${tpl.name}"${skipped ? ` (${skipped} already added)` : ''}.`);
+              } else {
+                UI.warn(`All medicines from "${tpl.name}" are already added.`);
+              }
+            },
+            onClear() {
+              const kept = lines.filter((l) => l.locked);
+              const removed = lines.length - kept.length;
+              lines.length = 0;
+              kept.forEach((l) => lines.push(l));
+              draw();
+              if (kept.length) {
+                UI.warn(`Cleared ${removed} medicine(s). Dispensed items were kept.`);
+              } else {
+                UI.ok('Cleared medicines.');
+              }
+            },
+          });
+
+          TemplateUI.mountCombined(modal.querySelector('#rx-tpl-full'), {
+            scope: 'full',
+            placeholder: 'e.g. Dengue Fever',
+            getPayload: () => ({
+              ...getDxTemplatePayload(),
+              ...getRxTemplatePayload(),
+            }),
+            onApply(tpl) {
+              const dxRes = appendDxFromTemplate(tpl.payload);
+              const rxRes = appendRxFromTemplate(tpl.payload);
+              const totalAdded = dxRes.added + rxRes.added;
+              if (totalAdded) {
+                const parts = [];
+                if (dxRes.added) parts.push(`${dxRes.added} diagnosis`);
+                if (rxRes.added) parts.push(`${rxRes.added} medicine(s)`);
+                UI.ok(`Appended ${parts.join(' and ')} from "${tpl.name}".`);
+              } else {
+                UI.warn(`All items from "${tpl.name}" are already added.`);
+              }
+            },
+          });
+        }
       /*
        * Three things a doctor does with a prescription, and they are not the
        * same thing:
@@ -571,7 +1003,7 @@
        * doctor can save now, sign, and print later without a second sheet
        * being created.
        */
-      async onAction(act, modal) {
+      const handleAction = async (act) => {
         if (!['save', 'sign', 'print'].includes(act)) return;
         const refs = modal.__refWidget ? modal.__refWidget.collect() : [];
         if (refs === null) return 'keep';
@@ -624,11 +1056,11 @@
             } else throw err;
           }
           if (editing && saved.signatureCleared) {
-            UI.warn('The signature was cleared — sign and print it again.');
+            UI.warn('The signature was cleared â€” sign and print it again.');
           }
           if (window.ReferralUI) ReferralUI.clearFacilitiesCache();
           // The caller usually refreshes the screen behind us, which would tear
-          // this modal down mid-flow — so it is told once, on the way out.
+          // this modal down mid-flow â€” so it is told once, on the way out.
           needsRefresh = true;
           return saved;
         };
@@ -641,8 +1073,8 @@
 
         if (act === 'save') {
           UI.ok(editing
-            ? `Prescription ${sheet.rx_no} corrected — the pharmacy sees the new version.`
-            : `Prescription ${sheet.rx_no} saved — the pharmacy can see it now.`);
+            ? `Prescription ${sheet.rx_no} corrected â€” the pharmacy sees the new version.`
+            : `Prescription ${sheet.rx_no} saved â€” the pharmacy can see it now.`);
           markSaved(modal, sheet, Boolean(editing));
           return 'keep';
         }
@@ -653,7 +1085,7 @@
             signed = await API.post(`/api/prescriptions/${sheet.id}/sign`, {});
           } catch (err) {
             if (!/No signature on file/i.test(err.message)) throw err;
-            // Nothing to sign with yet — take one now rather than sending them
+            // Nothing to sign with yet â€” take one now rather than sending them
             // away to a settings screen mid-consultation.
             const image = await captureSignature();
             if (!image) return 'keep';
@@ -668,15 +1100,25 @@
 
         printSheet(saved, printWindow);
         markSaved(modal, saved, Boolean(editing));
-        return 'keep';
-      },
-    });
-  }
+      };
+
+      [saveBtn, signBtn, printBtn].forEach((b) => {
+        if (!b) return;
+        b.addEventListener('click', () => handleAction(b.dataset.act).catch((err) => UI.err(err.message)));
+      });
+    }
+
+  APP.register('prescribe', {
+    title: 'Prescription',
+    subtitle: 'Write and sign prescriptions, record vitals and order diagnostics',
+    hidden: true,
+    render: renderPage,
+  });
 
   /** Once saved, the sheet has a number and a state the doctor can see. */
   function markSaved(modal, sheet, editing = false) {
     const saveBtn = modal.querySelector('[data-act=save]');
-    // A new sheet is written once. A correction can be made twice — a doctor
+    // A new sheet is written once. A correction can be made twice â€” a doctor
     // who fixes the dose and then spots the duration should not have to close
     // the pad and open it again.
     if (saveBtn && !editing) { saveBtn.disabled = true; saveBtn.textContent = 'Saved'; }
@@ -695,15 +1137,15 @@
       head.parentNode.insertBefore(bar, head);
     }
     bar.innerHTML = `<b>${UI.esc(sheet.rx_no)}</b> ${editing ? 'corrected' : 'saved'}
-      — the pharmacy can see it.
+      â€” the pharmacy can see it.
       ${sheet.signed_at
         ? `Signed ${UI.esc(UI.dateTime(sheet.signed_at))}.`
-        : 'Not signed yet — press <b>Sign</b> to add your signature, or stamp the printed sheet by hand.'}`;
+        : 'Not signed yet â€” press <b>Sign</b> to add your signature, or stamp the printed sheet by hand.'}`;
   }
 
   /**
    * Take a signature. A doctor signs with a finger on a tablet or a mouse at a
-   * desk, so the pad accepts either — and an uploaded scan of a signature they
+   * desk, so the pad accepts either â€” and an uploaded scan of a signature they
    * already have, which is what most will do once.
    */
   function captureSignature() {
@@ -794,7 +1236,7 @@
    * The printed prescription.
    *
    * The page carries the polyclinic's name and address and nothing else that
-   * identifies a doctor — no name, no qualification, no registration number and
+   * identifies a doctor â€” no name, no qualification, no registration number and
    * no room. The doctor stamps and signs the sheet by hand after it comes off
    * the printer, which is what makes it theirs; the blank box at the bottom is
    * left for exactly that.
@@ -806,7 +1248,7 @@
    */
   function printSheet(sheet, windowRef = null) {
     const c = APP.clinic || {};
-    const age = sheet.age_years ? `${sheet.age_years} yrs` : '—';
+    const age = sheet.age_years ? `${sheet.age_years} yrs` : 'â€”';
     const vt = sheet.vitals || {};
 
     const html = `
@@ -995,24 +1437,24 @@
           <span style="font-weight:700;color:#16232B">Stationery:</span>
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
             <input type="radio" name="rx_stationery" value="letterhead" checked onchange="setPrintMode(this.value)">
-            <b>Pre-printed Letterhead (A4 · 212×284mm · 55mm header / 44mm footer)</b>
+            <b>Pre-printed Letterhead (A4 Â· 212Ã—284mm Â· 55mm header / 44mm footer)</b>
           </label>
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer">
             <input type="radio" name="rx_stationery" value="plain" onchange="setPrintMode(this.value)">
-            <span>Plain Paper (A4 · with header)</span>
+            <span>Plain Paper (A4 Â· with header)</span>
           </label>
         </div>
-        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:6px 16px;border-radius:4px;font-weight:700;cursor:pointer;font-size:12px;white-space:nowrap;flex-shrink:0">🖨️ Print</button>
+        <button type="button" onclick="window.print()" style="background:#9E1B34;color:#fff;border:0;padding:6px 16px;border-radius:4px;font-weight:700;cursor:pointer;font-size:12px;white-space:nowrap;flex-shrink:0">ðŸ–¨ï¸ Print</button>
       </div>
 
       <div class="sheet">
         <div class="letterhead-guide">
-          <span>✂ 55mm PRE-PRINTED LETTERHEAD ZONE</span>
-          <span class="sub">Hospital name &amp; logo already printed on physical stationery (212mm × 284mm)</span>
+          <span>âœ‚ 55mm PRE-PRINTED LETTERHEAD ZONE</span>
+          <span class="sub">Hospital name &amp; logo already printed on physical stationery (212mm Ã— 284mm)</span>
         </div>
 
         <div class="letterfoot-guide">
-          <span>✂ 44mm PRE-PRINTED FOOTER ZONE</span>
+          <span>âœ‚ 44mm PRE-PRINTED FOOTER ZONE</span>
           <span class="sub">Services &amp; contact info already printed on physical stationery</span>
         </div>
 
@@ -1026,20 +1468,20 @@
             <div class="v lead">${UI.esc(sheet.first_name)} ${UI.esc(sheet.last_name || '')}</div>
           </div>
           <div><div class="k">Age / Sex</div>
-            <div class="v">${UI.esc(age)} · ${UI.esc(UI.titleise(sheet.gender || '—'))}</div></div>
+            <div class="v">${UI.esc(age)} Â· ${UI.esc(UI.titleise(sheet.gender || 'â€”'))}</div></div>
           <div><div class="k">Weight</div><div class="v">${vt.weight_kg
-            ? `${UI.esc(UI.num(vt.weight_kg, 1))} kg` : '—'}</div></div>
+            ? `${UI.esc(UI.num(vt.weight_kg, 1))} kg` : 'â€”'}</div></div>
           <div><div class="k">Height</div><div class="v">${vt.height_cm
-            ? `${UI.esc(UI.num(vt.height_cm, 0))} cm` : '—'}</div></div>
+            ? `${UI.esc(UI.num(vt.height_cm, 0))} cm` : 'â€”'}</div></div>
           <div><div class="k">BMI</div><div class="v">${vt.bmi
             ? `${UI.esc(UI.num(vt.bmi, 1))}<span class="bmi-band"> ${UI.esc(bmiBand(vt.bmi))}</span>`
-            : '—'}</div></div>
-          <div><div class="k">UHID</div><div class="v">${UI.esc(sheet.uhid || '—')}</div></div>
+            : 'â€”'}</div></div>
+          <div><div class="k">UHID</div><div class="v">${UI.esc(sheet.uhid || 'â€”')}</div></div>
           <div><div class="k">Aadhaar</div><div class="v">${
-            formatAadhaar(sheet.aadhaar_number) || '—'}</div></div>
+            formatAadhaar(sheet.aadhaar_number) || 'â€”'}</div></div>
           <div><div class="k">Date</div><div class="v">${UI.esc(UI.date(sheet.created_at))}</div></div>
           <div><div class="k">Prescription</div><div class="v">${UI.esc(sheet.rx_no)}</div></div>
-          <div><div class="k">Doctor code</div><div class="v">${UI.esc(sheet.doctor_code || '—')}</div></div>
+          <div><div class="k">Doctor code</div><div class="v">${UI.esc(sheet.doctor_code || 'â€”')}</div></div>
         </div>
 
         ${sheet.allergies ? `<div class="warn">Allergic to: ${UI.esc(sheet.allergies)}</div>` : ''}
@@ -1051,14 +1493,14 @@
           <div class="k">Diagnosis</div>
           <table class="dx"><tbody>${sheet.diagnoses.map((d) => `<tr>
             <td class="dx-rank">${d.rank === 'primary' ? 'Primary' : 'Secondary'}</td>
-            <td class="dx-code">${UI.esc(d.code || '—')}</td>
+            <td class="dx-code">${UI.esc(d.code || 'â€”')}</td>
             <td class="dx-term">${UI.esc(d.title)}</td></tr>`).join('')}
           </tbody></table>
           ${sheet.diagnosis ? `<p class="dx-note">${UI.esc(sheet.diagnosis)}</p>` : ''}
         </div>` : (sheet.diagnosis ? `<div class="block"><div class="k">Diagnosis</div>
           <p class="strong">${UI.esc(sheet.diagnosis)}</p></div>` : '')}
 
-        <div class="rx-symbol">℞</div>
+        <div class="rx-symbol">â„ž</div>
         <table>
           <thead><tr><th style="width:24px"></th><th>Medicine and how to take it</th>
             <th class="num" style="width:110px">Total</th></tr></thead>
@@ -1079,14 +1521,14 @@
                   it.duration_days ? `For ${UI.esc(it.duration_days)} day(s)` : '',
                   it.route && it.route !== 'oral' ? UI.esc(it.route.toUpperCase()) : '',
                   it.instructions ? UI.esc(it.instructions) : '',
-                ].filter(Boolean).join(' · ')}</div>
+                ].filter(Boolean).join(' Â· ')}</div>
               </td>
               <td class="num rx-qty">${it.quantity
                 ? `${UI.esc(it.quantity)} ${UI.esc(unitLabel(it.quantity, line.unit))}` : ''}</td>
             </tr>`;
           }).join('')}</tbody>
         </table>
-        <div class="rx-key">1 - 0 - 1 means morning – noon – night.</div>
+        <div class="rx-key">1 - 0 - 1 means morning â€“ noon â€“ night.</div>
 
         ${sheet.advice ? `<div class="block"><div class="k">Advice</div>
           <p>${UI.esc(sheet.advice)}</p></div>` : ''}

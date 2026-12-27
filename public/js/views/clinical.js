@@ -1100,6 +1100,10 @@
       ${visit.screening_due ? '<div class="alert warn">⏰ Yearly screening is due — tick “screening done” once completed.</div>' : ''}
       ${c && c.signed_at ? '<div class="alert ok">This note is <b>signed</b>. Further edits will not change the signature time.</div>' : ''}
 
+      <div class="consult-tpl-bar">
+        <div id="consult-tpl-full"></div>
+      </div>
+
       <div class="grid sidebar-right">
         <div>
           <div class="card">
@@ -1115,8 +1119,11 @@
             </div>
           </div>
 
-          <div class="card"><div class="card-head"><h3>Diagnosis</h3>
-            <span class="muted small">Coded, so it can be claimed and counted later</span></div>
+          <div class="card"><div class="card-head">
+            <div><h3>Diagnosis</h3>
+              <span class="muted small">Coded, so it can be claimed and counted later</span></div>
+            <div class="card-head-right"><div id="consult-tpl-dx"></div></div>
+          </div>
             <div class="card-body">
               <div class="search-row" style="display:flex;gap:8px;align-items:center">
                 <input type="search" id="dx-q" placeholder="Search a diagnosis or an ICD-10 code…"
@@ -1140,8 +1147,11 @@
             </div>
           </div>
 
-          <div class="card"><div class="card-head"><h3>℞ Medicines</h3>
-            <span class="muted small">From the clinic formulary — stock shown as you type</span></div>
+          <div class="card"><div class="card-head">
+            <div><h3>℞ Medicines</h3>
+              <span class="muted small">From the clinic formulary — stock shown as you type</span></div>
+            <div class="card-head-right"><div id="consult-tpl-rx"></div></div>
+          </div>
             <div class="card-body">
               <div class="search-row">
                 <input type="search" id="rx-q" placeholder="Search a medicine to add…" autocomplete="off">
@@ -1467,6 +1477,50 @@
       return coded;
     };
 
+    const getDxTemplatePayload = () => ({
+      diagnoses: diagnoses.map((d) => ({
+        icdCode: d.icdCode || null,
+        title: d.title,
+        kind: d.kind || 'provisional',
+      })),
+      freeText: dxFreeInput ? dxFreeInput.value.trim() : '',
+    });
+
+    const appendDxFromTemplate = (payload) => {
+      const p = payload || {};
+      const incoming = Array.isArray(p.diagnoses) ? p.diagnoses : [];
+      let added = 0;
+      let skipped = 0;
+      incoming.forEach((d) => {
+        const title = String(d.title || '').trim();
+        if (!title) return;
+        const icdCode = d.icdCode || d.code || null;
+        const dup = diagnoses.some((ex) =>
+          (icdCode && ex.icdCode && String(ex.icdCode).toLowerCase() === String(icdCode).toLowerCase())
+          || (!icdCode && !ex.icdCode && String(ex.title || '').trim().toLowerCase() === title.toLowerCase())
+          || (String(ex.title || '').trim().toLowerCase() === title.toLowerCase() && (!icdCode || !ex.icdCode)));
+        if (dup) {
+          skipped += 1;
+          return;
+        }
+        diagnoses.push({ icdCode, title, kind: d.kind || 'provisional' });
+        added += 1;
+      });
+      const ft = String(p.freeText || '').trim();
+      if (ft && dxFreeInput) {
+        const cur = dxFreeInput.value.trim();
+        if (!cur) {
+          dxFreeInput.value = ft;
+          added += 1;
+        } else if (!cur.toLowerCase().includes(ft.toLowerCase())) {
+          dxFreeInput.value = `${cur}; ${ft}`;
+          added += 1;
+        }
+      }
+      if (added > 0) drawDx();
+      return { added, skipped };
+    };
+
     // ---- prescriptions ---------------------------------------------------
     const allergyHit = (drug) => {
       const terms = (visit.allergies || '').split(/[,;]/).map((a) => a.trim().toLowerCase()).filter(Boolean);
@@ -1624,6 +1678,157 @@
       drawRx();
       rxSearch.focus();
     };
+
+    const getRxTemplatePayload = () => ({
+      prescriptions: prescriptions.map((l) => ({
+        drugId: l.drugId || null,
+        drugName: l.drugName,
+        form: l.form || '',
+        isMl: Boolean(l.isMl),
+        scheduleType: l.scheduleType || null,
+        unit: l.unit || l.doseUnit || 'tablet',
+        doseUnit: l.doseUnit || l.unit || 'tablet',
+        doseMorning: Number(l.doseMorning ?? 0) || 0,
+        doseAfternoon: Number(l.doseAfternoon ?? 0) || 0,
+        doseNight: Number(l.doseNight ?? 0) || 0,
+        foodRelation: l.foodRelation || 'after_food',
+        frequency: l.frequency || 'SOS',
+        route: l.route || 'oral',
+        durationDays: Number(l.durationDays ?? 0) || 0,
+        quantity: Number(l.quantity ?? 0) || 0,
+        qtyTouched: Boolean(l.qtyTouched),
+        instructions: l.instructions || '',
+      })),
+    });
+
+    const appendRxFromTemplate = (payload) => {
+      const p = payload || {};
+      const incoming = Array.isArray(p.prescriptions) ? p.prescriptions : [];
+      let added = 0;
+      let skipped = 0;
+      const allergyWarnings = [];
+      incoming.forEach((tplLine) => {
+        const drug = tplLine.drugId ? drugs.find((d) => Number(d.id) === Number(tplLine.drugId)) : null;
+        const drugId = drug ? drug.id : (tplLine.drugId || null);
+        const drugName = drug ? rxDrugLabel(drug) : String(tplLine.drugName || '').trim();
+        if (!drugName) return;
+        const dup = prescriptions.some((ex) =>
+          !ex.locked && (
+            (drugId && ex.drugId && Number(ex.drugId) === Number(drugId))
+            || (!drugId && !ex.drugId && String(ex.drugName || '').trim().toLowerCase() === drugName.toLowerCase())
+            || (String(ex.drugName || '').trim().toLowerCase() === drugName.toLowerCase())
+          ));
+        if (dup) {
+          skipped += 1;
+          return;
+        }
+        const isAllergic = drug ? allergyHit(drug) : false;
+        const line = {
+          drugId,
+          drugName,
+          form: drug ? drug.form : (tplLine.form || ''),
+          isMl: drug ? Boolean(drug.is_ml) : Boolean(tplLine.isMl),
+          scheduleType: drug ? drug.schedule_type : (tplLine.scheduleType || null),
+          allergy: isAllergic,
+          unit: tplLine.unit || tplLine.doseUnit || (drug ? rxUnitFor(drug) : 'tablet'),
+          doseUnit: tplLine.doseUnit || tplLine.unit || (drug ? rxUnitFor(drug) : 'tablet'),
+          doseMorning: Number(tplLine.doseMorning ?? 0) || 0,
+          doseAfternoon: Number(tplLine.doseAfternoon ?? 0) || 0,
+          doseNight: Number(tplLine.doseNight ?? 0) || 0,
+          foodRelation: tplLine.foodRelation || 'after_food',
+          frequency: tplLine.frequency || 'SOS',
+          route: tplLine.route || 'oral',
+          durationDays: Number(tplLine.durationDays ?? 0) || 5,
+          quantity: Number(tplLine.quantity ?? 0) || 10,
+          qtyTouched: Boolean(tplLine.qtyTouched),
+          instructions: tplLine.instructions || '',
+          locked: false,
+        };
+        line.pattern = rxPattern(line);
+        line.dose = `${line.pattern} ${line.unit}`;
+        line.plainDirection = rxPlainDirection(line);
+        prescriptions.push(line);
+        if (isAllergic) allergyWarnings.push(drugName);
+        added += 1;
+      });
+      if (added > 0) drawRx();
+      if (allergyWarnings.length) {
+        UI.err(`⚠ ${allergyWarnings.join(', ')} may conflict with a recorded allergy.`);
+      }
+      return { added, skipped };
+    };
+
+    // ---- clinical templates ----------------------------------------------
+    if (window.TemplateUI) {
+      TemplateUI.mountSection(el.querySelector('#consult-tpl-dx'), {
+        scope: 'diagnosis',
+        placeholder: 'e.g. Viral Fever',
+        clearLabel: 'Clear all items in this section?',
+        getPayload: getDxTemplatePayload,
+        onApply(tpl) {
+          const { added, skipped } = appendDxFromTemplate(tpl.payload);
+          if (added) {
+            UI.ok(`Appended ${added} diagnosis item(s) from "${tpl.name}"${skipped ? ` (${skipped} already added)` : ''}.`);
+          } else {
+            UI.warn(`All diagnoses from "${tpl.name}" are already added.`);
+          }
+        },
+        onClear() {
+          diagnoses = [];
+          if (dxFreeInput) dxFreeInput.value = '';
+          drawDx();
+          UI.ok('Cleared diagnoses.');
+        },
+      });
+
+      TemplateUI.mountSection(el.querySelector('#consult-tpl-rx'), {
+        scope: 'medication',
+        placeholder: 'e.g. Viral Fever Rx',
+        clearLabel: 'Clear all items in this section?',
+        getPayload: getRxTemplatePayload,
+        onApply(tpl) {
+          const { added, skipped } = appendRxFromTemplate(tpl.payload);
+          if (added) {
+            UI.ok(`Appended ${added} medicine(s) from "${tpl.name}"${skipped ? ` (${skipped} already added)` : ''}.`);
+          } else {
+            UI.warn(`All medicines from "${tpl.name}" are already added.`);
+          }
+        },
+        onClear() {
+          const kept = prescriptions.filter((l) => l.locked);
+          const removed = prescriptions.length - kept.length;
+          prescriptions = kept;
+          drawRx();
+          if (kept.length) {
+            UI.warn(`Cleared ${removed} medicine(s). Dispensed items were kept.`);
+          } else {
+            UI.ok('Cleared medicines.');
+          }
+        },
+      });
+
+      TemplateUI.mountCombined(el.querySelector('#consult-tpl-full'), {
+        scope: 'full',
+        placeholder: 'e.g. Dengue Fever',
+        getPayload: () => ({
+          ...getDxTemplatePayload(),
+          ...getRxTemplatePayload(),
+        }),
+        onApply(tpl) {
+          const dxRes = appendDxFromTemplate(tpl.payload);
+          const rxRes = appendRxFromTemplate(tpl.payload);
+          const totalAdded = dxRes.added + rxRes.added;
+          if (totalAdded) {
+            const parts = [];
+            if (dxRes.added) parts.push(`${dxRes.added} diagnosis`);
+            if (rxRes.added) parts.push(`${rxRes.added} medicine(s)`);
+            UI.ok(`Appended ${parts.join(' and ')} from "${tpl.name}".`);
+          } else {
+            UI.warn(`All items from "${tpl.name}" are already added.`);
+          }
+        },
+      });
+    }
 
     let rxTimer;
     rxSearch.addEventListener('input', () => {
@@ -2256,4 +2461,6 @@
       </div>`;
     UI.printSheet(html, 'Prescription ' + visit.visit_no, null, { watermark: false, width: 900, height: 1150 });
   }
+
+  window.ClinicalHelpers = { vitalsFields, wireBmi, openLabOrder };
 })();

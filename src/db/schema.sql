@@ -2185,3 +2185,15 @@ CREATE TABLE IF NOT EXISTS homecare_visits (
 CREATE INDEX IF NOT EXISTS idx_hc_date ON homecare_visits(scheduled_date, status);
 CREATE INDEX IF NOT EXISTS idx_hc_patient ON homecare_visits(patient_id);
 CREATE INDEX IF NOT EXISTS idx_hc_staff ON homecare_visits(assigned_staff_id, scheduled_date);
+
+CREATE TABLE IF NOT EXISTS clinical_templates (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  doctor_id  INTEGER NOT NULL REFERENCES users(id),
+  scope      TEXT NOT NULL CHECK (scope IN ('diagnosis','medication','full')),
+  name       TEXT NOT NULL,
+  payload    TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (doctor_id, scope, name)
+);
+CREATE INDEX IF NOT EXISTS idx_clinical_tpl_doctor_scope ON clinical_templates(doctor_id, scope);

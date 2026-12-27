@@ -96,6 +96,7 @@ app.use('/api/schedule', require('./routes/schedule'));
 app.use('/api/financial', require('./routes/financial'));
 app.use('/api/lab', require('./routes/lab'));
 app.use('/api/prescriptions', require('./routes/prescriptions'));
+app.use('/api/templates', require('./routes/templates'));
 app.use('/api/pharmacy', require('./routes/pharmacy'));
 app.use('/api/stock', require('./routes/stock'));
 app.use('/api/consumables', require('./routes/consumables'));

@@ -1666,3 +1666,15 @@ CREATE TABLE IF NOT EXISTS `held_drafts` (
   KEY `idx_held_drafts_kind_branch` (`kind`, `branch_id`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `clinical_templates` (
+  `id`         INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `doctor_id`  INT NOT NULL,
+  `scope`      VARCHAR(20) NOT NULL,
+  `name`       VARCHAR(150) NOT NULL,
+  `payload`    LONGTEXT NOT NULL,
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uq_clinical_tpl_doctor_scope_name` (`doctor_id`, `scope`, `name`),
+  KEY `idx_clinical_tpl_doctor_scope` (`doctor_id`, `scope`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
