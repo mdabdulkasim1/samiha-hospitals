@@ -529,13 +529,13 @@
   }
 
   /**
-   * Edit purchase modal — restricted strictly to owner role.
+   * Edit purchase modal — permitted for owner, admin, and pharmacy roles.
    * Allows correcting supplier invoice details, medicine name, MFR, HSN, batch numbers,
    * expiry dates, quantities, rates, MRPs, discounts, and GST taxes.
    */
   function editPurchase(p, onDone) {
-    if (!isOwner()) {
-      UI.err('Only the owner role is permitted to edit and update purchases.');
+    if (!isOwner() && !isPharmacist()) {
+      UI.err('Only the owner, admin, or pharmacy role is permitted to edit and update purchases.');
       return;
     }
 
@@ -561,6 +561,12 @@
         <td style="text-align:right;font-weight:700;font-size:12px;padding-right:6px" class="row-amt">${money(it.amount)}</td>
       </tr>
     `).join('');
+
+    const existingLineDisc = items.reduce((sum, it) => {
+      const lg = (Number(it.qty) || 0) * (Number(it.purchase_price) || 0);
+      return sum + Math.round(lg * ((Number(it.discount_pct) || 0) / 100) * 100) / 100;
+    }, 0);
+    const initialHeadDisc = Math.max(0, Math.round((Number(p.discount || 0) - existingLineDisc) * 100) / 100);
 
     UI.modal({
       title: `Edit Goods Received ${p.grn_no} (Owner correction)`,
@@ -612,8 +618,23 @@
 
         <form id="ep-foot" class="grid c2 mt" style="gap:12px;align-items:start">
           <div>
+            <div style="margin-bottom:8px">
+              <label class="small muted">Invoice-level discount</label>
+              <div style="display:flex;align-items:center;gap:6px;margin-top:2px">
+                <input type="hidden" name="discountMode" value="amount">
+                <input type="number" name="discount" class="input sm" step="0.01" min="0" value="${initialHeadDisc}" placeholder="0"
+                  style="flex:1;min-width:0;text-align:right;font-size:12px;padding:4px 8px;height:30px">
+                <div role="group" aria-label="Invoice-level discount type" style="display:inline-flex;flex-shrink:0;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px #cbd5e1">
+                  <button type="button" data-ep-head-disc-mode="amount"
+                    style="border:0;padding:7px 10px;font-size:12px;line-height:1;cursor:pointer;background:#1d4ed8;color:#fff;font-weight:700">₹</button>
+                  <button type="button" data-ep-head-disc-mode="pct"
+                    style="border:0;border-left:1px solid #cbd5e1;padding:7px 10px;font-size:12px;line-height:1;cursor:pointer;background:#fff;color:#334155;font-weight:600">%</button>
+                </div>
+              </div>
+              <div id="ep-head-disc-hint" class="muted small" style="margin-top:2px"></div>
+            </div>
             <label class="small muted">Notes</label>
-            <textarea name="notes" class="input sm" rows="3" style="font-size:12px">${UI.esc(p.notes || '')}</textarea>
+            <textarea name="notes" class="input sm" rows="2" style="font-size:12px">${UI.esc(p.notes || '')}</textarea>
           </div>
           <div class="totals" id="ep-totals" style="margin-top:0">
             <div class="line"><span>Gross</span><span id="ep-gross">${money(p.gross)}</span></div>
@@ -629,10 +650,12 @@
         <button class="btn" style="background:#0284c7;color:#fff;border-color:#0284c7" data-act="save">Save & Update purchase</button>`,
       onMount(modal) {
         const table = modal.querySelector('#ep-table');
+        const foot = modal.querySelector('#ep-foot');
+        const headDiscHint = modal.querySelector('#ep-head-disc-hint');
 
         const recalculate = () => {
           let gross = 0;
-          let disc = 0;
+          let lineDisc = 0;
           let tax = 0;
 
           const rows = table.querySelectorAll('tbody tr');
@@ -643,27 +666,57 @@
             const tPct = parseFloat(tr.querySelector('[name=tax_pct]').value) || 0;
 
             const lineGross = qty * rate;
-            const lineDisc = Math.round(lineGross * (dPct / 100) * 100) / 100;
-            const lineTax = Math.round((lineGross - lineDisc) * (tPct / 100) * 100) / 100;
-            const lineAmt = Math.round((lineGross - lineDisc + lineTax) * 100) / 100;
+            const ld = Math.round(lineGross * (dPct / 100) * 100) / 100;
+            const lineTax = Math.round((lineGross - ld) * (tPct / 100) * 100) / 100;
+            const lineAmt = Math.round((lineGross - ld + lineTax) * 100) / 100;
 
             const amtCell = tr.querySelector('.row-amt');
             if (amtCell) amtCell.textContent = money(lineAmt);
 
             gross += lineGross;
-            disc += lineDisc;
+            lineDisc += ld;
             tax += lineTax;
           });
 
-          const net = Math.round((gross - disc + tax) * 100) / 100;
+          const preHeadNet = Math.max(0, gross - lineDisc + tax);
+          const headDiscMode = foot.querySelector('[name=discountMode]').value === 'pct' ? 'pct' : 'amount';
+          const rawHeadDisc = Math.max(parseFloat(foot.querySelector('[name=discount]').value) || 0, 0);
+          const headDisc = headDiscMode === 'pct'
+            ? Math.min(preHeadNet, Math.round(preHeadNet * (rawHeadDisc / 100) * 100) / 100)
+            : Math.min(preHeadNet, Math.round(rawHeadDisc * 100) / 100);
+
+          if (headDiscHint) {
+            headDiscHint.textContent = headDiscMode === 'pct' && rawHeadDisc > 0
+              ? `= ${UI.money(headDisc)} off ${UI.money(preHeadNet)}`
+              : '';
+          }
+
+          const totalDisc = Math.round((lineDisc + headDisc) * 100) / 100;
+          const net = Math.round((gross - totalDisc + tax) * 100) / 100;
           const paid = Number(p.paid || 0);
 
           modal.querySelector('#ep-gross').textContent = money(gross);
-          modal.querySelector('#ep-disc').textContent = '− ' + money(disc);
+          modal.querySelector('#ep-disc').textContent = '− ' + money(totalDisc);
           modal.querySelector('#ep-tax').textContent = money(tax);
           modal.querySelector('#ep-net').textContent = money(net);
           modal.querySelector('#ep-out').textContent = money(net - paid);
         };
+
+        const setEpHeadDiscMode = (nextMode) => {
+          const mode = nextMode === 'pct' ? 'pct' : 'amount';
+          foot.querySelector('[name=discountMode]').value = mode;
+          foot.querySelectorAll('[data-ep-head-disc-mode]').forEach((b) => {
+            const active = b.dataset.epHeadDiscMode === mode;
+            b.style.background = active ? '#1d4ed8' : '#fff';
+            b.style.color = active ? '#fff' : '#334155';
+            b.style.fontWeight = active ? '700' : '600';
+          });
+          recalculate();
+        };
+        foot.querySelectorAll('[data-ep-head-disc-mode]').forEach((b) => {
+          b.addEventListener('click', () => setEpHeadDiscMode(b.dataset.epHeadDiscMode));
+        });
+        foot.querySelector('[name=discount]').addEventListener('input', recalculate);
 
         table.addEventListener('input', (e) => {
           if (['qty', 'purchase_price', 'discount_pct', 'tax_pct'].includes(e.target.name)) {
@@ -712,6 +765,8 @@
         const payload = {
           invoice_no: head.querySelector('[name=invoice_no]').value.trim(),
           invoice_date: head.querySelector('[name=invoice_date]').value,
+          discount: Math.max(parseFloat(foot.querySelector('[name=discount]').value) || 0, 0),
+          discountMode: foot.querySelector('[name=discountMode]').value === 'pct' ? 'pct' : 'amount',
           notes: foot.querySelector('[name=notes]').value.trim(),
           items,
         };
@@ -807,7 +862,21 @@
         </div>
         <form id="gr-foot">
           <div class="grid c2">
-            ${UI.field({ name: 'discount', label: 'Invoice-level discount', type: 'number', step: '0.01', value: 0 })}
+            <div class="field">
+              <label>Invoice-level discount</label>
+              <div style="display:flex;align-items:center;gap:6px">
+                <input type="hidden" name="discountMode" value="amount">
+                <input type="number" name="discount" step="0.01" min="0" value="0" placeholder="0"
+                  style="flex:1;min-width:0;text-align:right;border-radius:8px;padding:8px 10px">
+                <div role="group" aria-label="Invoice-level discount type" style="display:inline-flex;flex-shrink:0;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px #cbd5e1">
+                  <button type="button" data-gr-head-disc-mode="amount"
+                    style="border:0;padding:8px 11px;font-size:12px;line-height:1;cursor:pointer;background:#1d4ed8;color:#fff;font-weight:700">₹</button>
+                  <button type="button" data-gr-head-disc-mode="pct"
+                    style="border:0;border-left:1px solid #cbd5e1;padding:8px 11px;font-size:12px;line-height:1;cursor:pointer;background:#fff;color:#334155;font-weight:600">%</button>
+                </div>
+              </div>
+              <div id="gr-head-disc-hint" class="muted small" style="margin-top:3px"></div>
+            </div>
             ${UI.field({ name: 'paid', label: 'Paid now', type: 'number', step: '0.01', value: 0 })}
           </div>
           ${UI.field({ name: 'notes', label: 'Notes', rows: 2 })}
@@ -823,14 +892,44 @@
         );
       },
       onMount(modal) {
+        const footForm = modal.querySelector('#gr-foot');
+        const headDiscHint = modal.querySelector('#gr-head-disc-hint');
+        const updateHeadDiscHint = () => {
+          if (!headDiscHint) return;
+          const mode = footForm.querySelector('[name=discountMode]').value === 'pct' ? 'pct' : 'amount';
+          const raw = Math.max(Number(footForm.querySelector('[name=discount]').value) || 0, 0);
+          if (mode === 'pct' && raw > 0) {
+            const preHeadNet = Math.max(0, lines.reduce((sum, l) => sum + lineAmount(l), 0));
+            const amt = Math.min(preHeadNet, Math.round(preHeadNet * (raw / 100) * 100) / 100);
+            headDiscHint.textContent = `= ${UI.money(amt)} off ${UI.money(preHeadNet)}`;
+          } else {
+            headDiscHint.textContent = '';
+          }
+        };
+        const setGrHeadDiscMode = (nextMode) => {
+          const mode = nextMode === 'pct' ? 'pct' : 'amount';
+          footForm.querySelector('[name=discountMode]').value = mode;
+          footForm.querySelectorAll('[data-gr-head-disc-mode]').forEach((b) => {
+            const active = b.dataset.grHeadDiscMode === mode;
+            b.style.background = active ? '#1d4ed8' : '#fff';
+            b.style.color = active ? '#fff' : '#334155';
+            b.style.fontWeight = active ? '700' : '600';
+          });
+          updateHeadDiscHint();
+        };
+        footForm.querySelectorAll('[data-gr-head-disc-mode]').forEach((b) => {
+          b.addEventListener('click', () => setGrHeadDiscMode(b.dataset.grHeadDiscMode));
+        });
+        footForm.querySelector('[name=discount]').addEventListener('input', updateHeadDiscHint);
+
         if (initialHold) {
           const headForm = modal.querySelector('#gr-head');
-          const footForm = modal.querySelector('#gr-foot');
           if (initialHold.supplier_id) headForm.querySelector('[name=supplierId]').value = String(initialHold.supplier_id);
           if (initialHold.invoice_no) headForm.querySelector('[name=invoiceNo]').value = initialHold.invoice_no;
           if (initialHold.invoice_date) headForm.querySelector('[name=invoiceDate]').value = String(initialHold.invoice_date).slice(0, 10);
           if (initialHold.due_date) headForm.querySelector('[name=dueDate]').value = String(initialHold.due_date).slice(0, 10);
           if (initialHold.discount) footForm.querySelector('[name=discount]').value = String(initialHold.discount);
+          if (initialHold.discountMode) setGrHeadDiscMode(initialHold.discountMode);
           if (initialHold.paid) footForm.querySelector('[name=paid]').value = String(initialHold.paid);
           if (initialHold.notes) footForm.querySelector('[name=notes]').value = initialHold.notes;
         }
@@ -855,6 +954,7 @@
           host.querySelectorAll('[data-rm]').forEach((b) => b.addEventListener('click', () => {
             lines.splice(Number(b.dataset.rm), 1); draw();
           }));
+          updateHeadDiscHint();
         };
 
         const updateGrHelper = () => {
@@ -946,10 +1046,16 @@
             okLabel: 'Hold delivery',
           });
           if (!ref) return 'keep';
-          const est = Math.max(0, lines.reduce((sum, l) => sum + lineAmount(l), 0) - (Number(footVals.discount) || 0));
+          const preHeadNet = Math.max(0, lines.reduce((sum, l) => sum + lineAmount(l), 0));
+          const rawHeadDisc = Math.max(Number(footVals.discount) || 0, 0);
+          const headDiscAmt = footVals.discountMode === 'pct'
+            ? Math.min(preHeadNet, preHeadNet * (rawHeadDisc / 100))
+            : Math.min(preHeadNet, rawHeadDisc);
+          const est = Math.max(0, preHeadNet - headDiscAmt);
           const held = await API.post('/api/stock/purchases/holds', {
             ...headVals,
             ...footVals,
+            discount: Math.round(headDiscAmt * 100) / 100,
             note: ref,
             totalEstimate: Math.round(est * 100) / 100,
             items: lines,
@@ -1521,16 +1627,43 @@
     }
     const known = batches[0] || null;
 
+    const m = drugMeta(row);
+    const hasSubUnit = m.upp > 1;
+    const rawOnHand = Number(row.on_hand) || 0;
+    const totalCurrentUnits = m.isMl ? UI.round2(rawOnHand * m.upp) : Math.round(rawOnHand * m.upp);
+    const initPacks = hasSubUnit ? Math.floor(Math.max(0, totalCurrentUnits) / m.upp) : rawOnHand;
+    const initLoose = hasSubUnit
+      ? (m.isMl
+        ? UI.round2(Math.max(0, totalCurrentUnits) - (initPacks * m.upp))
+        : Math.max(0, totalCurrentUnits) - (initPacks * m.upp))
+      : 0;
+    const packLabel = m.packs.charAt(0).toUpperCase() + m.packs.slice(1);
+    const unitLabel = m.unitPlural.charAt(0).toUpperCase() + m.unitPlural.slice(1);
+    const bookText = hasSubUnit
+      ? `<b>${UI.esc(fmtPackBreakdown(rawOnHand, m))}</b> (${UI.esc(fmtTotalUnits(rawOnHand, m))} ${UI.esc(m.short)})`
+      : `<b>${UI.num(rawOnHand)}</b> ${row.strength ? UI.esc(row.strength) + ' ' : ''}${UI.esc(row.form || 'unit')}(s)`;
+
     UI.modal({
       title: `Stock on hand — ${row.name}`,
       size: 'narrow',
       body: `
-        <div class="alert info">The book says <b>${UI.num(row.on_hand)}</b>
-          ${row.strength ? UI.esc(row.strength) + ' ' : ''}${UI.esc(row.form || 'unit')}(s) on the shelf.
+        <div class="alert info">The book says ${bookText} on the shelf.
           Enter what is really there; the difference is posted as an adjustment against your name.</div>
         <form id="ss-form">
-          ${UI.field({ name: 'qty', label: 'Counted on the shelf', type: 'number',
-            min: '0', step: '1', value: row.on_hand, required: true })}
+          ${hasSubUnit
+            ? `<div class="grid c2">
+                 ${UI.field({ name: 'packs', label: `Counted (${packLabel})`, type: 'number',
+                   min: '0', step: '1', value: initPacks, required: true })}
+                 ${UI.field({ name: 'looseUnits', label: `Loose (${unitLabel})`, type: 'number',
+                   min: '0', step: m.isMl ? '0.01' : '1', value: initLoose, required: true })}
+               </div>
+               <div class="muted small mb" id="ss-total">
+                 Total on shelf: <b>${UI.esc(fmtPackBreakdown(rawOnHand, m))}</b> =
+                 <b>${UI.esc(fmtTotalUnits(rawOnHand, m))} ${UI.esc(m.short)}</b>
+                 <span style="margin-left:6px">(${UI.num(m.upp)} ${UI.esc(m.short)} per ${UI.esc(m.pack)})</span>
+               </div>`
+            : UI.field({ name: 'qty', label: 'Counted on the shelf', type: 'number',
+                min: '0', step: '1', value: row.on_hand, required: true })}
           ${known
             ? `<div class="muted small mb">Against batch <b>${UI.esc(known.batch_no)}</b>,
                  expiring ${UI.esc(UI.date(known.expiry_date))}.</div>
@@ -1553,15 +1686,47 @@
         </form>`,
       footer: `<button class="btn ghost" data-act="__close">Cancel</button>
                <button class="btn" data-act="save">Save the count</button>`,
+      onMount(modal) {
+        if (!hasSubUnit) return;
+        const packsInp = modal.querySelector('[name="packs"]');
+        const looseInp = modal.querySelector('[name="looseUnits"]');
+        const totalEl = modal.querySelector('#ss-total');
+        const sync = () => {
+          const p = Math.max(0, Number(packsInp.value) || 0);
+          const l = Math.max(0, Number(looseInp.value) || 0);
+          const units = m.isMl ? UI.round2(p * m.upp + l) : Math.round(p * m.upp + l);
+          const qtyPacks = units / m.upp;
+          totalEl.innerHTML =
+            `Total on shelf: <b>${UI.esc(fmtPackBreakdown(qtyPacks, m))}</b> = ` +
+            `<b>${UI.esc(fmtTotalUnits(qtyPacks, m))} ${UI.esc(m.short)}</b> ` +
+            `<span style="margin-left:6px">(${UI.num(m.upp)} ${UI.esc(m.short)} per ${UI.esc(m.pack)})</span>`;
+        };
+        packsInp.addEventListener('input', sync);
+        looseInp.addEventListener('input', sync);
+      },
       async onAction(act, modal) {
         if (act !== 'save') return;
         const form = modal.querySelector('#ss-form');
         if (!form.reportValidity()) return 'keep';
+        const vals = UI.formValues(form);
+        if (hasSubUnit) {
+          const p = Math.max(0, Number(vals.packs) || 0);
+          const l = Math.max(0, Number(vals.looseUnits) || 0);
+          const units = m.isMl ? UI.round2(p * m.upp + l) : Math.round(p * m.upp + l);
+          vals.qty = Math.round((units / m.upp) * 10000) / 10000;
+          delete vals.packs;
+          delete vals.looseUnits;
+        }
         const res = await API.post('/api/stock/opening',
-          { drugId: row.drug_id, ...UI.formValues(form) });
-        UI.ok(res.delta
-          ? `${row.name}: ${res.delta > 0 ? '+' : ''}${UI.num(res.delta)} — now ${UI.num(res.onHand)} on hand.`
-          : `${row.name} was already right at ${UI.num(res.onHand)}.`);
+          { drugId: row.drug_id, ...vals });
+        const msg = hasSubUnit
+          ? (res.delta
+            ? `${row.name}: ${res.delta > 0 ? '+' : ''}${fmtPackBreakdown(res.delta, m)} — now ${fmtPackBreakdown(res.onHand, m)} (${fmtTotalUnits(res.onHand, m)} ${m.short}) on hand.`
+            : `${row.name} was already right at ${fmtPackBreakdown(res.onHand, m)} (${fmtTotalUnits(res.onHand, m)} ${m.short}).`)
+          : (res.delta
+            ? `${row.name}: ${res.delta > 0 ? '+' : ''}${UI.num(res.delta)} — now ${UI.num(res.onHand)} on hand.`
+            : `${row.name} was already right at ${UI.num(res.onHand)}.`);
+        UI.ok(msg);
         if (refresh) refresh();
       },
     });

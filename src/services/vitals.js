@@ -15,18 +15,20 @@ const { db } = require('../db');
  * recent reading, which is what a screen wants.
  */
 function asOf(patientId, when = null) {
+  const cols = `height_cm, weight_kg, bmi, temp_c, pulse, resp_rate,
+                bp_systolic, bp_diastolic, spo2, blood_sugar, pain_score, recorded_at`;
   const row = when
     ? db.prepare(
-      `SELECT height_cm, weight_kg, bmi, bp_systolic, bp_diastolic, recorded_at
+      `SELECT ${cols}
          FROM vitals
-        WHERE patient_id = ? AND (height_cm IS NOT NULL OR weight_kg IS NOT NULL)
+        WHERE patient_id = ?
           AND datetime(recorded_at) <= datetime(?, '+1 day')
         ORDER BY datetime(recorded_at) DESC LIMIT 1`
     ).get(patientId, when)
     : db.prepare(
-      `SELECT height_cm, weight_kg, bmi, bp_systolic, bp_diastolic, recorded_at
+      `SELECT ${cols}
          FROM vitals
-        WHERE patient_id = ? AND (height_cm IS NOT NULL OR weight_kg IS NOT NULL)
+        WHERE patient_id = ?
         ORDER BY datetime(recorded_at) DESC LIMIT 1`
     ).get(patientId);
 

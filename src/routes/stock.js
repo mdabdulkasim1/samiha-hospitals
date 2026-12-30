@@ -515,7 +515,12 @@ router.post('/purchases', stockRoles, wrap((req, res) => {
       }
     }
 
-    const headDiscount = money(req.body.discount, 0);
+    const preHeadNet = Math.max(0, gross - lineDiscount + tax);
+    const headDiscMode = str(req.body.discountMode) === 'pct' ? 'pct' : 'amount';
+    const rawHeadDisc = Math.max(money(req.body.discount, 0), 0);
+    const headDiscount = headDiscMode === 'pct'
+      ? round2(Math.min(preHeadNet, preHeadNet * (rawHeadDisc / 100)))
+      : round2(Math.min(preHeadNet, rawHeadDisc));
     const discount = round2(lineDiscount + headDiscount);
     const net = round2(gross - discount + tax);
     const paid = money(req.body.paid, 0);
@@ -554,7 +559,7 @@ router.post('/purchases/:id/pay', stockRoles, wrap((req, res) => {
 }));
 
 /**
- * Edit & correct a goods-received purchase note (Owner only).
+ * Edit & correct a goods-received purchase note (Owner, Admin, or Pharmacy).
  * Corrects mistaken invoice numbers, dates, batch numbers, expiry dates, quantities, rates, MRPs, MFR, etc.
  */
 router.put('/purchases/:id', wrap((req, res) => {
@@ -718,7 +723,17 @@ router.put('/purchases/:id', wrap((req, res) => {
       }
     }
 
-    const headDiscount = req.body.discount !== undefined ? money(req.body.discount, 0) : purchase.discount;
+    const preHeadNet = Math.max(0, gross - lineDiscount + tax);
+    let headDiscount;
+    if (req.body.discount !== undefined) {
+      const headDiscMode = str(req.body.discountMode) === 'pct' ? 'pct' : 'amount';
+      const rawHeadDisc = Math.max(money(req.body.discount, 0), 0);
+      headDiscount = headDiscMode === 'pct'
+        ? round2(Math.min(preHeadNet, preHeadNet * (rawHeadDisc / 100)))
+        : round2(Math.min(preHeadNet, rawHeadDisc));
+    } else {
+      headDiscount = purchase.discount;
+    }
     const totalDiscount = round2(lineDiscount + headDiscount);
     const net = round2(gross - totalDiscount + tax);
     const paid = money(purchase.paid, 0);
@@ -1065,7 +1080,7 @@ router.post('/opening', stockRoles, wrap((req, res) => {
       db.prepare('UPDATE drug_batches SET mrp = ? WHERE id = ?').run(num(req.body.mrp), batch.id);
     }
 
-    const delta = round2(qty - batch.qty_available);
+    const delta = Math.round((qty - batch.qty_available) * 10000) / 10000;
     if (delta) {
       db.prepare(
         `UPDATE drug_batches
@@ -1205,7 +1220,7 @@ router.post('/opening/bulk', stockRoles, wrap((req, res) => {
 
       // The count on the shelf replaces whatever the register held for this
       // batch; the difference is the adjustment, so the ledger still adds up.
-      const delta = round2(qty - batch.qty_available);
+      const delta = Math.round((qty - batch.qty_available) * 10000) / 10000;
       if (delta) {
         db.prepare(
           `UPDATE drug_batches

@@ -1348,6 +1348,18 @@
         .sheet .who .v { font-size: 12px; font-weight: 600; margin-top: 1px; line-height: 1.25; }
         .sheet .who .v.lead { font-size: 14.5px; font-weight: 800; }
 
+        .sheet .vitals-strip {
+          display: flex; flex-wrap: wrap; gap: 4px 18px;
+          margin-top: 2px; padding-bottom: 5px; border-bottom: 1px solid #E4EAED;
+          font-size: 11px; color: #16232B;
+        }
+        .sheet .vitals-strip .vi { white-space: nowrap; }
+        .sheet .vitals-strip .vi .vk {
+          font-size: 8.5px; letter-spacing: .6px; text-transform: uppercase;
+          color: #6C7D86; font-weight: 700; margin-right: 4px;
+        }
+        .sheet .vitals-strip .vi .vv { font-weight: 700; }
+
         .sheet .block { margin-top: 6px; }
         .sheet .block .k {
           font-size: 8.5px; letter-spacing: .8px; text-transform: uppercase;
@@ -1468,21 +1480,39 @@
             <div class="v lead">${UI.esc(sheet.first_name)} ${UI.esc(sheet.last_name || '')}</div>
           </div>
           <div><div class="k">Age / Sex</div>
-            <div class="v">${UI.esc(age)} Â· ${UI.esc(UI.titleise(sheet.gender || 'â€”'))}</div></div>
+            <div class="v">${UI.esc(age)} &middot; ${UI.esc(UI.titleise(sheet.gender || '\u2014'))}</div></div>
           <div><div class="k">Weight</div><div class="v">${vt.weight_kg
-            ? `${UI.esc(UI.num(vt.weight_kg, 1))} kg` : 'â€”'}</div></div>
+            ? `${UI.esc(UI.num(vt.weight_kg, 1))} kg` : '&mdash;'}</div></div>
           <div><div class="k">Height</div><div class="v">${vt.height_cm
-            ? `${UI.esc(UI.num(vt.height_cm, 0))} cm` : 'â€”'}</div></div>
+            ? `${UI.esc(UI.num(vt.height_cm, 0))} cm` : '&mdash;'}</div></div>
           <div><div class="k">BMI</div><div class="v">${vt.bmi
             ? `${UI.esc(UI.num(vt.bmi, 1))}<span class="bmi-band"> ${UI.esc(bmiBand(vt.bmi))}</span>`
-            : 'â€”'}</div></div>
-          <div><div class="k">UHID</div><div class="v">${UI.esc(sheet.uhid || 'â€”')}</div></div>
+            : '&mdash;'}</div></div>
+          <div><div class="k">UHID</div><div class="v">${UI.esc(sheet.uhid || '\u2014')}</div></div>
           <div><div class="k">Aadhaar</div><div class="v">${
-            formatAadhaar(sheet.aadhaar_number) || 'â€”'}</div></div>
+            formatAadhaar(sheet.aadhaar_number) || '&mdash;'}</div></div>
           <div><div class="k">Date</div><div class="v">${UI.esc(UI.date(sheet.created_at))}</div></div>
           <div><div class="k">Prescription</div><div class="v">${UI.esc(sheet.rx_no)}</div></div>
-          <div><div class="k">Doctor code</div><div class="v">${UI.esc(sheet.doctor_code || 'â€”')}</div></div>
+          <div><div class="k">Doctor code</div><div class="v">${UI.esc(sheet.doctor_code || '\u2014')}</div></div>
         </div>
+
+        ${(() => {
+          const items = [
+            (vt.bp_systolic || vt.bp_diastolic) ? ['BP', `${vt.bp_systolic || '?'}/${vt.bp_diastolic || '?'} mmHg`] : null,
+            vt.pulse ? ['Pulse', `${vt.pulse} bpm`] : null,
+            vt.temp_c ? ['Temp', `${UI.num(vt.temp_c, 1)} &deg;C`] : null,
+            vt.spo2 ? ['SpO<sub>2</sub>', `${vt.spo2}%`] : null,
+            vt.resp_rate ? ['RR', `${vt.resp_rate} /min`] : null,
+            vt.blood_sugar ? ['Blood Sugar', `${UI.num(vt.blood_sugar, 0)} mg/dL`] : null,
+            vt.pain_score != null ? ['Pain', `${vt.pain_score}/10`] : null,
+          ].filter(Boolean);
+          return items.length
+            ? `<div class="block"><div class="k">Vitals</div>
+                <div class="vitals-strip">${items.map(([k, v]) =>
+                  `<span class="vi"><span class="vk">${k}</span><span class="vv">${v}</span></span>`
+                ).join('')}</div></div>`
+            : '';
+        })()}
 
         ${sheet.allergies ? `<div class="warn">Allergic to: ${UI.esc(sheet.allergies)}</div>` : ''}
         ${sheet.complaints ? `<div class="block"><div class="k">Complaints</div>
@@ -1493,14 +1523,14 @@
           <div class="k">Diagnosis</div>
           <table class="dx"><tbody>${sheet.diagnoses.map((d) => `<tr>
             <td class="dx-rank">${d.rank === 'primary' ? 'Primary' : 'Secondary'}</td>
-            <td class="dx-code">${UI.esc(d.code || 'â€”')}</td>
+            <td class="dx-code">${UI.esc(d.code || '\u2014')}</td>
             <td class="dx-term">${UI.esc(d.title)}</td></tr>`).join('')}
           </tbody></table>
           ${sheet.diagnosis ? `<p class="dx-note">${UI.esc(sheet.diagnosis)}</p>` : ''}
         </div>` : (sheet.diagnosis ? `<div class="block"><div class="k">Diagnosis</div>
           <p class="strong">${UI.esc(sheet.diagnosis)}</p></div>` : '')}
 
-        <div class="rx-symbol">â„ž</div>
+        <div class="rx-symbol">&#x211E;</div>
         <table>
           <thead><tr><th style="width:24px"></th><th>Medicine and how to take it</th>
             <th class="num" style="width:110px">Total</th></tr></thead>
@@ -1521,14 +1551,14 @@
                   it.duration_days ? `For ${UI.esc(it.duration_days)} day(s)` : '',
                   it.route && it.route !== 'oral' ? UI.esc(it.route.toUpperCase()) : '',
                   it.instructions ? UI.esc(it.instructions) : '',
-                ].filter(Boolean).join(' Â· ')}</div>
+                ].filter(Boolean).join(' &middot; ')}</div>
               </td>
               <td class="num rx-qty">${it.quantity
                 ? `${UI.esc(it.quantity)} ${UI.esc(unitLabel(it.quantity, line.unit))}` : ''}</td>
             </tr>`;
           }).join('')}</tbody>
         </table>
-        <div class="rx-key">1 - 0 - 1 means morning â€“ noon â€“ night.</div>
+        <div class="rx-key">1 - 0 - 1 means morning &ndash; noon &ndash; night.</div>
 
         ${sheet.advice ? `<div class="block"><div class="k">Advice</div>
           <p>${UI.esc(sheet.advice)}</p></div>` : ''}
